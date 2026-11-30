@@ -1,6 +1,6 @@
 # 0014. Blocked packed products for long steps
 
-- Status: Accepted
+- Status: Accepted, partly superseded by [0015](0015-half-mma-packed-prefill-and-flash-relative-attention.md)
 - Date: 2026-11-26
 
 ## Context

@@ -69,50 +69,67 @@ ROWS_PER_GROUP = 128
 """Rows handled by one threadgroup; a multiple of every sub-warp's rows."""
 
 _SIMDGROUPS = 8
+_PAIR_SIMDGROUPS = 16
+_BLOCKED_SIMDGROUPS = 4
+_SPLIT_SIMDGROUPS = 4
+_SMALL_DENSE_GROUPS = 32
 _SIMD_WIDTH = 32
 _CHUNK = 16
 _MAX_TOKENS = 8
 _BLOCKED_TOKENS = 32
 _BLOCKED_COLUMNS = 32
+_LLOYD_MASK = (1 << FORMAT_IDS["lm6"]) | (1 << FORMAT_IDS["lm8"])
+_RTR1_BIT = 1 << FORMAT_IDS["rtr1"]
 
 _DENSE_SOURCE = """
-    threadgroup half lut[mlx_air::PACKED_LUT_HALVES];
-    mlx_air::packed_dense_matmul<FORMATS, N, LANES, SIMDGROUPS, MAX_TOKENS>(
-        blob, luts, descriptors, x, meta, y, lut,
+    threadgroup uint4 lut_buf[
+        (USE_PAIR ? mlx_air::PACKED_RTR1_PAIR_HALVES : mlx_air::PACKED_LUT_HALVES) / 8];
+    mlx_air::packed_dense_matmul<
+        FORMATS, N, LANES, SIMDGROUPS, MAX_TOKENS, USE_PAIR, ROW_SPLITS>(
+        blob, luts, descriptors, x, meta, y,
+        reinterpret_cast<threadgroup half*>(lut_buf),
         threadgroup_position_in_grid.xy, simdgroup_index_in_threadgroup,
         thread_index_in_simdgroup);
 """
 
 _EXPERT_SOURCE = """
-    threadgroup half lut[mlx_air::PACKED_LUT_HALVES];
-    mlx_air::packed_expert_matmul<FORMATS, N, LANES, SIMDGROUPS, MAX_TOKENS>(
-        blob, luts, descriptors, x, experts, order, units, meta, y, lut,
+    threadgroup uint4 lut_buf[
+        (USE_PAIR ? mlx_air::PACKED_RTR1_PAIR_HALVES : mlx_air::PACKED_LUT_HALVES) / 8];
+    mlx_air::packed_expert_matmul<
+        FORMATS, N, LANES, SIMDGROUPS, MAX_TOKENS, USE_PAIR>(
+        blob, luts, descriptors, x, experts, order, units, meta, y,
+        reinterpret_cast<threadgroup half*>(lut_buf),
         threadgroup_position_in_grid.xy, simdgroup_index_in_threadgroup,
         thread_index_in_simdgroup);
 """
 
 _ROWS_SOURCE = """
-    threadgroup half lut[mlx_air::PACKED_LUT_HALVES];
+    threadgroup uint4 lut_buf[mlx_air::PACKED_LUT_HALVES / 8];
     mlx_air::packed_row_lookup<FORMATS, N, SIMDGROUPS, GROUP_ROWS>(
-        blob, luts, descriptors, rows, y, lut,
+        blob, luts, descriptors, rows, y,
+        reinterpret_cast<threadgroup half*>(lut_buf),
         threadgroup_position_in_grid.x, thread_position_in_threadgroup.x);
 """
 
 _DENSE_BLOCKS_SOURCE = """
-    threadgroup half lut[mlx_air::PACKED_LUT_HALVES];
-    threadgroup float tiles[SIMDGROUPS * mlx_air::PACKED_TILE_WEIGHTS];
+    threadgroup uint4 lut_buf[mlx_air::PACKED_LUT_HALVES / 8];
+    threadgroup float2 tile_buf[SIMDGROUPS * mlx_air::PACKED_TILE_WEIGHTS * TILE_HALVES / 4];
     mlx_air::packed_dense_blocks<FORMATS, N, LANES, SIMDGROUPS, MAX_TOKENS>(
-        blob, luts, descriptors, x, meta, y, lut, tiles,
+        blob, luts, descriptors, x, meta, y,
+        reinterpret_cast<threadgroup half*>(lut_buf),
+        reinterpret_cast<threadgroup half*>(tile_buf),
         threadgroup_position_in_grid.xy, simdgroup_index_in_threadgroup,
         thread_index_in_simdgroup);
 """
 
 _EXPERT_BLOCKS_SOURCE = """
-    threadgroup half lut[mlx_air::PACKED_LUT_HALVES];
-    threadgroup float tiles[SIMDGROUPS * mlx_air::PACKED_TILE_WEIGHTS];
+    threadgroup uint4 lut_buf[mlx_air::PACKED_LUT_HALVES / 8];
+    threadgroup float2 tile_buf[SIMDGROUPS * mlx_air::PACKED_TILE_WEIGHTS * TILE_HALVES / 4];
     mlx_air::packed_expert_blocks<FORMATS, N, LANES, SIMDGROUPS, MAX_TOKENS>(
         blob, luts, descriptors, x, experts, order, units, units_shape[0], meta,
-        y, lut, tiles, threadgroup_position_in_grid.xy,
+        y, reinterpret_cast<threadgroup half*>(lut_buf),
+        reinterpret_cast<threadgroup half*>(tile_buf),
+        threadgroup_position_in_grid.xy,
         simdgroup_index_in_threadgroup, thread_index_in_simdgroup);
 """
 
@@ -221,13 +238,23 @@ def build_trellis_luts(tables: Mapping[str, mx.array]) -> mx.array:
     """
 
     parts = []
+    rtr1_table: mx.array | None = None
     for fmt, shape in TRELLIS_LUT_SHAPES.items():
         table = tables.get(fmt)
         if table is None:
             table = mx.zeros(shape, dtype=mx.float16)
         elif tuple(int(size) for size in table.shape) != shape:
             raise ValueError(f"packed table {fmt!r} must have shape {shape}")
-        parts.append(table.astype(mx.float16).reshape(-1))
+        flat = table.astype(mx.float16).reshape(-1)
+        if fmt == "rtr1":
+            rtr1_table = flat
+        parts.append(flat)
+    assert rtr1_table is not None
+    pair_indices = mx.arange(1 << 13, dtype=mx.uint32)
+    rtr1_pair = mx.stack(
+        [rtr1_table[pair_indices >> 1], rtr1_table[pair_indices & 0xFFF]], axis=-1
+    ).reshape(-1)
+    parts.append(rtr1_pair)
     return mx.concatenate(parts)
 
 
@@ -462,6 +489,31 @@ class PackedBank:
         blocked = tokens > _MAX_TOKENS
         max_tokens = _BLOCKED_TOKENS if blocked else tokens
         units = (tokens + max_tokens - 1) // max_tokens
+        if blocked:
+            simdgroups = _BLOCKED_SIMDGROUPS
+            row_splits = 1
+            template = [
+                *self._template(max_tokens, simdgroups),
+                ("TILE_HALVES", 2 if (self.format_mask & _LLOYD_MASK) else 1),
+            ]
+        else:
+            use_pair = bool(self.format_mask & _RTR1_BIT)
+            split = (
+                not use_pair
+                and self.groups <= _SMALL_DENSE_GROUPS
+                and self.groups % 16 != 0
+            )
+            row_splits = 2 if split else 1
+            simdgroups = (
+                _PAIR_SIMDGROUPS
+                if use_pair
+                else (_SPLIT_SIMDGROUPS if split else _SIMDGROUPS)
+            )
+            template = [
+                *self._template(max_tokens, simdgroups),
+                ("USE_PAIR", use_pair),
+                ("ROW_SPLITS", row_splits),
+            ]
         return _dense_kernel(blocked)(
             inputs=[
                 self.blob,
@@ -470,9 +522,9 @@ class PackedBank:
                 x,
                 _meta(tokens, self.output_rows, 0, 0),
             ],
-            template=self._template(max_tokens),
-            grid=(units * _SIMDGROUPS * _SIMD_WIDTH, self.groups, 1),
-            threadgroup=(_SIMDGROUPS * _SIMD_WIDTH, 1, 1),
+            template=template,
+            grid=(units * simdgroups * _SIMD_WIDTH, self.groups * row_splits, 1),
+            threadgroup=(simdgroups * _SIMD_WIDTH, 1, 1),
             output_shapes=[(tokens, self.output_rows)],
             output_dtypes=[mx.float32],
         )[0]
@@ -530,7 +582,21 @@ class PackedBank:
         """
 
         slots = int(experts.shape[0])
-        return _expert_kernel(plan.max_tokens > _MAX_TOKENS)(
+        blocked = plan.max_tokens > _MAX_TOKENS
+        if blocked:
+            simdgroups = _BLOCKED_SIMDGROUPS
+            template = [
+                *self._template(plan.max_tokens, simdgroups),
+                ("TILE_HALVES", 2 if (self.format_mask & _LLOYD_MASK) else 1),
+            ]
+        else:
+            use_pair = bool(self.format_mask & _RTR1_BIT)
+            simdgroups = _PAIR_SIMDGROUPS if use_pair else _SIMDGROUPS
+            template = [
+                *self._template(plan.max_tokens, simdgroups),
+                ("USE_PAIR", use_pair),
+            ]
+        return _expert_kernel(blocked)(
             inputs=[
                 self.blob,
                 self.luts,
@@ -541,19 +607,21 @@ class PackedBank:
                 plan.units,
                 _meta(slots, self.output_rows, self.groups, x_div),
             ],
-            template=self._template(plan.max_tokens),
-            grid=(plan.unit_count * _SIMDGROUPS * _SIMD_WIDTH, self.groups, 1),
-            threadgroup=(_SIMDGROUPS * _SIMD_WIDTH, 1, 1),
+            template=template,
+            grid=(plan.unit_count * simdgroups * _SIMD_WIDTH, self.groups, 1),
+            threadgroup=(simdgroups * _SIMD_WIDTH, 1, 1),
             output_shapes=[(slots, self.output_rows)],
             output_dtypes=[mx.float32],
         )[0]
 
-    def _template(self, max_tokens: int) -> list[tuple[str, Any]]:
+    def _template(
+        self, max_tokens: int, simdgroups: int = _SIMDGROUPS
+    ) -> list[tuple[str, Any]]:
         return [
             ("FORMATS", self.format_mask),
             ("N", self.input_width),
             ("LANES", self.lanes),
-            ("SIMDGROUPS", _SIMDGROUPS),
+            ("SIMDGROUPS", simdgroups),
             ("MAX_TOKENS", max_tokens),
         ]
 

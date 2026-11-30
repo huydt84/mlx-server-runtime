@@ -38,6 +38,9 @@ class TokenLayout:
     starts: mx.array = field(init=False)
     lengths: mx.array = field(init=False)
     positions: mx.array = field(init=False)
+    _query_blocks_cache: dict[int, mx.array] = field(
+        init=False, default_factory=dict, repr=False
+    )
 
     def __post_init__(self) -> None:
         self.tokens = sum(self.token_lengths)
@@ -62,6 +65,31 @@ class TokenLayout:
         """Return the concatenated index of every row's last token."""
 
         return self.starts + self.lengths - 1
+
+    def query_blocks(self, block_size: int) -> mx.array:
+        """Return ``(blocks, 4)`` int32 descriptors ``(start, count, row, pos0)``."""
+
+        cached_blocks = self._query_blocks_cache.get(block_size)
+        if cached_blocks is not None:
+            return cached_blocks
+        entries: list[int] = []
+        offset = 0
+        for row, (cached, count) in enumerate(
+            zip(self.cache_lengths, self.token_lengths, strict=True)
+        ):
+            for local in range(0, count, block_size):
+                entries.extend(
+                    (
+                        offset + local,
+                        min(block_size, count - local),
+                        row,
+                        cached + local,
+                    )
+                )
+            offset += count
+        result = mx.array(entries, dtype=mx.int32).reshape(-1, 4)
+        self._query_blocks_cache[block_size] = result
+        return result
 
 
 _CONV_SOURCE = """
@@ -88,18 +116,25 @@ _CONV_SOURCE = """
 """
 
 _KV_SOURCE = """
-    mlx_air::causal_keys_values<LAGS, HEADS, HEAD_DIM, DYNAMIC>(
-        x, x_shape[1], offset[0], history, rows, index, weights,
-        dynamic_weights, params[0], params[1], params[2], out,
-        threadgroup_position_in_grid.xy, thread_position_in_threadgroup.x);
-"""
-
-_HISTORY_SOURCE = """
-    uint c = thread_position_in_grid.x;
-    uint slot = thread_position_in_grid.y;
-    next_history[slot * C + c] = mlx_air::causal_next_history<LAGS, C>(
-        x, x_shape[1], offset[0], history, starts, lengths, slot / (LAGS - 1),
-        slot % (LAGS - 1), c);
+    uint v = threadgroup_position_in_grid.y;
+    if (v < uint(x_shape[0])) {
+      mlx_air::causal_keys_values<LAGS, HEADS, HEAD_DIM, DYNAMIC>(
+          x, x_shape[1], offset[0], history, rows, index, weights,
+          dynamic_weights, params[0], params[1], params[2], out,
+          threadgroup_position_in_grid.xy, thread_position_in_threadgroup.x);
+    } else {
+      constexpr uint C = uint(HEADS) * uint(HEAD_DIM);
+      constexpr uint EPL = uint(HEAD_DIM) / 32u;
+      uint slot = v - uint(x_shape[0]);
+      uint head = threadgroup_position_in_grid.x;
+      uint lane = thread_position_in_threadgroup.x;
+      for (uint i = 0u; i < EPL; i++) {
+        uint c = head * uint(HEAD_DIM) + lane * EPL + i;
+        next_history[ulong(slot) * C + c] = mlx_air::causal_next_history<LAGS, C>(
+            x, x_shape[1], offset[0], history, starts, lengths,
+            slot / (LAGS - 1), slot % (LAGS - 1), c);
+      }
+    }
 """
 
 
@@ -134,23 +169,14 @@ def _kv_kernel() -> Any:
             "history",
             "rows",
             "index",
+            "starts",
+            "lengths",
             "weights",
             "dynamic_weights",
             "params",
         ],
-        output_names=["out"],
+        output_names=["out", "next_history"],
         source=_KV_SOURCE,
-        header=metal_header("causal_conv.metal"),
-    )
-
-
-@lru_cache(maxsize=1)
-def _history_kernel() -> Any:
-    return mx.fast.metal_kernel(
-        name="native_causal_history",
-        input_names=["x", "offset", "history", "starts", "lengths"],
-        output_names=["next_history"],
-        source=_HISTORY_SOURCE,
         header=metal_header("causal_conv.metal"),
     )
 
@@ -255,13 +281,16 @@ def causal_keys_values(
     """
 
     tokens = int(x.shape[0])
-    channels = heads * head_dim
-    inputs = [x, _uints(offset), history]
-    out = _kv_kernel()(
+    slots = int(history.shape[0]) * (CONV_LAGS - 1)
+    out, following = _kv_kernel()(
         inputs=[
-            *inputs,
+            x,
+            _uints(offset),
+            history,
             layout.rows,
             layout.index,
+            layout.starts,
+            layout.lengths,
             weights,
             _floats(0.0) if dynamic_weights is None else dynamic_weights,
             _floats(scale, clip, eps),
@@ -272,17 +301,9 @@ def causal_keys_values(
             ("HEAD_DIM", head_dim),
             ("DYNAMIC", dynamic_weights is not None),
         ],
-        grid=(heads * _SIMD_WIDTH, tokens, 1),
+        grid=(heads * _SIMD_WIDTH, tokens + slots, 1),
         threadgroup=(_SIMD_WIDTH, 1, 1),
-        output_shapes=[(tokens, 2, heads // 2, head_dim)],
-        output_dtypes=[dtype],
-    )[0]
-    following = _history_kernel()(
-        inputs=[*inputs, layout.starts, layout.lengths],
-        template=[("LAGS", CONV_LAGS), ("C", channels)],
-        grid=(channels, int(history.shape[0]) * (CONV_LAGS - 1), 1),
-        threadgroup=(256, 1, 1),
-        output_shapes=[tuple(history.shape)],
-        output_dtypes=[mx.float32],
-    )[0]
-    return mx.depends(out, following), following
+        output_shapes=[(tokens, 2, heads // 2, head_dim), tuple(history.shape)],
+        output_dtypes=[dtype, mx.float32],
+    )
+    return out, following

@@ -23,6 +23,7 @@ from .paged_decode import (
 
 _SIMD_WIDTH = 32
 _EXACT_TOKENS = 8
+_FLASH_BK = 32
 
 _SOURCE = """
     threadgroup mlx_air::PagedDecodeScratch<
@@ -32,6 +33,18 @@ _SOURCE = """
         SIMDGROUPS, SPLITS, MIN_KEYS>(
         queries, pages, block_tables, block_tables_shape[1], bases, token_rows,
         positions, rel, rel_proj, sinks, scale[0], window[0], out, partial_out, partial_max, partial_sum, scratch,
+        threadgroup_position_in_grid.xy, simdgroup_index_in_threadgroup,
+        thread_index_in_simdgroup, thread_position_in_threadgroup.x);
+"""
+
+_FLASH_SOURCE = """
+    threadgroup half k_tile[HEAD_DIM * 40];
+    threadgroup half v_tile[32 * (HEAD_DIM + 8)];
+    threadgroup half rp_tile[(Q_GROUPS * 8 + 32) * REL_DIM];
+    mlx_air::flash_relative_paged_attention<
+        P, QUERY_HEADS, KV_HEADS, HEAD_DIM, PAGE_SIZE, REL_DIM, EXTENT, Q_GROUPS>(
+        queries, pages, block_tables, block_tables_shape[1], bases, q_blocks,
+        rel, rel_proj, sinks, scale[0], window[0], out, k_tile, v_tile, rp_tile,
         threadgroup_position_in_grid.xy, simdgroup_index_in_threadgroup,
         thread_index_in_simdgroup, thread_position_in_threadgroup.x);
 """
@@ -60,6 +73,63 @@ def _kernel() -> Any:
     )
 
 
+@lru_cache(maxsize=1)
+def _flash_kernel() -> Any:
+    return mx.fast.metal_kernel(
+        name="native_flash_relative_paged_attention",
+        input_names=[
+            "queries",
+            "pages",
+            "block_tables",
+            "bases",
+            "q_blocks",
+            "rel",
+            "rel_proj",
+            "sinks",
+            "scale",
+            "window",
+        ],
+        output_names=["out"],
+        source=_FLASH_SOURCE,
+        header=metal_header("relative_attention.metal"),
+    )
+
+
+def flash_query_block_size(query_heads: int, kv_heads: int) -> int:
+    """Return the query tile height used by the tiled prefill attention kernel."""
+
+    gqa = query_heads // kv_heads
+    if gqa <= 2:
+        return 32
+    if gqa <= 4:
+        return 16
+    return 8
+
+
+def _build_query_blocks(
+    token_rows: mx.array, positions: mx.array, block_size: int
+) -> mx.array:
+    rows = [int(value) for value in token_rows.tolist()]
+    pos = [int(value) for value in positions.tolist()]
+    entries: list[int] = []
+    start = 0
+    total = len(rows)
+    while start < total:
+        row = rows[start]
+        pos0 = pos[start]
+        end = start + 1
+        while (
+            end < total
+            and end - start < block_size
+            and rows[end] == row
+            and pos[end] == pos0 + (end - start)
+        ):
+            end += 1
+        entries.extend((start, end - start, row, pos0))
+        start = end
+    return mx.array(entries, dtype=mx.int32).reshape(-1, 4)
+
+
 def relative_paged_attention(
     queries: mx.array,
     pages: mx.array,
@@ -74,6 +144,7 @@ def relative_paged_attention(
     max_length: int,
     scale: float,
     window_size: int | None = None,
+    q_blocks: mx.array | None = None,
 ) -> mx.array:
     """Attend query tokens to paged keys with a distance bias and a sink.
 
@@ -91,6 +162,8 @@ def relative_paged_attention(
         max_length: Largest key count one query can attend to.
         scale: Factor applied to the query-key product.
         window_size: Optional sliding window.
+        q_blocks: Optional precomputed ``(blocks, 4)`` int32 query block
+            descriptors for tiled prefill attention.
 
     Returns:
         ``(tokens, query_heads * head_dim)`` float32 attention output.
@@ -107,6 +180,52 @@ def relative_paged_attention(
         raise ValueError("relative paged attention geometry is unsupported")
     if not 0 < rel_dim <= _SIMD_WIDTH:
         raise ValueError("relative paged attention distance width is unsupported")
+    gqa = query_heads // kv_heads
+    if (
+        tokens > _EXACT_TOKENS
+        and pages.dtype == mx.float16
+        and head_dim % 8 == 0
+        and head_dim <= 128
+        and rel_dim % 4 == 0
+        and 1 <= gqa <= 8
+    ):
+        block_size = flash_query_block_size(query_heads, kv_heads)
+        q_groups = block_size // 8
+        blocks = (
+            _build_query_blocks(token_rows, positions, block_size)
+            if q_blocks is None
+            else q_blocks
+        )
+        num_blocks = int(blocks.shape[0])
+        threads = q_groups * gqa * _SIMD_WIDTH
+        return _flash_kernel()(
+            inputs=[
+                queries,
+                pages,
+                block_tables,
+                bases,
+                blocks.reshape(-1),
+                rel,
+                rel_proj,
+                sinks,
+                _scalar(float(scale), mx.float32),
+                _scalar(int(window_size or 0), mx.int32),
+            ],
+            template=[
+                ("P", pages.dtype),
+                ("QUERY_HEADS", query_heads),
+                ("KV_HEADS", kv_heads),
+                ("HEAD_DIM", head_dim),
+                ("PAGE_SIZE", page_size),
+                ("REL_DIM", rel_dim),
+                ("EXTENT", extent),
+                ("Q_GROUPS", q_groups),
+            ],
+            grid=(num_blocks * threads, kv_heads, 1),
+            threadgroup=(threads, 1, 1),
+            output_shapes=[(tokens, query_heads * head_dim)],
+            output_dtypes=[mx.float32],
+        )[0]
     max_keys = min(max_length, window_size) if window_size else max_length
     split_rows = 1 if tokens <= _EXACT_TOKENS else tokens
     splits = splits_for(split_rows, kv_heads, max_keys)

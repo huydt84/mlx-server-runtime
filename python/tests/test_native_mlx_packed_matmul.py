@@ -356,3 +356,54 @@ def test_one_launch_rotates_column_ranges_back() -> None:
 def test_rotation_rejects_widths_without_a_construction() -> None:
     with pytest.raises(ValueError, match="no Hadamard construction"):
         hadamard_factors(22)
+
+
+@pytest.mark.parametrize("width", [1152, 2304, 3072])
+def test_long_step_float16_rotations_match_hadamard_reference(width: int) -> None:
+    rng = np.random.default_rng(width + 17)
+    tokens = 12
+    first, second = (np.array(factor) for factor in hadamard_factors(width))
+    matrix = np.kron(first, second)
+    x = rng.normal(size=(2, tokens, width)).astype(np.float32) * 0.5
+    signs = rng.choice([-1.0, 1.0], size=(2, width)).astype(np.float32)
+
+    rotated = rotate_packed(
+        mx.array(x),
+        mx.array(signs),
+        inputs=mx.array([1, 0], dtype=mx.uint32),
+        dtype=mx.float16,
+        keep_input=True,
+    )
+    expected_0 = (x[1] * signs[0]) @ matrix.T / np.sqrt(width)
+    expected_1 = (x[0] * signs[1]) @ matrix.T / np.sqrt(width)
+    np.testing.assert_allclose(np.array(rotated[0]), expected_0, atol=5e-3)
+    np.testing.assert_allclose(np.array(rotated[1]), expected_1, atol=5e-3)
+    np.testing.assert_allclose(np.array(rotated[2]), x[1], atol=2e-3)
+
+    gate = rng.normal(size=(tokens, width + 5)).astype(np.float32)
+    gated = rotate_packed(
+        mx.array(x[:1]),
+        mx.array(signs[:1]),
+        dtype=mx.float16,
+        gate=(mx.array(gate), 5),
+    )
+    expected_gate = (
+        (x[0] / (1.0 + np.exp(-gate[:, 5:]))) * signs[0] @ matrix.T / np.sqrt(width)
+    )
+    np.testing.assert_allclose(np.array(gated[0]), expected_gate, atol=5e-3)
+
+    if width in (1152, 2304):
+        soft_tokens = 72
+        halves = rng.normal(size=(1, soft_tokens, 2 * width)).astype(np.float32)
+        soft = rotate_packed(
+            mx.array(halves),
+            mx.array(signs[:1]),
+            dtype=mx.float16,
+            soft_caps=mx.array([4.0, 2.0]),
+            keep_input=True,
+        )
+        g, u = halves[0, :, :width], halves[0, :, width:]
+        product = np.tanh(g / 4.0) * 4.0 / (1.0 + np.exp(-g)) * np.tanh(u / 2.0) * 2.0
+        expected_soft = (product * signs[0]) @ matrix.T / np.sqrt(width)
+        np.testing.assert_allclose(np.array(soft[0]), expected_soft, atol=1e-2)
+        np.testing.assert_allclose(np.array(soft[1]), product, atol=5e-3)

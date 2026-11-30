@@ -191,6 +191,23 @@ Performance evaluation must be fair, comprehensive, and explicit:
 - Do not present a signed percentage without naming the baseline, candidate,
   metric, unit, and whether the delta is better or worse.
 
+## Optimization Blog
+
+Whenever you make a performance optimization (kernel, cache, scheduler, runtime,
+or model-graph speedup), create a new post or update the relevant post under
+`docs/blog/`:
+
+- Follow `.agents/skills/optimization-blog/SKILL.md` and the front-matter and
+  evidence rules in `docs/blog/README.md`.
+- Start from the bad performance observation and measured bottleneck, include
+  rejected experiments with exact numbers, and report before/after absolute
+  latency and throughput with units and direction.
+- Check in or link the `mlx-air bench run` result directory under
+  `benchmarks/results/` (or explicitly disclose if the workload has no
+  `mlx-air bench` suite yet).
+- Add or update the post's entry and reading path in `docs/blog/README.md`.
+- Do not skip the blog update when closing out an optimization task.
+
 ## Dependency Policy
 
 Before adding a dependency, check whether:

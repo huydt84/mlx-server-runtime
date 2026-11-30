@@ -18,14 +18,23 @@ from .metal_source import metal_header
 
 _SIMD_WIDTH = 32
 _MIX_SIMDGROUPS = 6
+_CLIP_SIMDGROUPS = 4
+_ROUTE_SIMDGROUPS = 16
 _GATE_SHARES = 8
+_GATE_SINGLE_SHARES = 16
 _GATE_SIMDGROUPS = 2
 _PRODUCT_SIMDGROUPS = 2
 _PRODUCT_ROWS = 2
 
 _CLIP_SOURCE = """
-    uint token = threadgroup_position_in_grid.x / HEADS;
-    uint head = threadgroup_position_in_grid.x % HEADS;
+    uint idx = threadgroup_position_in_grid.x * simdgroups_per_threadgroup +
+        simdgroup_index_in_threadgroup;
+    uint total = projected_shape[0] * HEADS;
+    if (idx >= total) {
+      return;
+    }
+    uint token = idx / HEADS;
+    uint head = idx % HEADS;
     uint width = projected_shape[1];
     float factor = SCALED ? token_scale[token] : 1.0f;
     mlx_air::inkling2_clip_head<HEAD_DIM>(
@@ -41,6 +50,14 @@ _CLIP_SOURCE = """
 _ROUTE_SOURCE = """
     mlx_air::inkling2_route<EXPERTS, TOP>(
         logits, bias, route_scale[0], chosen, weights, thread_position_in_grid.x);
+"""
+
+_ROUTE_TOKENS_SOURCE = """
+    threadgroup float logits[EXPERTS];
+    mlx_air::inkling2_route_tokens<WIDTH, EXPERTS, TOP, SIMDGROUPS>(
+        x, weight, bias, route_scale[0], chosen, weights, logits,
+        threadgroup_position_in_grid.x, simdgroup_index_in_threadgroup,
+        thread_index_in_simdgroup);
 """
 
 _GATE_INDEX = """
@@ -136,6 +153,17 @@ def _route_kernel() -> Any:
 
 
 @lru_cache(maxsize=1)
+def _route_tokens_kernel() -> Any:
+    return mx.fast.metal_kernel(
+        name="native_inkling2_route_tokens",
+        input_names=["x", "weight", "bias", "route_scale"],
+        output_names=["chosen", "weights"],
+        source=_ROUTE_TOKENS_SOURCE,
+        header=metal_header("inkling2.metal"),
+    )
+
+
+@lru_cache(maxsize=1)
 def _gate_kernels() -> tuple[Any, Any]:
     header = metal_header("inkling2.metal")
     return (
@@ -224,6 +252,10 @@ def scaled_clip(
     """
 
     tokens = int(projected.shape[0])
+    total_heads = tokens * heads
+    simdgroups = min(_CLIP_SIMDGROUPS, total_heads)
+    groups = (total_heads + simdgroups - 1) // simdgroups
+    threads = simdgroups * _SIMD_WIDTH
     queries, rel = _clip_kernel()(
         inputs=[
             projected,
@@ -241,12 +273,51 @@ def scaled_clip(
             ("REL_SCALE_PER_HEAD", int(rel_scale.size) == heads * rel_dim),
             ("SCALED", token_scale is not None),
         ],
-        grid=(tokens * heads * _SIMD_WIDTH, 1, 1),
-        threadgroup=(_SIMD_WIDTH, 1, 1),
+        grid=(groups * threads, 1, 1),
+        threadgroup=(threads, 1, 1),
         output_shapes=[(tokens, heads, head_dim), (tokens, heads, rel_dim)],
         output_dtypes=[mx.float32, mx.float32],
     )
     return queries, rel
+
+
+def route_tokens(
+    x: mx.array, weight: mx.array, bias: mx.array, *, top: int, scale: float
+) -> tuple[mx.array, mx.array]:
+    """Project router logits and choose each token's experts in one launch.
+
+    Matches ``route_experts(row_products(x, weight), bias, top=top, scale=scale)``
+    bit-for-bit across short steps.
+
+    Args:
+        x: ``(tokens, width)`` float32 inputs; width must be a multiple of 32.
+        weight: ``(experts, width)`` float32 router weights.
+        bias: ``(experts,)`` float32 routing bias.
+        top: Experts per token.
+        scale: Sum of one token's weights.
+
+    Returns:
+        ``(tokens, top)`` uint32 experts, best first, and their weights.
+    """
+
+    tokens, width = (int(size) for size in x.shape)
+    experts = int(weight.shape[0])
+    simdgroups = min(_ROUTE_SIMDGROUPS, experts)
+    threads = simdgroups * _SIMD_WIDTH
+    chosen, weights = _route_tokens_kernel()(
+        inputs=[x, weight, bias, _floats(scale)],
+        template=[
+            ("WIDTH", width),
+            ("EXPERTS", experts),
+            ("TOP", top),
+            ("SIMDGROUPS", simdgroups),
+        ],
+        grid=(tokens * threads, 1, 1),
+        threadgroup=(threads, 1, 1),
+        output_shapes=[(tokens, top), (tokens, top)],
+        output_dtypes=[mx.uint32, mx.float32],
+    )
+    return chosen, weights
 
 
 def route_experts(
@@ -302,7 +373,8 @@ def blend_messages(
 
     gates, tokens, width = (int(size) for size in messages.shape)
     rank = int(down.shape[-1])
-    shares = math.gcd(_GATE_SHARES, width // _SIMD_WIDTH, rank)
+    target_shares = _GATE_SINGLE_SHARES if gates == 1 else _GATE_SHARES
+    shares = math.gcd(target_shares, width // _SIMD_WIDTH, rank)
     simdgroups = min(_GATE_SIMDGROUPS, shares)
     pieces = shares // simdgroups
     threads = simdgroups * _SIMD_WIDTH

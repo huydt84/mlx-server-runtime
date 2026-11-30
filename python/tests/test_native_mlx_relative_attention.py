@@ -40,7 +40,7 @@ def _reference(queries, keys, values, rel, rel_proj, sinks, positions, base, win
 
 @pytest.mark.parametrize("window", [None, 20])
 @pytest.mark.parametrize("splits", [1, 4])
-@pytest.mark.parametrize("tokens", [1, 5])
+@pytest.mark.parametrize("tokens", [1, 5, 20])
 def test_relative_attention_matches_dense_reference(
     monkeypatch, window, splits, tokens
 ) -> None:
@@ -51,9 +51,9 @@ def test_relative_attention_matches_dense_reference(
     counts = [tokens, max(1, tokens - 2)]
     bases = [16, 0] if window else [0, 0]
     extent = 12
-    pages = rng.normal(size=(40, _PAGE, 2, _KV_HEADS, _DIM)).astype(np.float16)
-    order = rng.permutation(40)
-    tables = np.stack([order[:8], order[8:16]]).astype(np.int32)
+    pages = rng.normal(size=(64, _PAGE, 2, _KV_HEADS, _DIM)).astype(np.float16)
+    order = rng.permutation(64)
+    tables = np.stack([order[:12], order[12:24]]).astype(np.int32)
     queries = rng.normal(size=(2, tokens, _HEADS, _DIM)).astype(np.float32)
     rel = rng.normal(size=(2, tokens, _HEADS, _REL)).astype(np.float32)
     rel_proj = rng.normal(size=(extent, _REL)).astype(np.float32)
@@ -97,7 +97,9 @@ def test_relative_attention_matches_dense_reference(
             bases[row],
             window,
         )
+        atol = 5e-3 if tokens > 8 else 2e-5
+        rtol = 5e-3 if tokens > 8 else 2e-4
         np.testing.assert_allclose(
-            actual[start : start + counts[row]], expected, rtol=2e-4, atol=2e-5
+            actual[start : start + counts[row]], expected, rtol=rtol, atol=atol
         )
         start += counts[row]

@@ -139,10 +139,25 @@ time to first token on Inkling-2-Mini from 17.8 s to 9.7 s.
 
 ---
 
+**Nov 30, 2026 · 12 min read**
+
+### [Pushing Inkling-2-Mini Toward the M4 Pro Roofline: Half-MMA Tiles, Trellis Pair LUTs, Flash Attention, and DSpark Speculation](2026-11-30-inkling2-roofline-half-mma-flash-attention.md)
+
+Why 1-token trellis decode hits Apple M4's threadgroup-SRAM gather wall instead
+of DRAM bandwidth, switching blocked packed prefill to `32×16` half-precision
+MMA tiles, 16-simdgroup 13-bit `rtr1` pair LUTs, MMA Paley-72 rotations without
+shader recompiles, GQA-shared tiled FlashAttention, and tuned DSpark
+speculative decoding — cutting 3,725-token TTFT from 9.72 s to 8.10 s, plain
+decode TPOT to 29.65 ms/tok, and DSpark speculative decode to 18.79 ms/tok
+(53.2 tok/s) on `decode_128_c1` and 16.03 ms/tok (62.4 tok/s) on
+`interactive_stream_c1` with 100% SHA-256 parity.
+
+---
+
 ## Reading paths
 
 - **New to LLM inference:** 2, 5, 3, 6, 8, 11.
-- **Apple Silicon and MLX specifics:** 3, 4, 6, 9, 13.
+- **Apple Silicon and MLX specifics:** 3, 4, 6, 9, 13, 14.
 - **Running or operating MLX Air:** 1, 10, 11.
 
 ## Writing a post

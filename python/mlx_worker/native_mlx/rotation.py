@@ -24,22 +24,61 @@ from .metal_source import metal_header
 
 _SIMDGROUPS = 8
 _THREADS = _SIMDGROUPS * 32
+_MMA_MIN_TOKENS = 9
+_MMA_SOFT_MIN_TOKENS = 65
 _PLAIN, _SIGMOID, _SOFT = range(3)
 
 _INPUT_SOURCE = """
+    uint tokens = x_shape[1];
     uint index = threadgroup_position_in_grid.x;
-    uint matrix = index / TOKENS;
-    uint token = index % TOKENS;
+    uint matrix = index / tokens;
+    uint token = index % tokens;
     constexpr uint WIDTH = A * B;
     threadgroup float staged[INPUT == mlx_air::ROTATE_SOFT ? WIDTH : 1];
-    uint row = inputs[matrix] * TOKENS + token;
+    uint row = inputs[matrix] * tokens + token;
     mlx_air::RotationSource<INPUT, A * B, X> source{
         x + ulong(row) * (INPUT == mlx_air::ROTATE_SOFT ? 2 * WIDTH : WIDTH),
         gate + ulong(token) * gate_layout[0] + gate_layout[1],
         signs + matrix * WIDTH, float2(caps[0], caps[1])};
     mlx_air::rotate_input<INPUT, A, B, SIMDGROUPS, RAW>(
         source, factor, y + ulong(index) * WIDTH,
-        y + ulong(MATRICES * TOKENS + token) * WIDTH, staged, matrix,
+        y + ulong(MATRICES * tokens + token) * WIDTH, staged, matrix,
+        simdgroup_index_in_threadgroup, thread_index_in_simdgroup);
+"""
+
+_INPUT_B72_MMA_SOURCE = """
+    uint tokens = x_shape[1];
+    uint index = threadgroup_position_in_grid.x;
+    uint matrix = index / tokens;
+    uint token = index % tokens;
+    constexpr uint WIDTH = A * 72u;
+    threadgroup half staged[WIDTH];
+    uint row = inputs[matrix] * tokens + token;
+    mlx_air::RotationSource<INPUT, A * 72, X> source{
+        x + ulong(row) * (INPUT == mlx_air::ROTATE_SOFT ? 2 * WIDTH : WIDTH),
+        gate + ulong(token) * gate_layout[0] + gate_layout[1],
+        signs + matrix * WIDTH, float2(caps[0], caps[1])};
+    mlx_air::rotate_input_b72_mma<INPUT, A, SIMDGROUPS, RAW>(
+        source, factor, scale[0], y + ulong(index) * WIDTH,
+        y + ulong(MATRICES * tokens + token) * WIDTH, staged, matrix,
+        simdgroup_index_in_threadgroup, thread_index_in_simdgroup);
+"""
+
+_INPUT_A256_B12_SOURCE = """
+    uint tokens = x_shape[1];
+    uint index = threadgroup_position_in_grid.x;
+    uint matrix = index / tokens;
+    uint token = index % tokens;
+    constexpr uint WIDTH = 256u * 12u;
+    threadgroup float scratch[8 * 32 * 4];
+    uint row = inputs[matrix] * tokens + token;
+    mlx_air::RotationSource<INPUT, 256 * 12, X> source{
+        x + ulong(row) * (INPUT == mlx_air::ROTATE_SOFT ? 2 * WIDTH : WIDTH),
+        gate + ulong(token) * gate_layout[0] + gate_layout[1],
+        signs + matrix * WIDTH, float2(caps[0], caps[1])};
+    mlx_air::rotate_input_a256_b12<INPUT, RAW>(
+        source, factor, y + ulong(index) * WIDTH,
+        y + ulong(MATRICES * tokens + token) * WIDTH, scratch, matrix,
         simdgroup_index_in_threadgroup, thread_index_in_simdgroup);
 """
 
@@ -139,26 +178,84 @@ def rotate_packed(
     matrices, width = (int(size) for size in signs.shape)
     tokens = int(x.shape[1])
     first, second = _factor_arrays(width)
+    a_size, b_size = int(first.shape[0]), int(second.shape[0])
     mode = _SIGMOID if gate is not None else _SOFT if soft_caps is not None else _PLAIN
     gates, gate_start = (x, 0) if gate is None else gate
     planes = matrices + int(keep_input)
+    source_indices = _zeros(matrices) if inputs is None else inputs
+    gate_layout = _pair(0 if gate is None else int(gates.shape[1]), gate_start)
+    caps = _NO_CAPS if soft_caps is None else soft_caps
+    min_mma_tokens = _MMA_SOFT_MIN_TOKENS if mode == _SOFT else _MMA_MIN_TOKENS
+    if (
+        tokens >= min_mma_tokens
+        and dtype == mx.float16
+        and b_size == 72
+        and a_size in (16, 32)
+    ):
+        simdgroups = 8 if a_size == 32 else 4
+        threads = simdgroups * 32
+        return _input_b72_mma_kernel()(
+            inputs=[
+                x,
+                gates,
+                signs,
+                _unscaled_factor_t_half(width),
+                source_indices,
+                gate_layout,
+                caps,
+                _inv_sqrt(width),
+            ],
+            template=[
+                ("INPUT", mode),
+                ("A", a_size),
+                ("SIMDGROUPS", simdgroups),
+                ("RAW", keep_input),
+                ("MATRICES", matrices),
+                ("X", x.dtype),
+            ],
+            grid=(matrices * tokens * threads, 1, 1),
+            threadgroup=(threads, 1, 1),
+            output_shapes=[(planes, tokens, width)],
+            output_dtypes=[dtype],
+        )[0]
+    if a_size == 256 and b_size == 12:
+        return _input_a256_b12_kernel()(
+            inputs=[
+                x,
+                gates,
+                signs,
+                second,
+                source_indices,
+                gate_layout,
+                caps,
+            ],
+            template=[
+                ("INPUT", mode),
+                ("RAW", keep_input),
+                ("MATRICES", matrices),
+                ("X", x.dtype),
+            ],
+            grid=(matrices * tokens * _THREADS, 1, 1),
+            threadgroup=(_THREADS, 1, 1),
+            output_shapes=[(planes, tokens, width)],
+            output_dtypes=[dtype],
+        )[0]
     return _input_kernel()(
         inputs=[
             x,
             gates,
             signs,
             second,
-            _zeros(matrices) if inputs is None else inputs,
-            _pair(0 if gate is None else int(gates.shape[1]), gate_start),
-            _NO_CAPS if soft_caps is None else soft_caps,
+            source_indices,
+            gate_layout,
+            caps,
         ],
         template=[
             ("INPUT", mode),
-            ("A", int(first.shape[0])),
-            ("B", int(second.shape[0])),
+            ("A", a_size),
+            ("B", b_size),
             ("SIMDGROUPS", _SIMDGROUPS),
             ("RAW", keep_input),
-            ("TOKENS", tokens),
             ("MATRICES", matrices),
             ("X", x.dtype),
         ],
@@ -225,6 +322,19 @@ def _pair(first: int, second: int) -> mx.array:
     return mx.array((first, second), dtype=mx.uint32)
 
 
+@lru_cache(maxsize=16)
+def _unscaled_factor_t_half(width: int) -> mx.array:
+    """Return the transposed unscaled second factor in float16."""
+
+    _, second = hadamard_factors(width)
+    return mx.contiguous(mx.array(second, dtype=mx.float16).T)
+
+
+@lru_cache(maxsize=16)
+def _inv_sqrt(width: int) -> mx.array:
+    return mx.array((1.0 / math.sqrt(width),), dtype=mx.float32)
+
+
 @lru_cache(maxsize=1)
 def _input_kernel() -> Any:
     return mx.fast.metal_kernel(
@@ -240,6 +350,45 @@ def _input_kernel() -> Any:
         ],
         output_names=["y"],
         source=_INPUT_SOURCE,
+        header=metal_header("rotation.metal"),
+    )
+
+
+@lru_cache(maxsize=1)
+def _input_b72_mma_kernel() -> Any:
+    return mx.fast.metal_kernel(
+        name="native_rotate_packed_b72_mma",
+        input_names=[
+            "x",
+            "gate",
+            "signs",
+            "factor",
+            "inputs",
+            "gate_layout",
+            "caps",
+            "scale",
+        ],
+        output_names=["y"],
+        source=_INPUT_B72_MMA_SOURCE,
+        header=metal_header("rotation.metal"),
+    )
+
+
+@lru_cache(maxsize=1)
+def _input_a256_b12_kernel() -> Any:
+    return mx.fast.metal_kernel(
+        name="native_rotate_packed_a256_b12",
+        input_names=[
+            "x",
+            "gate",
+            "signs",
+            "factor",
+            "inputs",
+            "gate_layout",
+            "caps",
+        ],
+        output_names=["y"],
+        source=_INPUT_A256_B12_SOURCE,
         header=metal_header("rotation.metal"),
     )
 

@@ -147,4 +147,265 @@ inline void relative_paged_attention(
   }
 }
 
+inline uint rel_fa_row(uint lane) {
+  return ((lane >> 4) & 1u) * 4u + ((lane >> 1) & 3u);
+}
+
+inline uint rel_fa_col(uint lane) {
+  return ((lane >> 3) & 1u) * 4u + (lane & 1u) * 2u;
+}
+
+template <typename T>
+inline thread vec<T, 2>& rel_fa_share(thread simdgroup_matrix<T, 8, 8>& m) {
+  return reinterpret_cast<thread vec<T, 2>&>(m.thread_elements());
+}
+
+inline float rel_fa_row_max(float v) {
+  v = max(v, simd_shuffle_xor(v, 1u));
+  v = max(v, simd_shuffle_xor(v, 8u));
+  return v;
+}
+
+inline float rel_fa_row_sum(float v) {
+  v += simd_shuffle_xor(v, 1u);
+  v += simd_shuffle_xor(v, 8u);
+  return v;
+}
+
+template <
+    typename P,
+    int QUERY_HEADS,
+    int KV_HEADS,
+    int HEAD_DIM,
+    int PAGE_SIZE,
+    int REL_DIM,
+    int EXTENT,
+    int Q_GROUPS,
+    typename Table,
+    typename Bases,
+    typename Blocks,
+    typename Sinks>
+inline void flash_relative_paged_attention(
+    const device float* queries,
+    const device P* pages,
+    Table block_tables,
+    int table_width,
+    Bases bases,
+    Blocks q_blocks,
+    const device float* rel,
+    const device float* rel_proj,
+    Sinks sinks,
+    float scale,
+    int window,
+    device float* out,
+    threadgroup half* k_tile,
+    threadgroup half* v_tile,
+    threadgroup half* rp_tile,
+    uint2 group,
+    uint sg,
+    uint lane,
+    uint tid) {
+  constexpr uint BK = 32u;
+  constexpr uint GQA = uint(QUERY_HEADS) / uint(KV_HEADS);
+  constexpr uint THREADS = uint(Q_GROUPS) * GQA * 32u;
+  constexpr uint D_BLOCKS = uint(HEAD_DIM) / 8u;
+  constexpr uint D4_COUNT = uint(HEAD_DIM) / 4u;
+  constexpr uint K_BLOCKS = BK / 8u;
+  constexpr uint K_STRIDE = BK + 8u;
+  constexpr uint V_STRIDE = uint(HEAD_DIM) + 8u;
+
+  const uint blk = group.x;
+  const uint kv_head = group.y;
+  const uint sg_q = sg / GQA;
+  const uint g = sg % GQA;
+  const uint q_head = kv_head * GQA + g;
+
+  const uint tok_start = uint(q_blocks[blk * 4u + 0u]);
+  const uint q_count = uint(q_blocks[blk * 4u + 1u]);
+  const uint row = uint(q_blocks[blk * 4u + 2u]);
+  const int pos0 = q_blocks[blk * 4u + 3u];
+  const int base = bases[row];
+
+  const uint br = rel_fa_row(lane);
+  const uint bc = rel_fa_col(lane);
+  const uint local_q = sg_q * 8u + br;
+  const uint q_idx = tok_start + min(local_q, q_count - 1u);
+  const int q_pos = pos0 + int(local_q);
+  const bool q_valid = local_q < q_count;
+
+  const device float* q_ptr =
+      queries + (ulong(q_idx) * uint(QUERY_HEADS) + q_head) * uint(HEAD_DIM);
+
+  half4 rel_h[REL_DIM / 4];
+  const device float4* rel_ptr = reinterpret_cast<const device float4*>(
+      rel + (ulong(q_idx) * uint(QUERY_HEADS) + q_head) * uint(REL_DIM));
+#pragma unroll
+  for (int i = 0; i < REL_DIM / 4; i++) {
+    rel_h[i] = half4(rel_ptr[i]);
+  }
+
+  simdgroup_matrix<float, 8, 8> o_frag[D_BLOCKS];
+#pragma unroll
+  for (uint d = 0u; d < D_BLOCKS; d++) {
+    o_frag[d] = simdgroup_matrix<float, 8, 8>(0.0f);
+  }
+  float m_val = sinks[ulong(q_idx) * uint(QUERY_HEADS) + q_head];
+  float l_val = 1.0f;
+
+  const int k_begin = window > 0 ? max(base, pos0 + 1 - window) : base;
+  const int k_end = pos0 + int(q_count);
+  const int q_start_window = window > 0 ? max(base, q_pos + 1 - window) : base;
+  auto table = block_tables + row * table_width;
+
+  for (int k0 = k_begin; k0 < k_end; k0 += int(BK)) {
+    const uint k_tile_len = uint(min(int(BK), k_end - k0));
+
+    for (uint elem = tid; elem < BK * D4_COUNT; elem += THREADS) {
+      const uint k_local = elem / D4_COUNT;
+      const uint d4 = (elem % D4_COUNT) * 4u;
+      half4 kv_k = half4(0.0h);
+      half4 kv_v = half4(0.0h);
+      if (k_local < k_tile_len) {
+        const uint slot = uint(k0 + int(k_local) - base);
+        const uint page = uint(table[slot / uint(PAGE_SIZE)]);
+        const uint p_off =
+            (page * uint(PAGE_SIZE) + slot % uint(PAGE_SIZE)) * 2u * uint(KV_HEADS) +
+            kv_head;
+        const device P* k_src = pages + ulong(p_off) * uint(HEAD_DIM) + d4;
+        const device P* v_src = k_src + uint(KV_HEADS) * uint(HEAD_DIM);
+        kv_k = half4(*reinterpret_cast<const device vec<P, 4>*>(k_src));
+        kv_v = half4(*reinterpret_cast<const device vec<P, 4>*>(v_src));
+      }
+      k_tile[(d4 + 0u) * K_STRIDE + k_local] = kv_k.x;
+      k_tile[(d4 + 1u) * K_STRIDE + k_local] = kv_k.y;
+      k_tile[(d4 + 2u) * K_STRIDE + k_local] = kv_k.z;
+      k_tile[(d4 + 3u) * K_STRIDE + k_local] = kv_k.w;
+      *reinterpret_cast<threadgroup half4*>(v_tile + k_local * V_STRIDE + d4) = kv_v;
+    }
+
+    const int d_min = max(0, pos0 - (k0 + int(k_tile_len) - 1));
+    const int d_max = min(EXTENT - 1, (pos0 + int(q_count) - 1) - k0);
+    const bool has_rel = d_min <= d_max;
+    if (has_rel) {
+      const uint d_count = uint(d_max - d_min + 1);
+      for (uint idx = tid; idx < d_count * uint(REL_DIM); idx += THREADS) {
+        uint dd = idx / uint(REL_DIM);
+        uint rr = idx % uint(REL_DIM);
+        rp_tile[idx] = half(rel_proj[(uint(d_min) + dd) * uint(REL_DIM) + rr]);
+      }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    simdgroup_matrix<float, 8, 8> s_frag[K_BLOCKS];
+#pragma unroll
+    for (uint kb = 0u; kb < K_BLOCKS; kb++) {
+      s_frag[kb] = simdgroup_matrix<float, 8, 8>(0.0f);
+    }
+#pragma unroll
+    for (uint d = 0u; d < D_BLOCKS; d++) {
+      simdgroup_matrix<half, 8, 8> q_frag;
+      const uint q_col = d * 8u + bc;
+      rel_fa_share(q_frag) = half2(q_ptr[q_col] * scale, q_ptr[q_col + 1u] * scale);
+      const uint d_row = d * 8u + br;
+#pragma unroll
+      for (uint kb = 0u; kb < K_BLOCKS; kb++) {
+        simdgroup_matrix<half, 8, 8> k_frag;
+        rel_fa_share(k_frag) = *reinterpret_cast<threadgroup const half2*>(
+            k_tile + d_row * K_STRIDE + kb * 8u + bc);
+        simdgroup_multiply_accumulate(s_frag[kb], q_frag, k_frag, s_frag[kb]);
+      }
+    }
+
+    float m_tile = -INFINITY;
+#pragma unroll
+    for (uint kb = 0u; kb < K_BLOCKS; kb++) {
+      float2 sv = rel_fa_share(s_frag[kb]);
+      const int t0 = k0 + int(kb * 8u + bc);
+      const int t1 = t0 + 1;
+      const bool v0 = (t0 >= q_start_window) && (t0 <= q_pos);
+      const bool v1 = (t1 >= q_start_window) && (t1 <= q_pos);
+      if (has_rel) {
+        if (v0) {
+          const int dist0 = q_pos - t0;
+          if (dist0 < EXTENT) {
+            threadgroup const half4* rp0 = reinterpret_cast<threadgroup const half4*>(
+                rp_tile + uint(dist0 - d_min) * uint(REL_DIM));
+            half4 acc = rel_h[0] * rp0[0];
+#pragma unroll
+            for (int i = 1; i < REL_DIM / 4; i++) {
+              acc = fma(rel_h[i], rp0[i], acc);
+            }
+            sv.x += float(acc.x) + float(acc.y) + float(acc.z) + float(acc.w);
+          }
+        }
+        if (v1) {
+          const int dist1 = q_pos - t1;
+          if (dist1 < EXTENT) {
+            threadgroup const half4* rp1 = reinterpret_cast<threadgroup const half4*>(
+                rp_tile + uint(dist1 - d_min) * uint(REL_DIM));
+            half4 acc = rel_h[0] * rp1[0];
+#pragma unroll
+            for (int i = 1; i < REL_DIM / 4; i++) {
+              acc = fma(rel_h[i], rp1[i], acc);
+            }
+            sv.y += float(acc.x) + float(acc.y) + float(acc.z) + float(acc.w);
+          }
+        }
+      }
+      sv.x = v0 ? sv.x : -INFINITY;
+      sv.y = v1 ? sv.y : -INFINITY;
+      rel_fa_share(s_frag[kb]) = sv;
+      m_tile = max(m_tile, max(sv.x, sv.y));
+    }
+    m_tile = rel_fa_row_max(m_tile);
+
+    const float m_new = max(m_val, m_tile);
+    const float alpha = m_new == m_val ? 1.0f : exp(m_val - m_new);
+    l_val *= alpha;
+#pragma unroll
+    for (uint d = 0u; d < D_BLOCKS; d++) {
+      rel_fa_share(o_frag[d]) *= alpha;
+    }
+    simdgroup_matrix<half, 8, 8> p_frag[K_BLOCKS];
+    float l_tile = 0.0f;
+#pragma unroll
+    for (uint kb = 0u; kb < K_BLOCKS; kb++) {
+      float2 sv = rel_fa_share(s_frag[kb]);
+      float2 pv = float2(
+          sv.x > -INFINITY ? exp(sv.x - m_new) : 0.0f,
+          sv.y > -INFINITY ? exp(sv.y - m_new) : 0.0f);
+      l_tile += pv.x + pv.y;
+      rel_fa_share(p_frag[kb]) = half2(pv);
+    }
+    l_val += rel_fa_row_sum(l_tile);
+    m_val = m_new;
+
+#pragma unroll
+    for (uint kb = 0u; kb < K_BLOCKS; kb++) {
+      const uint k_row = kb * 8u + br;
+#pragma unroll
+      for (uint d = 0u; d < D_BLOCKS; d++) {
+        simdgroup_matrix<half, 8, 8> v_frag;
+        rel_fa_share(v_frag) = *reinterpret_cast<threadgroup const half2*>(
+            v_tile + k_row * V_STRIDE + d * 8u + bc);
+        simdgroup_multiply_accumulate(o_frag[d], p_frag[kb], v_frag, o_frag[d]);
+      }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+  }
+
+  if (q_valid) {
+    const float inv_l = l_val > 0.0f ? (1.0f / l_val) : 0.0f;
+    device float* o_ptr =
+        out + (ulong(q_idx) * uint(QUERY_HEADS) + q_head) * uint(HEAD_DIM);
+#pragma unroll
+    for (uint d = 0u; d < D_BLOCKS; d++) {
+      float2 ov = rel_fa_share(o_frag[d]) * inv_l;
+      uint col = d * 8u + bc;
+      o_ptr[col] = ov.x;
+      o_ptr[col + 1u] = ov.y;
+    }
+  }
+}
+
 }

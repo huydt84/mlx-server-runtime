@@ -22,7 +22,8 @@ what it costs. Code comments are banned in this repository (see
 | [0011](0011-packed-weight-kernels.md) | Packed weight kernels | Accepted, partly superseded by 0014 |
 | [0012](0012-windowed-kv-and-step-memory.md) | Windowed KV pool, relative attention, and step memory | Accepted |
 | [0013](0013-speculative-decoding.md) | Speculative decoding | Accepted |
-| [0014](0014-blocked-packed-products.md) | Blocked packed products for long steps | Accepted |
+| [0014](0014-blocked-packed-products.md) | Blocked packed products for long steps | Accepted, partly superseded by 0015 |
+| [0015](0015-half-mma-packed-prefill-and-flash-relative-attention.md) | Half-precision MMA tiles, 13-bit trellis pair LUTs, MMA rotations, and tiled FlashAttention for Inkling-2 | Accepted |
 
 The [2026-11-22 comment audit](comment-audit-2026-11-22.md) lists every comment
 that ADRs 0002–0010 replaced.

@@ -14,12 +14,14 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 import mlx.core as mx
-from mlx import nn
 
+from ..activations import swiglu
+from ..metal_source import metal_header
 from .inkling2 import (
     Inkling2Config,
     Inkling2LoopForConditionalGeneration,
@@ -31,6 +33,29 @@ _SHORTLIST_BUCKETS = 5
 _SHORTLIST_TOKENS = 32768
 _SHORTLIST_BITS = 4
 _GROW_TOKENS = 256
+_QMM8_BATCH = 8
+_QMM8_ROWS_PER_TG = 128
+_QMM8_THREADS = 128
+
+_QMM8_SOURCE = """
+    threadgroup half tile_buf[4u * 16u * 32u];
+    mlx_air::dspark_qmm8_4bit_g64<M_OUT, K_IN>(
+        x, w, scales, biases, out, tile_buf,
+        threadgroup_position_in_grid.x,
+        simdgroup_index_in_threadgroup,
+        thread_index_in_simdgroup);
+"""
+
+
+@lru_cache(maxsize=1)
+def _qmm8_kernel() -> Any:
+    return mx.fast.metal_kernel(
+        name="native_dspark_qmm8_4bit_g64",
+        input_names=["x", "w", "scales", "biases"],
+        output_names=["out"],
+        source=_QMM8_SOURCE,
+        header=metal_header("dspark.metal"),
+    )
 
 
 @dataclass(frozen=True)
@@ -145,13 +170,35 @@ class _Matrix:
         if missing:
             raise ValueError(f"drafter matrix {missing[0]!r} is not quantized")
         self.weight = mx.concatenate([weights[key] for key in keys])
-        self.scales = mx.concatenate([weights[f"{key}.scales"] for key in keys])
-        self.biases = mx.concatenate([weights[f"{key}.biases"] for key in keys])
+        scales = mx.concatenate([weights[f"{key}.scales"] for key in keys])
+        biases = mx.concatenate([weights[f"{key}.biases"] for key in keys])
+        self.fast_half = files.bits == 4 and files.group_size == 64
+        self.dtype = mx.float16 if self.fast_half else mx.bfloat16
+        self.scales = scales.astype(self.dtype)
+        self.biases = biases.astype(self.dtype)
         self.mode = {"group_size": files.group_size, "bits": files.bits}
 
     def __call__(self, x: mx.array) -> mx.array:
+        x_cast = x if x.dtype == self.dtype else x.astype(self.dtype)
+        if (
+            self.fast_half
+            and x_cast.ndim == 2
+            and int(x_cast.shape[0]) == _QMM8_BATCH
+            and int(x_cast.shape[1]) % 64 == 0
+        ):
+            m_out = int(self.weight.shape[0])
+            k_in = int(x_cast.shape[1])
+            n_tg = (m_out + _QMM8_ROWS_PER_TG - 1) // _QMM8_ROWS_PER_TG
+            return _qmm8_kernel()(
+                inputs=[x_cast, self.weight, self.scales, self.biases],
+                template=[("M_OUT", m_out), ("K_IN", k_in)],
+                grid=(n_tg * _QMM8_THREADS, 1, 1),
+                threadgroup=(_QMM8_THREADS, 1, 1),
+                output_shapes=[(_QMM8_BATCH, m_out)],
+                output_dtypes=[mx.float16],
+            )[0]
         return mx.quantized_matmul(
-            x.astype(mx.bfloat16),
+            x_cast,
             self.weight,
             self.scales,
             self.biases,
@@ -206,7 +253,11 @@ class _DrafterLayer:
     ):
         prefix = f"layers.{index}"
 
-        def norm(name: str, dtype: Any = mx.bfloat16) -> mx.array:
+        act_dtype = (
+            mx.float16 if files.bits == 4 and files.group_size == 64 else mx.bfloat16
+        )
+
+        def norm(name: str, dtype: Any = act_dtype) -> mx.array:
             return weights[f"{prefix}.{name}.weight"].astype(dtype)
 
         def matrix(*names: str) -> _Matrix:
@@ -251,8 +302,11 @@ class Inkling2Drafter:
         if max(self.taps) > target.num_layers:
             raise ValueError("drafter taps a visit the target does not have")
         weights = dict(mx.load(str(files.weights)))
+        self.act_dtype = (
+            mx.float16 if files.bits == 4 and files.group_size == 64 else mx.bfloat16
+        )
         self.fuse = mx.softmax(weights["fuse_weight"].astype(mx.float32), axis=-1)
-        self.mask_embed = weights["mask_embed"].astype(mx.bfloat16)
+        self.mask_embed = weights["mask_embed"].astype(self.act_dtype)
         self.final_norm = weights["norm.weight"].astype(mx.float32)
         self.layers = [
             _DrafterLayer(weights, index, files)
@@ -269,7 +323,30 @@ class Inkling2Drafter:
         mx.eval(
             list(weights.values()),
             self.fuse,
-            [(layer.qkv.weight, layer.context_kv.weight) for layer in self.layers],
+            self.mask_embed,
+            [
+                (
+                    layer.qkv.weight,
+                    layer.qkv.scales,
+                    layer.qkv.biases,
+                    layer.context_kv.weight,
+                    layer.context_kv.scales,
+                    layer.context_kv.biases,
+                    layer.output.scales,
+                    layer.output.biases,
+                    layer.gate_up.scales,
+                    layer.gate_up.biases,
+                    layer.down.scales,
+                    layer.down.biases,
+                )
+                for layer in self.layers
+            ],
+            self.token_rows.scales,
+            self.token_rows.biases,
+            self.rnn.scales,
+            self.rnn.biases,
+            self.hidden_out.scales,
+            self.hidden_out.biases,
         )
 
     def new_context(self) -> DraftContext:
@@ -361,7 +438,7 @@ class Inkling2Drafter:
         size = self.block_size
         masks = mx.broadcast_to(self.mask_embed[None], (size - 1, self.hidden_size))
         hidden = mx.concatenate(
-            [self.target.embedding(token).astype(mx.bfloat16), masks]
+            [self.target.embedding(token).astype(self.act_dtype), masks]
         )
         query_dim = self.heads * self.head_dim
         for layer, state in zip(self.layers, context.layers, strict=True):
@@ -390,7 +467,7 @@ class Inkling2Drafter:
                 2,
                 axis=-1,
             )
-            hidden = hidden + layer.down(nn.silu(gate) * up)
+            hidden = hidden + layer.down(swiglu(gate, up))
         return mx.fast.rms_norm(hidden.astype(mx.float32), self.final_norm, self.eps)
 
     def _append(

@@ -171,3 +171,74 @@ def test_proposals_are_cut_at_the_first_unlikely_one() -> None:
 
     assert tokens.tolist() == [10, 11]
     assert confidences == pytest.approx((_SURE, _SURE))
+
+
+def test_initial_outlier_for_unseen_length_is_capped_by_prior() -> None:
+    controller = _settled(2, verified=2, plain_ms=30.0, step_ms=48.0)
+
+    controller.record((_SURE,) * 7, 7, 500.0)
+    controller.record((_SURE,) * 7, 7, 500.0)
+
+    assert controller._cost_ms[7] < 125.0
+    assert controller.trim([0.995] * 7) >= 6
+
+
+def test_prefetch_reuses_proposal_and_invalidates_on_mismatch() -> None:
+    calls = 0
+
+    class _CountingDrafter(_Drafter):
+        def propose(
+            self, context: Any, token: mx.array, count: int
+        ) -> tuple[mx.array, mx.array]:
+            nonlocal calls
+            calls += 1
+            return super().propose(context, token, count)
+
+    speculator = Speculator.from_drafter(_CountingDrafter())
+    cache: Any = _Cache(_Context(length=4))
+
+    assert speculator.prefetch(cache, 3) is True
+    assert calls == 1
+
+    tokens, confidences = speculator.propose(cache, mx.array([3], dtype=mx.int32), 3)
+    assert calls == 1
+    assert tokens.tolist() == [10, 11]
+    assert confidences == pytest.approx((_SURE, _SURE))
+
+    assert speculator.prefetch(cache, 9) is True
+    assert calls == 2
+    tokens, _ = speculator.propose(cache, mx.array([3], dtype=mx.int32), 3)
+    assert calls == 3
+    assert tokens.tolist() == [10, 11]
+
+
+def test_dspark_qmm8_matches_quantized_matmul() -> None:
+    from mlx_worker.native_mlx.models.inkling2_drafter import (
+        _QMM8_BATCH,
+        _QMM8_ROWS_PER_TG,
+        _QMM8_THREADS,
+        _qmm8_kernel,
+    )
+
+    mx.random.seed(7)
+    x = mx.random.normal((_QMM8_BATCH, 128)).astype(mx.float16)
+    weight_fp = mx.random.normal((160, 128)).astype(mx.float16)
+    w, scales, biases = mx.quantize(weight_fp, group_size=64, bits=4)
+    scales = scales.astype(mx.float16)
+    biases = biases.astype(mx.float16)
+    ref = mx.quantized_matmul(
+        x, w, scales, biases, transpose=True, group_size=64, bits=4
+    )
+    n_tg = (160 + _QMM8_ROWS_PER_TG - 1) // _QMM8_ROWS_PER_TG
+    got = _qmm8_kernel()(
+        inputs=[x, w, scales, biases],
+        template=[("M_OUT", 160), ("K_IN", 128)],
+        grid=(n_tg * _QMM8_THREADS, 1, 1),
+        threadgroup=(_QMM8_THREADS, 1, 1),
+        output_shapes=[(_QMM8_BATCH, 160)],
+        output_dtypes=[mx.float16],
+    )[0]
+    mx.eval(ref, got)
+    assert mx.allclose(
+        ref.astype(mx.float32), got.astype(mx.float32), rtol=2e-3, atol=2e-2
+    ).item()

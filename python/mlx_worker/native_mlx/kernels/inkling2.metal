@@ -113,20 +113,32 @@ inline void inkling2_clip_head(
     float factor,
     device float* out,
     uint lane) {
-  constexpr uint EPL = (DIM + 31) / 32;
-  float values[EPL];
-  float square = 0.0f;
-  for (uint i = 0; i < EPL; i++) {
-    const uint element = i * 32 + lane;
-    values[i] = element < DIM ? x[element] * scale[scale_start + element] : 0.0f;
-    square += values[i] * values[i];
-  }
-  const float norm = sqrt(simd_sum(square));
-  const float shrink = min(clip / (norm + 1e-6f), 1.0f) * factor;
-  for (uint i = 0; i < EPL; i++) {
-    const uint element = i * 32 + lane;
-    if (element < DIM) {
-      out[element] = values[i] * shrink;
+  if constexpr (DIM == 128) {
+    const float4 values = reinterpret_cast<const device float4*>(x)[lane] *
+        float4(
+            scale[scale_start + lane * 4u + 0u],
+            scale[scale_start + lane * 4u + 1u],
+            scale[scale_start + lane * 4u + 2u],
+            scale[scale_start + lane * 4u + 3u]);
+    const float norm = sqrt(simd_sum(dot(values, values)));
+    const float shrink = min(clip / (norm + 1e-6f), 1.0f) * factor;
+    reinterpret_cast<device float4*>(out)[lane] = values * shrink;
+  } else {
+    constexpr uint EPL = (DIM + 31) / 32;
+    float values[EPL];
+    float square = 0.0f;
+    for (uint i = 0; i < EPL; i++) {
+      const uint element = i * 32 + lane;
+      values[i] = element < DIM ? x[element] * scale[scale_start + element] : 0.0f;
+      square += values[i] * values[i];
+    }
+    const float norm = sqrt(simd_sum(square));
+    const float shrink = min(clip / (norm + 1e-6f), 1.0f) * factor;
+    for (uint i = 0; i < EPL; i++) {
+      const uint element = i * 32 + lane;
+      if (element < DIM) {
+        out[element] = values[i] * shrink;
+      }
     }
   }
 }
@@ -265,6 +277,65 @@ inline void inkling2_row_products(
   acc = simd_sum(acc);
   if (lane < GROUP && first + lane < rows) {
     y[first + lane] = acc[lane];
+  }
+}
+
+template <int WIDTH, int EXPERTS, int TOP, int SIMDGROUPS, typename Bias>
+inline void inkling2_route_tokens(
+    const device float* x,
+    const device float* weight,
+    Bias bias,
+    float scale,
+    device uint* chosen,
+    device float* weights,
+    threadgroup float* logits,
+    uint token,
+    uint simd,
+    uint lane) {
+  constexpr uint SPAN = WIDTH / 32;
+  const device float* xt = x + ulong(token) * WIDTH;
+  for (uint e = simd; e < uint(EXPERTS); e += uint(SIMDGROUPS)) {
+    const device float* row = weight + ulong(e) * WIDTH;
+    float acc = 0.0f;
+    for (uint i = lane * SPAN; i < (lane + 1u) * SPAN; i++) {
+      acc += xt[i] * row[i];
+    }
+    acc = simd_sum(acc);
+    if (lane == 0u) {
+      logits[e] = acc;
+    }
+  }
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  if (simd == 0u && lane == 0u) {
+    float best[TOP];
+    uint index[TOP];
+    for (int k = 0; k < TOP; k++) {
+      best[k] = -INFINITY;
+      index[k] = 0;
+    }
+    for (uint e = 0; e < uint(EXPERTS); e++) {
+      const float score = 1.0f / (1.0f + exp(-logits[e])) + bias[e];
+      if (score > best[TOP - 1]) {
+        int k = TOP - 1;
+        while (k > 0 && score > best[k - 1]) {
+          best[k] = best[k - 1];
+          index[k] = index[k - 1];
+          k--;
+        }
+        best[k] = score;
+        index[k] = e;
+      }
+    }
+    float total = 0.0f;
+    float value[TOP];
+    for (int k = 0; k < TOP; k++) {
+      value[k] = 1.0f / (1.0f + exp(-logits[index[k]]));
+      total += value[k];
+    }
+    for (int k = 0; k < TOP; k++) {
+      chosen[token * TOP + k] = index[k];
+      weights[token * TOP + k] = value[k] / (total + 1e-20f) * scale;
+    }
   }
 }
 

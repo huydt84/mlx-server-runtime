@@ -28,6 +28,7 @@ from ..inkling2_kernels import (
     blend_messages,
     mix_states,
     route_experts,
+    route_tokens,
     row_products,
     scaled_clip,
 )
@@ -463,9 +464,14 @@ class Inkling2Experts:
         config = self.config
         tokens, hidden = (int(size) for size in x.shape)
         top = config.num_experts_per_tok
-        chosen, weights = route_experts(
-            _small_product(x, self.router), self.bias, top=top, scale=config.route_scale
-        )
+        if tokens <= _ROW_PRODUCT_TOKENS:
+            chosen, weights = route_tokens(
+                x, self.router, self.bias, top=top, scale=config.route_scale
+            )
+        else:
+            chosen, weights = route_experts(
+                x @ self.router.T, self.bias, top=top, scale=config.route_scale
+            )
         experts = chosen.reshape(-1)
         plan = (
             single_token_plan(top)

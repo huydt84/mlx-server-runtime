@@ -1,0 +1,27 @@
+[server]
+host = "127.0.0.1"
+port = 53428
+
+[worker]
+python = "/Users/huydinhtrong/Desktop/project/mlx-server-runtime/python/.venv/bin/python3"
+module = "mlx_worker.main"
+backend = "native-mlx"
+model = "/Users/huydinhtrong/.cache/huggingface/hub/models--shinmegamiboson--Inkling-2-Mini-LookAtMyQuant-5.4GB/snapshots/72de562048dea2a0cf6ecc474312d7965bca0084"
+ipc_path = "/tmp/mlx-air-501/benchmark-69059-154331d598c8.sock"
+
+[generation]
+temperature = 0.0
+top_p = 1.0
+max_tokens = 400
+
+[limits]
+max_pending_requests = 8
+max_active_requests = 4
+max_prompt_tokens = 5056
+max_completion_tokens = 400
+max_total_tokens_per_request = 5456
+request_timeout_seconds = 300
+
+[telemetry]
+enable_prometheus = true
+metrics_path = "/metrics"

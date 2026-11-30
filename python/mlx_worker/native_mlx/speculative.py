@@ -78,23 +78,26 @@ class DraftLengthController:
     ones that have.
     """
 
-    _BINS = 10
+    _BIN_EDGES = (0.20, 0.40, 0.55, 0.70, 0.80, 0.87, 0.92, 0.96, 0.985)
+    _BINS = len(_BIN_EDGES) + 1
     _ACCEPT_PRIOR_WEIGHT = 4.0
     _ACCEPT_DECAY = 0.98
     _COST_DECAY = 0.9
     _RATE_DECAY = 0.95
     _MIN_RATE_STEPS = 8
-    _EMPTY_COST = 1.2
-    _BASE_COST = 1.35
-    _TOKEN_COST = 0.24
+    _EMPTY_COST = 1.15
+    _BASE_COST = 1.25
+    _TOKEN_COST = 0.21
     _PROBE_INTERVAL = 32
+    _INITIAL_OUTLIER_CAP = 1.5
 
     def __init__(self, max_tokens: int) -> None:
         self.max_tokens = max_tokens
         self._seen = [self._ACCEPT_PRIOR_WEIGHT] * self._BINS
+        bounds = (0.0, *self._BIN_EDGES, 1.0)
         self._kept = [
-            self._ACCEPT_PRIOR_WEIGHT * ((index + 0.5) / self._BINS) ** 3
-            for index in range(self._BINS)
+            self._ACCEPT_PRIOR_WEIGHT * (0.5 * (bounds[i] + bounds[i + 1])) ** 3
+            for i in range(self._BINS)
         ]
         self._plain_ms: float | None = None
         self._cost_ms: dict[int, float] = {}
@@ -162,7 +165,12 @@ class DraftLengthController:
             )
         if not self._is_warm(verified):
             return
-        cost = self._blend(self._cost_ms.get(verified), elapsed_ms)
+        prior = (
+            self._cost(verified)
+            if (self._cost_ms or self._plain_ms is not None)
+            else None
+        )
+        cost = self._blend(self._cost_ms.get(verified), elapsed_ms, prior)
         self._cost_ms[verified] = cost
         self._rate_steps += 1
         self._step_tokens = self._step_tokens * self._RATE_DECAY + kept + 1
@@ -181,7 +189,10 @@ class DraftLengthController:
             self._plain_ms = self._blend(self._plain_ms, elapsed_ms)
 
     def _bin(self, confidence: float) -> int:
-        return min(self._BINS - 1, max(0, int(confidence * self._BINS)))
+        for index, edge in enumerate(self._BIN_EDGES):
+            if confidence < edge:
+                return index
+        return self._BINS - 1
 
     def _is_warm(self, verified: int) -> bool:
         """Return whether a length ran before; its first step compiles kernels."""
@@ -191,8 +202,15 @@ class DraftLengthController:
         self._warm.add(verified)
         return False
 
-    def _blend(self, current: float | None, value: float) -> float:
+    def _blend(
+        self,
+        current: float | None,
+        value: float,
+        prior: float | None = None,
+    ) -> float:
         if current is None:
+            if prior is not None:
+                return min(value, self._INITIAL_OUTLIER_CAP * prior)
             return value
         value = min(value, 2.0 * current)
         return self._COST_DECAY * current + (1.0 - self._COST_DECAY) * value
@@ -262,6 +280,7 @@ class Speculator:
             caches, cache_lengths, token_lengths, strict=True
         ):
             owner: Any = cache
+            owner.draft_prefetch = None
             if length == 0:
                 owner.draft_context = self.drafter.new_context()
             context = owner.draft_context
@@ -272,6 +291,49 @@ class Speculator:
                 arrays.extend(context.arrays())
             start += count
         return arrays
+
+    def prefetch(
+        self,
+        cache: RequestCache,
+        token_id: int,
+        extra_arrays: Sequence[mx.array] = (),
+    ) -> bool:
+        """Launch the next proposal asynchronously while the host handles IPC.
+
+        Args:
+            cache: Request whose drafter context already includes committed
+                tokens before ``token_id``.
+            token_id: Last sampled token that the next decode step will consume.
+            extra_arrays: Pending drafter-read arrays to evaluate alongside the
+                proposal.
+
+        Returns:
+            ``True`` when an asynchronous proposal was launched.
+        """
+
+        owner: Any = cache
+        owner.draft_prefetch = None
+        context = getattr(cache, "draft_context", None)
+        if context is None:
+            if extra_arrays:
+                mx.async_eval(*extra_arrays)
+            return False
+        count = self.controller.choose(self.drafter.max_draft_tokens)
+        if count <= 0:
+            if extra_arrays:
+                mx.async_eval(*extra_arrays)
+            return False
+        token = mx.array([token_id], dtype=mx.int32)
+        tokens, confidences = self.drafter.propose(context, token, count)
+        mx.async_eval(*extra_arrays, tokens, confidences)
+        owner.draft_prefetch = (
+            int(token_id),
+            context.length,
+            count,
+            tokens,
+            confidences,
+        )
+        return True
 
     def draft_tokens(self, cache: RequestCache, limit: int) -> int:
         """Return how many tokens to propose for a request's next step."""
@@ -300,7 +362,21 @@ class Speculator:
         """
 
         owner: Any = cache
-        tokens, confidences = self.drafter.propose(owner.draft_context, token, count)
+        prefetch = getattr(owner, "draft_prefetch", None)
+        owner.draft_prefetch = None
+        context = owner.draft_context
+        tokens: mx.array | None = None
+        confidences: mx.array | None = None
+        if prefetch is not None and context is not None:
+            p_tok, p_len, p_count, p_tokens, p_confs = prefetch
+            if (
+                p_tok == int(token.item())
+                and p_len == context.length
+                and p_count >= count
+            ):
+                tokens, confidences = p_tokens[:count], p_confs[:count]
+        if tokens is None or confidences is None:
+            tokens, confidences = self.drafter.propose(context, token, count)
         mx.eval(tokens, confidences)
         values = [float(value) for value in confidences.tolist()]
         kept = self.controller.trim(values)

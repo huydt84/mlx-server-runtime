@@ -16,6 +16,7 @@ from mlx_worker.native_mlx.inkling2_kernels import (
     blend_messages,
     mix_states,
     route_experts,
+    route_tokens,
     row_products,
     scaled_clip,
 )
@@ -223,3 +224,30 @@ def test_row_products_do_not_depend_on_the_step_size(rows: int) -> None:
     for token in range(5):
         alone = row_products(mx.array(x[token : token + 1]), mx.array(weight))
         np.testing.assert_array_equal(np.array(alone[0]), out[token])
+
+
+def test_route_tokens_matches_row_products_and_route_experts_bit_for_bit() -> None:
+    rng = np.random.default_rng(11)
+    x = rng.normal(size=(6, 128)).astype(np.float32)
+    weight = rng.normal(size=(64, 128)).astype(np.float32)
+    bias = rng.normal(size=(64,)).astype(np.float32) * 0.2
+
+    chosen, weights = route_tokens(
+        mx.array(x), mx.array(weight), mx.array(bias), top=8, scale=2.5
+    )
+    ref_chosen, ref_weights = route_experts(
+        row_products(mx.array(x), mx.array(weight)), mx.array(bias), top=8, scale=2.5
+    )
+
+    np.testing.assert_array_equal(np.array(chosen), np.array(ref_chosen))
+    np.testing.assert_array_equal(np.array(weights), np.array(ref_weights))
+    for token in range(6):
+        c1, w1 = route_tokens(
+            mx.array(x[token : token + 1]),
+            mx.array(weight),
+            mx.array(bias),
+            top=8,
+            scale=2.5,
+        )
+        np.testing.assert_array_equal(np.array(c1[0]), np.array(chosen[token]))
+        np.testing.assert_array_equal(np.array(w1[0]), np.array(weights[token]))

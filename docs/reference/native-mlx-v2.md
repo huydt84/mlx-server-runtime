@@ -184,10 +184,12 @@ serving it on that machine.
 
 - **Weights** stay packed in memory. `packed_matmul` decodes rows inside the
   kernel (hash-trellis, trellis, NVFP4, and Lloyd-Max formats). A step with
-  more than 8 tokens multiplies each decoded 16-row by 32-column tile with up to
-  32 tokens as 8x8 SIMD-group matrix products, so weights are never expanded in
-  device memory ([ADR-0014](../adr/0014-blocked-packed-products.md)). A step
-  with at most 8 tokens computes exactly what one-token steps compute, so
+  more than 8 tokens multiplies decoded 32-row by 16-column half-precision
+  tiles (or 16-row by 32-column tiles for Lloyd-Max formats) with up to 32
+  tokens as 8x8 SIMD-group matrix products, so weights are never expanded in
+  device memory ([ADR-0014](../adr/0014-blocked-packed-products.md),
+  [ADR-0015](../adr/0015-half-mma-packed-prefill-and-flash-relative-attention.md)).
+  A step with at most 8 tokens computes exactly what one-token steps compute, so
   verified proposals reproduce plain decoding.
 - **Model graph**: 24 layers run as 48 visits, because layers 6 to 17 run three
   times. Every visit has its own KV and convolution history. Attention adds a

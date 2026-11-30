@@ -322,7 +322,9 @@ class MlxGenerationExecutor:
                 in_flight.reservation.abort()
                 raise BatchExecutionError("CACHE_COMMIT_FAILED", str(exc)) from exc
         if self.speculator is not None:
-            self._record_speculation(in_flight, layout, len(accepted_token_ids))
+            self._record_speculation(
+                in_flight, layout, len(accepted_token_ids), token_ids
+            )
         graph_profile_metrics = _graph_profile_metrics(self.model)
         for source_index, request, cache_length, token_id in zip(
             layout.source_indices,
@@ -362,7 +364,11 @@ class MlxGenerationExecutor:
         )
 
     def _record_speculation(
-        self, in_flight: InFlightStep, layout: _BatchLayout, accepted: int
+        self,
+        in_flight: InFlightStep,
+        layout: _BatchLayout,
+        accepted: int,
+        token_ids: list[int],
     ) -> None:
         """Extend the drafter context and record what the step cost."""
 
@@ -370,7 +376,7 @@ class MlxGenerationExecutor:
         now = time.perf_counter()
         if in_flight.draft is not None:
             assert in_flight.taps is not None
-            self.speculator.read(
+            read_arrays = self.speculator.read(
                 layout.request_caches,
                 layout.cache_lengths,
                 (accepted + 1,),
@@ -382,6 +388,10 @@ class MlxGenerationExecutor:
                 (now - in_flight.prepared.started) * 1000.0,
             )
             self._last_plain_completed = None
+            if self.execution_mode == "overlap":
+                self.speculator.prefetch(
+                    layout.request_caches[0], token_ids[0], read_arrays
+                )
         elif layout.forward_mode is ForwardMode.DECODE and len(layout.requests) == 1:
             request_id = layout.requests[0].request_id
             chained = self._dispatched_steps != in_flight.sequence
@@ -393,6 +403,12 @@ class MlxGenerationExecutor:
             self._last_plain_completed = (request_id, chained, now)
         else:
             self._last_plain_completed = None
+            if (
+                self.execution_mode == "overlap"
+                and layout.forward_mode is ForwardMode.PREFILL
+                and len(layout.requests) == 1
+            ):
+                self.speculator.prefetch(layout.request_caches[0], token_ids[0])
 
     def device_next_tokens(
         self, in_flight: InFlightStep, request_ids: tuple[str, ...]
