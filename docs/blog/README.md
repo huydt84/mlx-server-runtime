@@ -139,6 +139,17 @@ time to first token on Inkling-2-Mini from 17.8 s to 9.7 s.
 
 ---
 
+**Nov 30, 2026 · 9 min read**
+
+### [Pushing Whisper Toward the M4 Pro Roofline: Redundant Encoders, Static KV, and Metal Kernels](2026-11-30-whisper-roofline-metal-kernels.md)
+
+Measuring the M4 Pro compute and bandwidth ceilings for Whisper Large V3 Turbo,
+eliminating redundant 32-layer encoder passes and per-token host syncs, fusing
+M=1 decoder GEMVs and DTW word alignment in Metal, and why truncating short
+audio windows breaks parity.
+
+---
+
 **Nov 30, 2026 · 12 min read**
 
 ### [Pushing Inkling-2-Mini Toward the M4 Pro Roofline: Half-MMA Tiles, Trellis Pair LUTs, Flash Attention, and DSpark Speculation](2026-11-30-inkling2-roofline-half-mma-flash-attention.md)
@@ -157,7 +168,7 @@ decode TPOT to 29.65 ms/tok, and DSpark speculative decode to 18.79 ms/tok
 ## Reading paths
 
 - **New to LLM inference:** 2, 5, 3, 6, 8, 11.
-- **Apple Silicon and MLX specifics:** 3, 4, 6, 9, 13, 14.
+- **Apple Silicon and MLX specifics:** 3, 4, 6, 9, 13, 14, 15.
 - **Running or operating MLX Air:** 1, 10, 11.
 
 ## Writing a post
