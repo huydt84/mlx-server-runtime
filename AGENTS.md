@@ -17,7 +17,8 @@ While editing:
 After editing:
 1. Run the narrowest relevant checks first.
 2. Run broader validation when practical.
-3. Report commands run, results, and anything skipped.
+3. Commit the validated unit of work (see `Committing Changes`).
+4. Report commands run, results, and anything skipped.
 
 ## Clarification Questions
 
@@ -228,6 +229,16 @@ Do not casually edit:
 - broad architecture documents unrelated to the task
 
 Never read, print, or modify secrets unless the user explicitly asks and the action is safe.
+
+## Committing Changes
+
+Commit changes after completing each validated unit of work rather than accumulating multiple unrelated changes in the working tree:
+
+- Run the relevant checks (including `python3 scripts/check_comments.py` for code changes) before committing. Do not commit broken or unvalidated work unless the user explicitly asks for a WIP commit.
+- Stage only the files belonging to the current unit of work (`git add <paths>`). Do not stage unrelated modified or untracked files.
+- Write a concise commit message based on the staged changes using the repository's conventional prefix style (`feat:`, `fix:`, `perf:`, `refactor:`, `test:`, `docs:`, `chore:`), without leaking plan/phase labels or conversation history.
+- Keep commits atomic: one coherent unit of work per commit.
+- Do not push to a remote, amend existing commits, or rewrite history unless explicitly asked.
 
 ## Merging to Main
 

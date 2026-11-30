@@ -447,3 +447,150 @@ def test_v1_worker_routes_transcription_without_touching_text_engine(
     assert events[0].text == "v1 ok"
     assert isinstance(events[1], WorkerCommandError)
     assert events[1].code == "INVALID_REQUEST"
+
+
+def test_whisper_metal_header_loads_and_contains_kernels() -> None:
+    from mlx_worker.native_mlx.metal_source import metal_header
+
+    source = metal_header("whisper.metal")
+    assert "whisper_gemv_row_dot" in source
+    assert "whisper_exact_gelu" in source
+    assert "whisper_reflect_index" in source
+
+
+def test_whisper_dtw_numpy_matches_reference_dp_and_tie_breaking() -> None:
+    from mlx_worker.native_mlx.whisper_kernels import _dtw_numpy
+
+    rng = np.random.default_rng(123)
+    matrix = rng.standard_normal((12, 25)).astype(np.float32)
+    matrix[3, 7] = matrix[3, 8]
+
+    n_rows, n_cols = matrix.shape
+    cost = np.full((n_rows + 1, n_cols + 1), np.inf, dtype=np.float32)
+    trace = np.full((n_rows + 1, n_cols + 1), -1, dtype=np.int8)
+    cost[0, 0] = 0.0
+    for j in range(1, n_cols + 1):
+        for i in range(1, n_rows + 1):
+            c0 = cost[i - 1, j - 1]
+            c1 = cost[i - 1, j]
+            c2 = cost[i, j - 1]
+            if c0 < c1 and c0 < c2:
+                c, t = c0, 0
+            elif c1 < c0 and c1 < c2:
+                c, t = c1, 1
+            else:
+                c, t = c2, 2
+            cost[i, j] = matrix[i - 1, j - 1] + c
+            trace[i, j] = t
+    trace[0, :] = 2
+    trace[:, 0] = 1
+    ref_path = []
+    i, j = n_rows, n_cols
+    while i > 0 or j > 0:
+        ref_path.append((i - 1, j - 1))
+        step = int(trace[i, j])
+        if step == 0:
+            i -= 1
+            j -= 1
+        elif step == 1:
+            i -= 1
+        else:
+            j -= 1
+    expected = np.array(ref_path[::-1], dtype=np.int64).T
+
+    got = _dtw_numpy(matrix)
+    assert np.array_equal(got, expected)
+
+
+def test_whisper_metal_kernels_match_reference_ops() -> None:
+    import mlx.core as mx
+    from mlx import nn
+
+    from mlx_worker.native_mlx.whisper_kernels import (
+        _dtw_numpy,
+        gemv_bias,
+        gemv_bias_gelu,
+        gemv_bias_residual,
+        gpu_dtw,
+        gpu_median_filter,
+    )
+
+    mx.random.seed(0)
+    x = mx.random.normal((1, 1, 256), dtype=mx.float16) * mx.array(
+        0.1, dtype=mx.float16
+    )
+    w1 = mx.random.normal((512, 256), dtype=mx.float16) * mx.array(
+        0.1, dtype=mx.float16
+    )
+    b1 = mx.random.normal((512,), dtype=mx.float16) * mx.array(0.1, dtype=mx.float16)
+    w2 = mx.random.normal((256, 512), dtype=mx.float16) * mx.array(
+        0.1, dtype=mx.float16
+    )
+    b2 = mx.random.normal((256,), dtype=mx.float16) * mx.array(0.1, dtype=mx.float16)
+    mx.eval(x, w1, b1, w2, b2)
+
+    got_bias = gemv_bias(x, w1, b1)
+    ref_bias = x @ w1.T + b1
+    got_gelu = gemv_bias_gelu(x, w1, b1)
+    ref_gelu = nn.gelu(ref_bias)
+    got_res = gemv_bias_residual(got_gelu, w2, b2, x)
+    ref_res = x + (ref_gelu @ w2.T + b2)
+    mx.eval(got_bias, ref_bias, got_gelu, ref_gelu, got_res, ref_res)
+
+    assert float(mx.max(mx.abs(got_bias - ref_bias)).item()) < 0.02
+    assert float(mx.max(mx.abs(got_gelu - ref_gelu)).item()) < 0.02
+    assert float(mx.max(mx.abs(got_res - ref_res)).item()) < 0.05
+
+    rng = np.random.default_rng(17)
+    data = rng.standard_normal((3, 5, 21)).astype(np.float32)
+    padded = np.pad(data, ((0, 0), (0, 0), (3, 3)), mode="reflect")
+    expected_mf = np.stack(
+        [np.median(padded[..., i : i + 7], axis=-1) for i in range(21)], axis=-1
+    ).astype(np.float32)
+    got_mf = gpu_median_filter(mx.array(data), 7)
+    mx.eval(got_mf)
+    assert np.array_equal(np.array(got_mf), expected_mf)
+
+    dtw_mat = rng.standard_normal((16, 40)).astype(np.float32)
+    assert np.array_equal(gpu_dtw(mx.array(dtw_mat)), _dtw_numpy(dtw_mat))
+
+
+def test_load_whisper_model_wraps_whisper_and_rejects_other_models(monkeypatch) -> None:
+    import sys
+    import types
+
+    from mlx_worker import transcription as transcription_module
+    from mlx_worker import whisper_fast as whisper_fast_module
+
+    class StubWhisper:
+        pass
+
+    StubWhisper.__module__ = "mlx_audio.stt.models.whisper.whisper"
+
+    class StubOther:
+        pass
+
+    StubOther.__module__ = "mlx_audio.stt.models.parakeet.parakeet"
+
+    wrapped: list[object] = []
+
+    class FakeFastModel:
+        def __init__(self, inner: object) -> None:
+            wrapped.append(inner)
+            self.inner = inner
+
+    stub_stt = types.ModuleType("mlx_audio.stt")
+    returned: list[object] = [StubWhisper(), StubOther()]
+    stub_stt.load = lambda _ref: returned.pop(0)  # type: ignore[attr-defined]
+    stub_pkg = types.ModuleType("mlx_audio")
+    stub_pkg.stt = stub_stt  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "mlx_audio", stub_pkg)
+    monkeypatch.setitem(sys.modules, "mlx_audio.stt", stub_stt)
+    monkeypatch.setattr(whisper_fast_module, "FastWhisperModel", FakeFastModel)
+
+    model = transcription_module.load_whisper_model("whisper-repo")
+    assert isinstance(model, FakeFastModel)
+    assert len(wrapped) == 1
+
+    with pytest.raises(RuntimeError, match="only Whisper checkpoints are supported"):
+        transcription_module.load_whisper_model("parakeet-repo")

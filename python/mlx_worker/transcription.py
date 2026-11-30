@@ -111,19 +111,22 @@ def read_audio(data: bytes) -> np.ndarray:
 
 
 def load_whisper_model(model_ref: str) -> Any:
-    """Load a Whisper checkpoint with ``mlx_audio.stt.load``.
+    """Load a Whisper checkpoint with ``mlx_audio.stt.load`` and accelerate it.
 
     Args:
         model_ref: Hugging Face repository id or local checkpoint path.
 
     Returns:
-        The loaded ``mlx-audio`` Whisper model.
+        An accelerated :class:`FastWhisperModel` wrapping the loaded
+        ``mlx-audio`` Whisper checkpoint.
 
     Raises:
         RuntimeError: The checkpoint is not a Whisper model.
     """
 
     from mlx_audio.stt import load
+
+    from .whisper_fast import FastWhisperModel
 
     model = load(model_ref)
     if ".whisper." not in type(model).__module__:
@@ -132,7 +135,7 @@ def load_whisper_model(model_ref: str) -> Any:
             f"{type(model).__module__}.{type(model).__name__}; only Whisper "
             "checkpoints are supported"
         )
-    return model
+    return FastWhisperModel(model)
 
 
 def _whisper_languages() -> tuple[dict[str, str], dict[str, str]]:
