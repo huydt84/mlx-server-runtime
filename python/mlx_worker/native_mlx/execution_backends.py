@@ -20,6 +20,8 @@ from .cache import (
     KVCacheGeometry,
     PagedKVCacheBackend,
 )
+from .qwen4_attention import Qwen4PagedMetalAttentionBackend
+from .qwen4_cache import Qwen4PagedKVCacheBackend
 from .windowed_attention import WindowedMetalAttentionBackend
 from .windowed_cache import WindowedPagedKVCacheBackend
 
@@ -56,6 +58,8 @@ def _build_native_metal_paged_sdpa(
 ) -> NativeExecutionBackendBundle:
     if cache_family == "windowed":
         return _build_windowed(geometry, page_size, cache_budget_bytes)
+    if cache_family == "qwen4":
+        return _build_qwen4(geometry, page_size, cache_budget_bytes)
     backend_type = (
         HybridPagedKVCacheBackend if cache_family == "hybrid" else PagedKVCacheBackend
     )
@@ -101,6 +105,26 @@ def _build_windowed(
             dtype=geometry.dtype,
         ),
         attention_backend=WindowedMetalAttentionBackend(),
+    )
+    bundle.validate()
+    return bundle
+
+
+def _build_qwen4(
+    geometry: KVCacheGeometry, page_size: int, cache_budget_bytes: int
+) -> NativeExecutionBackendBundle:
+    bundle = NativeExecutionBackendBundle(
+        backend_id=DEFAULT_NATIVE_EXECUTION_BACKEND,
+        cache_backend=Qwen4PagedKVCacheBackend(
+            num_layers=geometry.num_layers,
+            num_kv_heads=geometry.num_kv_heads,
+            head_dim=geometry.head_dim,
+            page_size=page_size,
+            budget_bytes=cache_budget_bytes,
+            dtype=geometry.dtype,
+            kv_layer_indices=geometry.kv_layer_indices,
+        ),
+        attention_backend=Qwen4PagedMetalAttentionBackend(),
     )
     bundle.validate()
     return bundle

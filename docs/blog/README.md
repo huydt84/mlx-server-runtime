@@ -165,10 +165,23 @@ decode TPOT to 29.65 ms/tok, and DSpark speculative decode to 18.79 ms/tok
 
 ---
 
+**Dec 6, 2026 · 9 min read**
+
+### [Running Qwen4-35B-A3B-MLX-4bit on a 24 GB Mac: From 673 ms Compressor Thrashing to 52.5 ms/tok](2026-12-06-serving-qwen4-35b-on-24gb-apple-silicon.md)
+
+Why offloading Qwen4's 10.73 GiB Engram still leaves 20.94 GiB against a
+17.76 GiB Metal working set, diagnosing 14.4 GiB/token macOS VM compressor
+thrashing, rejected `mmap` and `F_NOCACHE` MoE experiments, and how Metal
+wiring, GIL-releasing parallel `os.pread`, direct decode `quantized_matmul`,
+and an overlapped GPU LRU expert cache reached 17.6–19.0 tok/s direct decode
+and 14.39 tok/s end-to-end HTTP/SSE serving.
+
+---
+
 ## Reading paths
 
 - **New to LLM inference:** 2, 5, 3, 6, 8, 11.
-- **Apple Silicon and MLX specifics:** 3, 4, 6, 9, 13, 14, 15.
+- **Apple Silicon and MLX specifics:** 3, 4, 6, 9, 13, 14, 15, 16.
 - **Running or operating MLX Air:** 1, 10, 11.
 
 ## Writing a post

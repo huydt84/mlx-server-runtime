@@ -22,6 +22,7 @@ The registered architecture classes and their known-good checkpoints are:
 | `Lfm2MoeForCausalLM` | `mlx-community/LFM2.5-8B-A1B-MLX-4bit` |
 | `Qwen3_5ForConditionalGeneration` (dense, text only) | `prism-ml/Bonsai-27B-mlx-1bit`, `prism-ml/Ternary-Bonsai-2-27B-mlx-2bit` |
 | `Inkling2LoopForConditionalGeneration` (LookAtMyQuant packs, text only) | `shinmegamiboson/Inkling-2-Mini-LookAtMyQuant-5.4GB`, `shinmegamiboson/Inkling-2-Mini-LookAtMyQuant-12.8GB` |
+| `Qwen4MoeForConditionalGeneration` (text only, SSD Engram + budgeted MoE residency) | `unsloth/Qwen4-35B-A3B-MLX-4bit` |
 
 A checkpoint without `architectures` is matched by model type only where a
 registered class implements its weight format: `prism_hadamard_qwen35` maps to
@@ -132,9 +133,10 @@ beyond 2% or 50 microseconds, whichever allowance is larger.
 
 ## Hybrid Models
 
-`Lfm2MoeForCausalLM` and `Qwen3_5ForConditionalGeneration` use the hybrid
-cache: attention layers store paged KV, and the other layers keep
-request-local state committed with each step.
+`Lfm2MoeForCausalLM`, `Qwen3_5ForConditionalGeneration`, and
+`Qwen4MoeForConditionalGeneration` use hybrid caches: attention layers store
+paged KV, and the other layers keep request-local state committed with each
+step.
 
 - LFM2 short-convolution layers keep the last `conv_L_cache - 1` inputs.
 - Qwen3.5 Gated DeltaNet layers keep the last `linear_conv_kernel_dim - 1`
@@ -153,6 +155,32 @@ request-local state committed with each step.
 The Gated DeltaNet recurrence uses the `mlx-lm` Metal kernel
 (`mlx_lm.models.gated_delta`), so native and `mlx-lm` runs execute the same
 recurrence code.
+
+### Qwen4-MoE (`Qwen4MoeForConditionalGeneration`)
+
+`Qwen4MoeForConditionalGeneration` serves text-only `unsloth/Qwen4-35B-A3B-MLX-4bit`
+checkpoints using the isolated `qwen4` cache/attention bundle (`paged-mlx-qwen4`):
+
+- **Architecture:** 30 Gated DeltaNet linear-attention layers (`sigmoid` output
+  gate) interleaved with 10 Qwen Sparse Attention (QSA) layers (2 KV heads,
+  256 head dim, 20 KiB/token KV footprint, 2,048-token sparse indexer budget),
+  four-branch gated hyper-connection residuals, 256-expert MoE (8 routed + 1
+  shared), and an n-gram Per-Layer Embedding (PLE / Engram) at layer 1.
+- **Vision & MTP shards:** Text-only serving ignores `vision_tower.` and `mtp.`
+  entries; `model-vision.safetensors` does not need to be downloaded.
+- **SSD Engram and budgeted MoE residency:** Engram tables larger than 256 MiB
+  (10.73 GiB on Qwen4-35B-A3B-MLX-4bit) are read directly from safetensors
+  shards via `F_NOCACHE` parallel `os.pread` overlapped with Layer 0 GPU
+  compute. On Macs whose Metal working set holds all non-Engram weights
+  (≥32 GiB RAM), all 40 MoE layers stay 100% GPU-resident. On a 24 GiB Mac
+  (`17.76 GiB` working set), `plan_qwen4_residency` offloads `embed_tokens` and
+  tail MoE layers behind a 64-expert per-layer GPU LRU cache (23 resident + 17
+  offloaded ≈ 14.32 GiB weights) and wires resident weights with
+  `mx.set_wired_limit` (see [ADR-0016](../adr/0016-qwen4-ssd-engram-and-budgeted-moe-residency.md)).
+- **Tuning variables:** `MLX_RUNTIME_QWEN4_GPU_WEIGHT_FRACTION` (default `0.82`),
+  `MLX_RUNTIME_QWEN4_RESIDENT_MOE_LAYERS`, `MLX_RUNTIME_QWEN4_MOE_CACHE_EXPERTS`,
+  `MLX_RUNTIME_QWEN4_OFFLOAD_EMBED`, and `MLX_RUNTIME_QWEN4_OFFLOAD_ENGRAM`.
+- **Host validation:** `bash mlx-host-validation/scripts/native_qwen4.sh`.
 
 ### Hadamard-Rotated Packs
 
@@ -378,7 +406,7 @@ request totals.
 
 - The only registered production execution backend is currently `native-metal-paged-sdpa`.
 - Only explicitly implemented architecture classes are supported.
-- Hybrid models (LFM2-MoE, Qwen3.5) and Inkling-2-Mini run without a prefix cache.
+- Hybrid models (LFM2-MoE, Qwen3.5, Qwen4-MoE) and Inkling-2-Mini run without a prefix cache.
 - Inkling-2-Mini rounds its packed inputs to float16 and its message gates to
   bfloat16, like the reference runtime. Expert routing can flip on near-ties,
   so logits depend slightly on step shape and greedy text can differ with

@@ -13,7 +13,13 @@ import mlx.core as mx
 
 from .cache import KVCacheGeometry
 from .interfaces import NativeModel
-from .mapping import WeightIndex, WeightMappingAdapter, load_weight_index
+from .mapping import (
+    WeightIndex,
+    WeightMappingAdapter,
+    WeightMappingPlan,
+    load_mapped_weights,
+    load_weight_index,
+)
 from .speculative import DrafterCheckpoint
 
 
@@ -64,6 +70,8 @@ class ArchitectureSpec:
     cache_family: str = "kv"
     weight_index_loader_name: str | None = None
     """Loader in the model module for checkpoints without safetensors indexes."""
+    weight_loader_name: str | None = None
+    """Loader in the model module when weights require custom residency or SSD stores."""
     drafter_module_name: str | None = None
     """Module whose ``load_drafter`` opens the family's drafter checkpoints."""
     step_memory: StepMemory | None = None
@@ -86,6 +94,11 @@ class ArchitectureSpec:
                 load_weight_index
                 if self.weight_index_loader_name is None
                 else getattr(module, self.weight_index_loader_name)
+            ),
+            load_weights=(
+                load_mapped_weights
+                if self.weight_loader_name is None
+                else getattr(module, self.weight_loader_name)
             ),
         )
 
@@ -141,6 +154,9 @@ class ArchitectureExecutionPlan:
     supports_prefix_cache: bool
     cache_family: str
     load_weight_index: Callable[[Path], WeightIndex] = load_weight_index
+    load_weights: Callable[[WeightIndex, WeightMappingPlan], list[tuple[str, Any]]] = (
+        load_mapped_weights
+    )
 
 
 _MIB = 1024 * 1024
@@ -270,6 +286,31 @@ _REGISTRY: dict[str, ArchitectureSpec] = {
         drafter_module_name=".models.inkling2_drafter",
         step_memory=StepMemory(
             base_bytes=1024 * _MIB,
+            bytes_per_token=_MIB // 2,
+            buffer_cache_bytes=256 * _MIB,
+        ),
+    ),
+    "Qwen4MoeForConditionalGeneration": ArchitectureSpec(
+        architecture_class="Qwen4MoeForConditionalGeneration",
+        known_good_checkpoint="unsloth/Qwen4-35B-A3B-MLX-4bit",
+        compatibility_probes=(),
+        module_name=".models.qwen4",
+        parse_config_name="parse_qwen4_config",
+        weight_adapter_name="Qwen4WeightAdapter",
+        model_factory_name="build_qwen4_model",
+        cache_geometry_factory=lambda config: KVCacheGeometry(
+            num_layers=int(config.num_hidden_layers),
+            num_kv_heads=int(config.num_key_value_heads),
+            head_dim=int(config.head_dim),
+            dtype=_KV_DTYPES[config.kv_cache_dtype],
+            kv_layer_indices=tuple(config.full_attention_layers),
+        ),
+        supports_prefix_cache=False,
+        cache_family="qwen4",
+        weight_index_loader_name="load_qwen4_weight_index",
+        weight_loader_name="load_qwen4_weights",
+        step_memory=StepMemory(
+            base_bytes=768 * _MIB,
             bytes_per_token=_MIB // 2,
             buffer_cache_bytes=256 * _MIB,
         ),

@@ -29,7 +29,6 @@ from .interfaces import NativeBackendOptions
 from .mapping import (
     WeightArtifactValidationError,
     WeightMappingBug,
-    load_mapped_weights,
 )
 from .memory import (
     KVMemoryError,
@@ -183,7 +182,7 @@ def build_native_artifacts(
             model,
         ) from exc
     try:
-        weights = load_mapped_weights(index, mapping_plan)
+        weights = plan.load_weights(index, mapping_plan)
     except WeightArtifactValidationError as exc:
         raise _failure(
             "INVALID_WEIGHT_ARTIFACTS",
@@ -555,6 +554,9 @@ def resolve_model_path(model: str) -> Path:
 
         return Path(hf_repo_to_path(model))
     except Exception as exc:
+        cached = _resolve_cached_text_snapshot(model)
+        if cached is not None:
+            return cached
         raise _failure(
             "MODEL_RESOLUTION_FAILED",
             str(exc),
@@ -562,6 +564,22 @@ def resolve_model_path(model: str) -> Path:
             "malformed_checkpoint",
             model,
         ) from exc
+
+
+def _resolve_cached_text_snapshot(model: str) -> Path | None:
+    try:
+        from huggingface_hub import snapshot_download
+
+        resolved = Path(
+            snapshot_download(
+                model,
+                local_files_only=True,
+                ignore_patterns=["model-vision.safetensors"],
+            )
+        )
+    except Exception:
+        return None
+    return resolved if (resolved / "config.json").exists() else None
 
 
 def build_finalized_token_ids(
