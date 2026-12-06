@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import socket
+import sys
 import threading
 import wave
 from types import SimpleNamespace
@@ -169,6 +170,29 @@ def test_engine_maps_openai_options_to_whisper() -> None:
     assert response.text == " Bonjour."
     assert response.segments[0].no_speech_prob == pytest.approx(0.02)
     assert [word.word for word in response.words] == [" Bonjour."]
+
+
+def test_engine_replaces_non_finite_segment_statistics() -> None:
+    model = FakeWhisper()
+    original = model.generate
+
+    def generate(audio: np.ndarray, **kwargs: Any) -> SimpleNamespace:
+        output = original(audio, **kwargs)
+        output.segments[0].update(
+            no_speech_prob=float("nan"), avg_logprob=float("-inf")
+        )
+        output.segments[0]["words"][0]["end"] = float("inf")
+        return output
+
+    model.generate = generate  # type: ignore[method-assign]
+    response = _engine(model).transcribe(_request(word_timestamps=True))
+
+    payload = json.loads(encode_event(response), parse_constant=pytest.fail)
+    segment = payload["response"]["segments"][0]
+    assert segment["no_speech_prob"] == 0.0
+    assert segment["avg_logprob"] == -sys.float_info.max
+    assert segment["compression_ratio"] == pytest.approx(0.7)
+    assert payload["response"]["words"][0]["end"] == sys.float_info.max
 
 
 def test_engine_omits_words_unless_requested() -> None:

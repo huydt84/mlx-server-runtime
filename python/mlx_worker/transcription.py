@@ -10,8 +10,10 @@ from __future__ import annotations
 import base64
 import binascii
 import io
+import math
 import os
 import shutil
+import sys
 import time
 from collections.abc import Callable
 from typing import Any
@@ -238,22 +240,22 @@ class WhisperTranscriptionEngine:
             TranscriptionSegment(
                 id=index,
                 seek=int(segment.get("seek", 0)),
-                start=float(segment.get("start", 0.0)),
-                end=float(segment.get("end", 0.0)),
+                start=_finite(segment.get("start", 0.0)),
+                end=_finite(segment.get("end", 0.0)),
                 text=str(segment.get("text", "")),
                 tokens=tuple(int(token) for token in segment.get("tokens", [])),
-                temperature=float(segment.get("temperature", 0.0)),
-                avg_logprob=float(segment.get("avg_logprob", 0.0)),
-                compression_ratio=float(segment.get("compression_ratio", 0.0)),
-                no_speech_prob=float(segment.get("no_speech_prob", 0.0)),
+                temperature=_finite(segment.get("temperature", 0.0)),
+                avg_logprob=_finite(segment.get("avg_logprob", 0.0)),
+                compression_ratio=_finite(segment.get("compression_ratio", 0.0)),
+                no_speech_prob=_finite(segment.get("no_speech_prob", 0.0)),
             )
             for index, segment in enumerate(raw_segments)
         )
         words = tuple(
             TranscriptionWord(
                 word=str(word.get("word", "")),
-                start=float(word.get("start", 0.0)),
-                end=float(word.get("end", 0.0)),
+                start=_finite(word.get("start", 0.0)),
+                end=_finite(word.get("end", 0.0)),
             )
             for segment in raw_segments
             for word in segment.get("words", None) or []
@@ -334,6 +336,29 @@ class TranscriptionService:
         return WorkerCommandError(
             code=code, request_id=request.request_id, message=message
         )
+
+
+def _finite(value: Any) -> float:
+    """Convert a segment statistic to a float that JSON can carry.
+
+    ``json.dumps`` writes NaN and infinity as bare ``NaN``/``Infinity`` tokens,
+    which the gateway rejects. The decoder reports a NaN ``no_speech_prob``
+    when the checkpoint has no no-speech token or no tokens were decoded.
+
+    Args:
+        value: A number from a decoded segment or word.
+
+    Returns:
+        The value; NaN becomes 0.0 and infinities become the largest finite
+        float with the same sign.
+    """
+
+    number = float(value)
+    if math.isnan(number):
+        return 0.0
+    if math.isinf(number):
+        return math.copysign(sys.float_info.max, number)
+    return number
 
 
 def _elapsed_ms(started: float) -> int:
