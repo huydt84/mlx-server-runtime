@@ -239,15 +239,35 @@ now branches on `constexpr bool HALF_MMA = (sizeof(W) == 2 && sizeof(X) == 2)`:
   storage, while `lm6`/`lm8` `levels` (4-byte aligned in the packed blob) stay
   on scalar `float` loads.
 
-### 2. 13-Bit Pair LUT for `rtr1` and Small-Bank Dense Row Splitting (`T <= 8`)
+### 2. 13-Bit Pair LUT for `rtr1`, Fibonacci Hash Trellis (`ht*`), and Small-Bank Row Splitting (`T <= 8`)
 
 Inspecting `rtr1`–`rtr4` codebooks showed no algebraic or sign symmetry
 (3,168–3,335 unique fp16 values out of 4,096). However, in `rtr1` (`bits = 1`),
 two consecutive 12-bit trellis states overlap by 11 bits, so a 2-weight pair is
-addressed by a single **13-bit** index (`8,192 × half2 = 32 KB`)—which fits
-exactly inside M4's 32 KB threadgroup SRAM.
+addressed by a single **13-bit** index (`8,192 × half2 = 32,768 bytes = 32 KB`)
+— which fits **exactly** inside Apple M4's 32 KB threadgroup SRAM:
 
-- `build_trellis_luts` appends the 16,384-half pair LUT at
+```text
+16-weight rtr1 chunk (16 new bits + 11 trailing overlap bits in bits32[26:0]):
+  Scalar 12-bit LUT (16 gathers):  bits32[26:15], [25:14], [24:13], ..., [11:0]
+  Pair   13-bit LUT ( 8 gathers):  bits32[26:14] -> half2(w0, w1)
+                                   bits32[24:12] -> half2(w2, w3)
+                                   ...
+                                   bits32[12:0]  -> half2(w14, w15)
+```
+
+Meanwhile, the hash-trellis formats (`ht1`/`ht2`/`ht3` in
+`python/mlx_worker/native_mlx/kernels/packed_formats.metal`) avoid large
+codebooks by compressing every 12-bit state through a single-instruction
+**Knuth / Fibonacci multiplicative hash** (`0x9E3779B1u ≈ 2^32 / φ`) into a
+tiny 4 KB threadgroup table that yields **2 or 4 weights per gather**:
+
+```metal
+// ht2: 4 weights per single half4 threadgroup gather (512 entries = 4 KB TG SRAM)
+w[0] = lut4[(((p12 >> 8) & 0xFFFu) * 0x9E3779B1u) >> 23u];
+```
+
+- `build_trellis_luts` appends the 16,384-half `rtr1` pair LUT at
   `PACKED_RTR1_PAIR_OFFSET = 22528`.
 - `packed_decode_rtr1_pair` in
   `python/mlx_worker/native_mlx/kernels/packed_formats.metal` halves `rtr1`
@@ -305,8 +325,29 @@ heads sharing one KV head (6 simdgroups per threadgroup):
   entirely whenever tile query–key distances exceed `EXTENT`.
 - Accumulates `Q·K^T`, `Q_rel·R_proj^T`, and `P·V` with
   `simdgroup_matrix<half, 8, 8> → float8x8`.
-- Maintains register-only online softmax via `simd_shuffle_xor(1u/8u)` with the
-  per-head sink logit folded directly into the running max/sum.
+- Maintains **register-only online softmax directly inside the 8×8 MMA fragment
+  layout** with the per-head sink logit folded into the running max/sum.
+  Because Apple's `simdgroup_matrix<T, 8, 8>` maps lane `l ∈ [0, 31]` to
+  `row = ((l >> 4) & 1) * 4 + ((l >> 1) & 3)` (bits 4, 2, 1) and
+  `col = ((l >> 3) & 1) * 4 + (l & 1) * 2` (bits 3, 0), the four lanes holding
+  the 8 columns of any given matrix row differ **only in bit 0 and bit 3**:
+
+```text
+Apple GPU 8×8 simdgroup_matrix lane ownership (each lane owns a 2-col pair):
+  row 0:  lane 0 [c0,c1] | lane 1 [c2,c3] | lane 8 [c4,c5] | lane 9 [c6,c7]
+          <-- xor 1 swaps {0,1} & {8,9} --> <-- xor 8 swaps {0,8} & {1,9} -->
+
+  float rel_fa_row_max(float v) {
+    v = max(v, simd_shuffle_xor(v, 1u));   // combine cols {0..3} and {4..7}
+    v = max(v, simd_shuffle_xor(v, 8u));   // combine all 8 columns of this row
+    return v;                              // zero threadgroup memory, zero barriers!
+  }
+```
+
+  So `flash_relative_paged_attention` reduces tile row-max and row-sum,
+  rescales `o_frag[d].thread_elements()`, and converts `P` into `half2`
+  fragments **entirely in registers** without ever spilling `S` or `P` to
+  threadgroup memory.
 
 Diagnostic `T=256` attention latency (40 windowed visits, 8 global visits):
 
@@ -350,7 +391,17 @@ drafting:
    ran at only 39–62 GB/s. Writing a dedicated `simdgroup_matrix<half, 8, 8> →
    float8x8` 4-bit `group_size=64` kernel (`dspark_qmm8_4bit_g64`, 32 output
    rows per simdgroup, 4 simdgroups/TG, `uint2` weight loads) and switching
-   drafter weights/norms to `float16` cut chained layer-0 matmuls from:
+   drafter weights/norms to `float16` took advantage of two Metal shortcuts:
+   - **Zero threadgroup staging for `X`:** Using the same Apple GPU 8×8 lane
+     mapping (`dspark_block_row(lane)`, `dspark_block_col(lane)`), each lane
+     loads its exact `half2` slice straight from device memory into
+     `a_frag.thread_elements()` (`x_ptr[(k_off + c * 8u) / 2u]`), staging only
+     the 32×16 dequantized weights in per-simdgroup scratch.
+   - **`simdgroup_barrier` instead of `threadgroup_barrier`:** Because each of
+     the 4 simdgroups owns its own private 1 KB (`16 × 32 × 2 B`) weight tile,
+     no cross-simdgroup synchronization is ever needed inside the K-loop.
+
+   Together these cut chained layer-0 matmuls from:
    - `qkv` (`8×2304 → 5120`): `0.169 → 0.094 ms` (1.80× faster)
    - `gate_up` (`8×2304 → 18432`): `0.414 → 0.191 ms` (2.17× faster, 125.3 GB/s)
    - `down` (`8×9216 → 2304`): `0.193 → 0.113 ms` (1.71× faster)

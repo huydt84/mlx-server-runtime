@@ -96,15 +96,42 @@ Two Qwen3.5 GGUF subtleties matter for correctness:
    Walsh-Hadamard transform *before* multiplying by the per-width `±1` signs
    (`D * (H * x)`), the reverse of `prism-ml/Ternary-Bonsai-2-27B-mlx-2bit`'s
    `"explicit"` mode (`H * (D * x)`).
-2. **`prism.hadamard.gdn_v_grouped = true` and `ssm_a`:** `llama.cpp`'s
-   converter permutes Gated DeltaNet V heads from grouped `(16, 3, 128)` to
-   tiled `(3, 16, 128)` on `attn_qkv` V rows, `attn_gate`, `ssm_alpha`,
-   `ssm_beta`, `ssm_a`, `ssm_dt.bias`, and `ssm_conv1d` V channels, while
-   leaving Hadamard-folded `ssm_out.weight` in grouped order. Because
-   `mlx_lm.models.gated_delta.gated_delta_update` already uses grouped order,
-   `qwen3_5_gguf.py` un-tiles those seven tensors once at load time (and
-   converts `ssm_a = -exp(A_log)` into `A_log = log(-ssm_a)`), avoiding any
-   runtime permutation.
+2. **`prism.hadamard.gdn_v_grouped = true` and `ssm_a`:** Qwen3.5/3.8 Gated
+   DeltaNet has `16` key heads and `48` value heads (`rep = 3` V heads per K
+   head, `head_dim = 128`, total `6,144` V channels). Hugging Face and MLX
+   order those 48 V heads **grouped by K head**, while `llama.cpp`'s GGUF
+   converter transposes them to **tiled (strided) order** on 7 tensors — yet
+   leaves Hadamard-folded `ssm_out.weight` in **grouped** order:
+
+```text
+48 V-heads (16 K-groups k0..k15 × 3 repeats r0..r2, each head = 128 channels)
+
+HF / MLX grouped order — shape (16, 3, 128):
+  [ k0r0, k0r1, k0r2 | k1r0, k1r1, k1r2 | ... | k15r0, k15r1, k15r2 ]
+    <--- 8 consecutive heads = 1,024 channels = 1 Hadamard block --->
+
+llama.cpp GGUF tiled order — shape (3, 16, 128) on 7 tensors:
+  [ k0r0, k1r0, ..., k15r0 | k0r1, k1r1, ..., k15r1 | k0r2, k1r2, ..., k15r2 ]
+
+  Permuted to tiled in GGUF:
+    1. attn_qkv.weight (V slice [4096:10240])   5. ssm_a  (also stores -exp(A_log))
+    2. attn_gate.weight                         6. ssm_dt.bias
+    3. ssm_alpha.weight                         7. ssm_conv1d.weight (V channels)
+    4. ssm_beta.weight
+
+  Kept in grouped order in GGUF (prism.hadamard.gdn_v_grouped = true):
+    • ssm_out.weight — folded with block-1024 Walsh-Hadamard across 8 adjacent
+      heads (8 × 128 = 1024). Permuting columns after folding would scramble
+      channels across orthogonal 1024-wide blocks and break W_f · (D · H · x).
+```
+
+   Because `llama.cpp` runs its recurrence in tiled order while `ssm_out`
+   expects grouped order, `llama.cpp` must permute activations between the two
+   layouts on every step. Because `mlx_lm.models.gated_delta.gated_delta_update`
+   already operates in grouped order, `qwen3_5_gguf.py` un-tiles those 7
+   tensors **once at load time** (reordering whole 54-byte `TQ1_0` rows without
+   dequantizing them, and recovering `A_log = log(-ssm_a)`), paying **zero
+   runtime transpose overhead**.
 
 ### Activation Precision Parity (`float16` vs `bfloat16` vs `float32`)
 
@@ -163,14 +190,50 @@ batched runs):
 
 The winning representation (`TQ2_0`, 66 bytes / 256 weights = 2.0625 bpw,
 `+1.14 GiB` total weight residency) is a **100% bit-exact lossless** unpack of
-`TQ1_0` performed on GPU at load time. Each `uint32` stores 8 even trits (`0, 1,
-2`) in bits `0..15` and 8 odd trits in bits `16..31`. In IEEE-754 FP16,
-`0x6400` encodes `1024.0h`, so `as_type<half2>(((v >> 2k) & 0x00030003u) |
-0x64006400u) + half2(-1025.0h)` decodes two consecutive weights in `{-1, 0,
-+1}` using pure bitwise + FP16 ALU with zero LUTs and zero integer-to-half
-casts. For `5,120`-row matrices (`down_proj`, `out_proj`, `o_proj`), switching
-to `sg=4, L=16, rps=2` raised `down_proj` (`5,120 × 17,408`) to **201.4 GB/s
-(`0.114 ms`, 96.6% of copy ceiling)**.
+`TQ1_0` performed on GPU at load time (`ggml_tq1_0_raw_to_tq2_0`). Notice in
+the ablation table above why naive `TQ2_0` (`half(v & 3u)`) still crawled at
+`95.8 GB/s`: converting 16 integer trits per `uint32` through integer-to-half
+cast instructions (`u2h`) saturates ALU pipelines faster than DRAM can feed
+weights.
+
+Instead of casting integers to floats, we exploit IEEE-754 FP16's exponent
+bitfield directly:
+
+```text
+IEEE-754 binary16 (half) layout — 16 bits:
+  bit:     15   14 13 12 11 10   9 8 7 6 5 4 3 2 1 0
+          [ S |   Exponent    |       Mantissa       ]
+  0x6400 =  0 | 1  1  0  0  1 | 0 0 0 0 0 0 0 0 0 0
+              exp = 25 (biased by 15 -> 2^(25-15) = 2^10 = 1024.0h)
+              At exponent 2^10, the 10-bit mantissa has 1 ULP = 1.0 exact!
+
+  OR any small integer q in {0, 1, 2} into bits [1:0]:
+    q = 0 (00) -> 0x6400 -> as_type<half> = 1024.0h -> + (-1025.0h) = -1.0h
+    q = 1 (01) -> 0x6401 -> as_type<half> = 1025.0h -> + (-1025.0h) =  0.0h
+    q = 2 (10) -> 0x6402 -> as_type<half> = 1026.0h -> + (-1025.0h) = +1.0h
+```
+
+To decode **two adjacent weights at once** directly into a `half2` without
+unpacking bytes, `ggml_tq1_0_raw_to_tq2_0` packs 16 weights into each `uint32`
+with **even trits in the low 16 bits and odd trits in the high 16 bits**:
+
+```text
+TQ2_0 uint32 word v (16 weights: w0..w15, each 2 bits in {0, 1, 2}):
+  bits [31:16] (odd):   [ w15 | w13 | w11 | w9 | w7 | w5 | w3 | w1 ]
+  bits [15:0]  (even):  [ w14 | w12 | w10 | w8 | w6 | w4 | w2 | w0 ]
+
+For k = 0..7 (decoding pair w_{2k}, w_{2k+1}):
+  1. (v >> (2 * k)) & 0x00030003u     ->  [ 0000 0000 0000 00(w_{2k+1}) | 0000 0000 0000 00(w_{2k}) ]
+  2. | 0x64006400u                    ->  [ 0x6400 | w_{2k+1}           | 0x6400 | w_{2k}           ]
+  3. as_type<half2>(bits) + (-1025.0h)->  half2(w_{2k} - 1, w_{2k+1} - 1) in {-1.0h, 0.0h, +1.0h}
+```
+
+That inner loop in `ggml_tq2_0_matvec` (`python/mlx_worker/native_mlx/kernels/ggml_quants.metal`)
+decodes two ternary weights with **zero LUTs, zero branches, and zero
+integer-to-half casts** — just shift, mask, OR, and a `half2` add before
+`fma(wv, xv[k], s2)`. For `5,120`-row matrices (`down_proj`, `out_proj`,
+`o_proj`), switching to `sg=4, L=16, rps=2` raised `down_proj`
+(`5,120 × 17,408`) to **201.4 GB/s (`0.114 ms`, 96.6% of copy ceiling)**.
 
 ### Fixing the `c=4` Register-Spill Cliff and Adding MMA Prefill
 
@@ -197,18 +260,42 @@ hardware MMA across prefill and higher concurrency:
 
 - **`Q3_K` `lm_head` (`248,320 × 5,120`):** Baseline scalar `Q3_K` took
   **10.825 ms (50.5 GB/s)** — almost a quarter of the optimized step budget.
-  Pre-decoding the 16 6-bit sub-block scales into `float16` at load time
-  (`+89 MB`, `635.7 MB` total) and applying the same `0x64006400u` `half2`
-  bit-trick (`- 1028.0h` with `hmask` bit shifted into bit 2) at `sg=4, L=16,
-  rps=2` cut `lm_head` latency from **10.825 ms to 2.778 ms (228.8 GB/s —
-  3.90× faster)**.
-- **Fused block-1024 Walsh-Hadamard (`FWHT1024`):** Replacing `mx.hadamard_transform`
-  + `* signs` + cast (`26.9 µs` per 5120-wide vector) with a single-barrier
-  128-thread in-register + `simd_shuffle_xor` Metal kernel dropped standalone
-  cost to **11.2 µs (2.4× faster)**, and fusing it into `RMSNorm`, `SwiGLU`,
-  `sigmoid` gate, and `RMSNorm128 * SiLU` removed all standalone rotation
-  launches. Noticeably, fusing the final 64 attention/GDN output rotations gave
-  a **null result on `c=1` decode** (`43.57 ms` -> `43.92 ms`, within ±1% noise),
+  Pre-decoding the 16 6-bit sub-block scales multiplied by `d_all` into
+  `float16` at load time (`+89 MB`, `635.7 MB` total) eliminates runtime scale
+  unpacking, and the **exact same `0x64006400u` IEEE-754 bit-trick** generalizes
+  to signed 3-bit weights `{-4..+3}` by placing `hmask` into bit 2 (value `4`)
+  and subtracting `1028.0h`:
+
+```metal
+const uint e_lo =
+    ((q_lo >> (j * 2u)) & 0x00030003u) |       // low 2 bits (0..3) in both half lanes
+    (((hm >> j) & 0x00010001u) << 2u) |        // high bit (0 or 4) -> mantissa bit 2
+    0x64006400u;                               // exponent 2^10 -> 1024.0h + q3 (q3 in 0..7)
+const half2 we_lo = (as_type<half2>(e_lo) + half2(-1028.0h)) * half2(scp[j * 2u]);
+```
+
+  At `sg=4, L=16, rps=2`, `ggml_q3_k_matvec_fast` cut `lm_head` latency from
+  **10.825 ms to 2.778 ms (228.8 GB/s — 3.90× faster)**.
+- **Single-barrier fused block-1024 Walsh-Hadamard (`FWHT1024`):** Replacing
+  `mx.hadamard_transform` + `* signs` + cast (`26.9 µs` per 5120-wide vector)
+  with `fwht1024_block_in_tg` dropped standalone cost to **11.2 µs (2.4×
+  faster)** by running all 10 butterfly stages (`2^10 = 1,024`) across 128
+  threads (4 SIMD groups × 32 lanes, 8 floats/thread) with **only one
+  `threadgroup_barrier`**:
+
+```text
+1024-point FWHT across 128 threads (tid = 0..127, 8 floats v[0..7] per thread):
+  Stages 0, 1, 2 (strides 1, 2, 4):          in-register butterflies on v[0..7]     (0 barriers)
+  Stages 3, 4, 5, 6, 7 (strides 8..128):     simd_shuffle_xor(v[i], 1 << bit)       (0 barriers)
+  Store v[0..7] -> threadgroup float buf[1024]  +  1x threadgroup_barrier
+  Stages 8, 9 (strides 256, 512):            4-point butterfly on buf[idx + {0,256,512,768}]
+                                             × 0.03125f (1/sqrt(1024)) × post_signs -> device out
+```
+
+  Fusing this 1-barrier transform directly into `RMSNorm`, `SwiGLU`, `sigmoid`
+  gate, and `RMSNorm128 * SiLU` removed all standalone rotation launches.
+  Noticeably, fusing the final 64 attention/GDN output rotations gave a **null
+  result on `c=1` decode** (`43.57 ms` -> `43.92 ms`, within ±1% noise),
   confirming `c=1` had already hit the memory-bandwidth wall.
 
 ## Results

@@ -119,7 +119,12 @@ Sub-op profiling of the 4 decoder layers showed that while MLX's LM head already
 
 - `whisper_gemv_bias` (`x @ W.T + bias`)
 - `whisper_gemv_bias_residual` (`residual + x @ W.T + bias`)
-- `whisper_gemv_bias_gelu` (`gelu(x @ W.T + bias)` with an Abramowitz–Stegun `erf` approximation, max fp16 diff `0.00195` vs `nn.gelu`)
+- `whisper_gemv_bias_gelu` (`gelu(x @ W.T + bias)`): Metal has no built-in
+  `erf()` intrinsic, so `whisper_exact_gelu` evaluates the 5th-order
+  Abramowitz–Stegun rational polynomial in Horner form (`t = 1 / (1 + 0.3275911
+  * |v|/sqrt(2))`, `erf(|v|/sqrt(2)) ≈ 1 - P_5(t) * exp(-v^2 / 2)`) directly in
+  registers before the single `half` store (max fp16 diff `0.00195` vs
+  `nn.gelu`).
 
 | Decoder 4-Layer Group | MLX `matmul + bias` | Custom Metal Fused GEMV | Speedup |
 | --- | ---: | ---: | ---: |
@@ -134,7 +139,19 @@ Sub-op profiling of the 4 decoder layers showed that while MLX's LM head already
 Instead of re-running the encoder for `word_timestamps=True`, `_find_alignment` runs only the 4-layer decoder prefill against the cached cross-KV, computing `cross_qk` solely for the layers in `model.alignment_heads`. Then two Metal kernels in `whisper.metal` / `whisper_kernels.py` replace the Python post-processing:
 
 - `whisper_median_filter`: reflect-padded register insertion sort (`16×100×1500` dropped from `177.36 ms` in Python and `92.23 ms` in NumPy `np.partition` to **`6.93 ms`**, exact bit-for-bit match).
-- `whisper_dtw`: single-threadgroup anti-diagonal dynamic programming in threadgroup SRAM with exact tie-breaking (`100×1500` dropped from `48.34 ms` in Python and `17.86 ms` in anti-diagonal NumPy to **`3.17 ms`**, exact path match).
+- `whisper_dtw`: single-threadgroup **anti-diagonal wavefront dynamic programming** in threadgroup SRAM with exact tie-breaking (`100×1500` dropped from `48.34 ms` in Python and `17.86 ms` in anti-diagonal NumPy to **`3.17 ms`**, exact path match). Each DP cell `(i, j)` on anti-diagonal `d = i + j` depends only on `(i-1, j-1)` (diagonal `d - 2`), `(i-1, j)` (diagonal `d - 1`), and `(i, j-1)` (diagonal `d - 1`):
+
+```text
+Anti-diagonal wavefront DP (1 threadgroup, thread i owns row i):
+  DP grid cell (i, j) on diagonal d = i + j:
+    c0 = (i-1, j-1)  lives in buf[p2][i - 1]   (diagonal d - 2)
+    c1 = (i-1, j  )  lives in buf[p1][i - 1]   (diagonal d - 1)
+    c2 = (i,   j-1)  lives in buf[p1][i    ]   (diagonal d - 1)
+    buf[cur][i] = cost[i-1, j-1] + min(c0, c1, c2)
+
+  3-row rotating ring buffer: threadgroup float buf[3][514] = 6.17 KB SRAM
+  Entire 100×1500 DP finishes in 1,600 barriers with zero global-memory DP reads!
+```
 
 ## What We Tried and Rejected
 
