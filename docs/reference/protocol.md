@@ -152,6 +152,23 @@ the uploaded file, base64 encoded, so a 25 MiB upload is a ~33 MiB frame.
 }
 ```
 
+**Speech:** a text for the text-to-speech model. `language` is omitted when
+unset; `response_format` is `opus` or `wav`.
+
+```json
+{
+  "type": "speech",
+  "request": {
+    "request_id": "speech-1",
+    "model": "ambassadia/supertonic-3-mlx",
+    "input": "The meeting moved to Thursday.",
+    "voice": "F1",
+    "language": "en",
+    "response_format": "opus"
+  }
+}
+```
+
 ### Worker → Gateway Events
 
 **ChatCompletionResponse** (non-streaming response or final response):
@@ -225,6 +242,29 @@ seconds, and `words` is empty unless `word_timestamps` was requested.
 A transcription failure is an `error` event: `INVALID_REQUEST` for input the
 worker cannot use (undecodable audio, a format that needs a missing `ffmpeg`,
 an unknown language) and `WORKER_ERROR` for model failures.
+
+**Speech** (result of a speech command): the encoded clip, base64 encoded, and
+its length in seconds.
+
+```json
+{
+  "type": "speech",
+  "response": {
+    "request_id": "speech-1",
+    "model": "ambassadia/supertonic-3-mlx",
+    "audio_base64": "T2dnUwAC...",
+    "duration": 2.81,
+    "inference_latency_ms": 140,
+    "audio_encode_latency_ms": 60
+  }
+}
+```
+
+A speech failure is an `error` event with a fixed message that never quotes the
+input: `INVALID_REQUEST` for an unknown voice or language or a text with nothing
+to speak, and `WORKER_ERROR` for model failures and cancelled requests. A
+speech worker answers a request with `WORKER_ERROR` without running it when its
+`cancel_request` has already arrived.
 
 **Error:**
 

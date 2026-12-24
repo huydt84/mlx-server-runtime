@@ -36,3 +36,4 @@ include = ["mlx_benchmark*", "mlx_worker*"]
 
 [tool.setuptools.package-data]
 "mlx_worker.native_mlx" = ["kernels/*.metal", "kernels/LICENSE.*"]
+"mlx_worker.supertonic" = ["LICENSE.*", "NOTICE"]

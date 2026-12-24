@@ -1,0 +1,24 @@
+mlx_worker.supertonic
+=====================
+
+The network code in this package is adapted from supertonic-3-mlx:
+
+  Copyright (c) 2026 Olivier Dupont
+  https://huggingface.co/ambassadia/supertonic-3-mlx
+  Licensed under the Apache License, Version 2.0 (LICENSE.supertonic-3-mlx)
+
+The text preparation follows the reference Python code of Supertonic 3:
+
+  Copyright (c) 2025 Supertone Inc.
+  https://github.com/supertone-inc/supertonic
+  Licensed under the MIT License (LICENSE.supertonic)
+
+Changes: the text encoder was corrected against Supertone's published network
+graph, weights load strictly, padding masks and the ONNX converter were
+removed, and text splitting, pacing and number wording were rewritten.
+docs/adr/0019-supertonic-3-text-to-speech.md in the source repository lists
+them.
+
+No model weights are part of this package. The Supertonic 3 weights are
+Copyright (c) 2026 Supertone Inc. and licensed under the BigScience Open
+RAIL-M License, whose use restrictions also apply to generated audio.

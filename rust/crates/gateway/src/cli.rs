@@ -99,7 +99,8 @@ enum Command {
 #[derive(Debug, Args)]
 struct ServeArgs {
     /// Model identifier or local model path. A chat model serves chat
-    /// completions; a Whisper model serves only the audio endpoints.
+    /// completions; a Whisper or Supertonic 3 model serves only its audio
+    /// endpoints.
     #[arg(long)]
     model: Option<String>,
     /// Whisper speech-to-text model identifier or local path served next to a

@@ -152,7 +152,14 @@ def load_speech_engine(model_ref: str) -> SpeechEngine:
         RuntimeError: No engine supports the checkpoint.
     """
 
-    raise RuntimeError(f"no text-to-speech engine supports {model_ref!r}")
+    from .model_kind import detect_model_kind
+
+    if detect_model_kind(model_ref) != "text-to-speech":
+        raise RuntimeError(f"no text-to-speech engine supports {model_ref!r}")
+
+    from .supertonic import load_supertonic_engine
+
+    return load_supertonic_engine(model_ref)
 
 
 def _elapsed_ms(started: float) -> int:

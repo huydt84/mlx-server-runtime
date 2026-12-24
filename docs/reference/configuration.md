@@ -23,7 +23,7 @@ compatibility contract.
 | `python` | string | `"python/.venv/bin/python"` | Python interpreter path |
 | `module` | string | `"mlx_worker.main"` | Python module entry point |
 | `backend` | string | `"native-mlx"` | Backend selector: `native-mlx`, or `v1` (`mlx-lm`) for checkpoints native-mlx does not implement and for `vlm_model` |
-| `model` | string | `"mlx-community/Qwen2.5-7B-Instruct-4bit"` | Hugging Face model ID or local directory. Its `config.json` decides the [endpoints the instance serves](api.md#endpoints-by-model-kind): a Whisper checkpoint makes a speech-to-text instance with either backend |
+| `model` | string | `"mlx-community/Qwen2.5-7B-Instruct-4bit"` | Hugging Face model ID or local directory. Its `config.json` decides the [endpoints the instance serves](api.md#endpoints-by-model-kind): a Whisper checkpoint makes a speech-to-text instance and a Supertonic 3 checkpoint a text-to-speech instance, with either backend |
 | `vlm_model` | string or null | `null` | Optional VLM model ID |
 | `transcription_model` | string or null | `null` | Optional Whisper checkpoint served by `/v1/audio/transcriptions` and `/v1/audio/translations` through `mlx-audio`, such as `mlx-community/whisper-large-v3-turbo-asr-fp16`. Works with both backends. The worker loads it right after startup; its weights are outside the native-mlx `[memory]` budget. Leave it unset when `model` is itself a Whisper checkpoint |
 | `drafter` | string or null | `null` | Drafter for [speculative decoding](native-mlx-v2.md#speculative-decoding), native-mlx only: a model ID or local directory. CLI: `mlx-air serve --drafter` |

@@ -75,6 +75,17 @@ instance loads nothing else and answers 404 on the chat endpoint:
   --port 8001 --detach --name whisper
 ```
 
+Text-to-speech works the same way with a Supertonic 3 checkpoint. It serves
+`/v1/audio/speech` in 31 languages and needs `ffmpeg`:
+
+```bash
+~/.local/bin/mlx-air serve --model ambassadia/supertonic-3-mlx \
+  --port 8002 --detach --name speech
+curl http://127.0.0.1:8002/v1/audio/speech -H 'Content-Type: application/json' \
+  -d '{"model": "ambassadia/supertonic-3-mlx", "voice": "F1", "language": "en", "input": "Hello there."}' \
+  -o hello.ogg
+```
+
 With `--detach --name NAME --port PORT` the command returns once the instance
 is ready. If the worker cannot start (for example the memory settings cannot
 hold the model), it stops the launchd service and reports the error right
@@ -130,6 +141,8 @@ curl -X POST http://127.0.0.1:8000/v1/chat/completions \
 - `POST /v1/audio/transcriptions` and `POST /v1/audio/translations` serve
   OpenAI-compatible Whisper speech-to-text when the main model is a Whisper
   checkpoint or a transcription model is configured.
+- `POST /v1/audio/speech` serves OpenAI-compatible text-to-speech when the main
+  model is a Supertonic 3 checkpoint.
 
 ## Telemetry
 

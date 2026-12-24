@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import json
 import socket
 import threading
@@ -155,11 +156,17 @@ def _run_worker(
     received = bytearray()
 
     gateway_end.sendall(b"".join(lines))
-    gateway_end.shutdown(socket.SHUT_WR)
+    expected_events = sum(b"cancel_request" not in line for line in lines)
 
     def gateway() -> None:
+        hung_up = False
         while chunk := gateway_end.recv(65536):
             received.extend(chunk)
+            events = sum(raw[:1] == b"{" for raw in received.split(b"\n")[:-1])
+            if events >= expected_events and not hung_up:
+                hung_up = True
+                with contextlib.suppress(OSError):
+                    gateway_end.shutdown(socket.SHUT_WR)
 
     thread = threading.Thread(target=gateway)
     thread.start()
@@ -240,15 +247,63 @@ def test_speech_worker_serves_clips_and_skips_stale_cancels() -> None:
     assert engine.calls[0]["text"] == speech_worker.WARMUP_TEXT
 
 
+def _cancel_line(request_id: str) -> bytes:
+    cancel = {"type": "cancel_request", "request_id": request_id}
+    return (json.dumps(cancel) + "\n").encode()
+
+
 @needs_ffmpeg
-def test_speech_worker_cancels_the_active_request() -> None:
-    cancel = b'{"type":"cancel_request","request_id":"speech-1"}\n'
+def test_speech_worker_skips_requests_cancelled_while_queued() -> None:
+    engine = ToneEngine()
     _status, _bootstrap, events = _run_worker(
-        [_speech_line(_request()), cancel],
+        [
+            _speech_line(_request(request_id="speech-1")),
+            _speech_line(_request(request_id="speech-2")),
+            _cancel_line("speech-2"),
+            _speech_line(_request(request_id="speech-3")),
+        ],
         "text-to-speech",
-        speech_engine_factory=ToneEngine,
+        speech_engine_factory=lambda _ref: engine,
     )
-    assert [event.message for event in events] == ["speech synthesis was cancelled"]
+
+    assert [(event.request_id, type(event)) for event in events] == [
+        ("speech-1", SpeechResponse),
+        ("speech-2", WorkerCommandError),
+        ("speech-3", SpeechResponse),
+    ]
+    assert events[1].message == "request was cancelled while queued"
+    assert len(engine.calls) == 3
+
+
+def test_speech_worker_cancels_the_active_request() -> None:
+    worker_end, gateway_end = socket.socketpair()
+    service = SpeechService("tts", ToneEngine())
+
+    def cancel_once_started(command: Any, should_cancel: Any) -> Any:
+        gateway_end.sendall(_cancel_line(command.request_id))
+        gateway_end.shutdown(socket.SHUT_WR)
+        return service.handle(command, should_cancel)
+
+    with worker_end, gateway_end:
+        gateway_end.sendall(_speech_line(_request()))
+        speech_worker._serve(worker_end, cancel_once_started, "text-to-speech")
+        event = decode_event(gateway_end.recv(65536))
+
+    assert event.message == "speech synthesis was cancelled"
+
+
+def test_speech_cache_is_capped(monkeypatch: pytest.MonkeyPatch) -> None:
+    import mlx.core as mx
+
+    limits: list[int] = []
+    monkeypatch.setattr(mx, "set_cache_limit", limits.append)
+
+    speech_worker._limit_mlx_cache(2**30, "speech-to-text")
+    speech_worker._limit_mlx_cache(2**30, "text-to-speech")
+    speech_worker._limit_mlx_cache(2**20, "text-to-speech")
+    speech_worker._limit_mlx_cache(None, "text-to-speech")
+
+    assert limits == [2**30, speech_worker.SPEECH_CACHE_LIMIT_BYTES, 2**20]
 
 
 def test_speech_worker_fails_clearly_without_ffmpeg(monkeypatch) -> None:

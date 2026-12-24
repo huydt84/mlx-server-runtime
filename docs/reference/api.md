@@ -446,15 +446,63 @@ fields and response formats as `/v1/audio/transcriptions`, except `language`
 is rejected (the output is always English) and `verbose_json` reports
 `"task": "translate"` with the detected source `language`.
 
+### POST /v1/audio/speech
+
+Read a text aloud. OpenAI-compatible JSON request, served only by an instance
+whose main model is a Supertonic 3 checkpoint in the MLX layout (`mlx-air serve
+--model ambassadia/supertonic-3-mlx`). The instance needs `ffmpeg` with
+`libopus` and does not start without it.
+
+```bash
+curl http://127.0.0.1:8000/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"model": "ambassadia/supertonic-3-mlx", "voice": "F1", "language": "en",
+       "input": "The meeting moved to Thursday.", "response_format": "opus"}' \
+  -o speech.ogg
+```
+
+| Field | Type | Required | Default | Description |
+|-------|------|----------|---------|-------------|
+| `model` | string | yes | — | Must match the served model |
+| `input` | string | yes | — | Plain text, at most 4,096 characters |
+| `voice` | string | yes | — | `F1` to `F5` or `M1` to `M5`. Every voice speaks every language |
+| `language` | string | no | guessed | ISO 639-1 code: `ar`, `bg`, `cs`, `da`, `de`, `el`, `en`, `es`, `et`, `fi`, `fr`, `hi`, `hr`, `hu`, `id`, `it`, `ja`, `ko`, `lt`, `lv`, `nl`, `pl`, `pt`, `ro`, `ru`, `sk`, `sl`, `sv`, `tr`, `uk`, `vi`. Send it when you know it: without it only Japanese, Korean, and Vietnamese are recognized, by their letters |
+| `response_format` | string | no | `opus` | `opus` or `wav` |
+
+**Response 200:** the audio bytes, mono. `opus` is an OGG container with 48 kHz
+Opus at about 32 kbit/s (`audio/ogg`), which Telegram plays as a voice note;
+`wav` is 16-bit PCM at 44.1 kHz (`audio/wav`). The same request always returns
+the same speech.
+
+In English, Japanese, and Vietnamese, numbers, percentages, amounts, dates, and
+times are written out as words first, because the model misreads long digit
+strings. `14/3` is a day and month in Vietnamese and `3/14` a month and day in
+Japanese; in English a date with slashes is read as plain numbers. Emoji and
+characters the model does not know are left out. A text with nothing left to
+speak returns 400.
+
+Vietnamese is one of the model's weaker languages: a word is sometimes repeated
+or slurred, above all in long numbers. Show the text next to the audio when the
+exact figures matter.
+
+Requests run one at a time; others wait in the admission queue. A request whose
+client disconnects is dropped. The input is never logged, and neither text nor
+audio is written to disk.
+
+The model's license (BigScience Open RAIL-M) restricts some uses, also of the
+generated audio, and asks you to tell listeners that the speech is
+machine-generated.
+
 ### Endpoints by Model Kind
 
 The worker reads the main model's `config.json` and reports what the model
 does. The gateway then serves only the endpoints that model provides:
 
-| Main model | `/v1/chat/completions` | `/v1/audio/transcriptions`, `/v1/audio/translations` |
-|------------|------------------------|------------------------------------------------------|
-| Chat | yes | only with a transcription model |
-| Speech-to-text (Whisper) | 404 | yes |
+| Main model | `/v1/chat/completions` | `/v1/audio/transcriptions`, `/v1/audio/translations` | `/v1/audio/speech` |
+|------------|------------------------|------------------------------------------------------|--------------------|
+| Chat | yes | only with a transcription model | 404 |
+| Speech-to-text (Whisper) | 404 | yes | 404 |
+| Text-to-speech (Supertonic 3) | 404 | 404 | yes |
 
 A 404 from these endpoints means the instance is running the wrong kind of
 model. While the kind is still unknown, right after startup, an endpoint that
@@ -471,6 +519,7 @@ it with `transcription_model`, `vlm_model`, or `drafter` fails at startup.
 | 404 | `ENDPOINT_NOT_SERVED` | The instance's model does not provide this endpoint |
 | 404 | `TRANSCRIPTION_NOT_CONFIGURED` | Audio endpoint called on a chat instance without a transcription model |
 | 413 | `AUDIO_TOO_LARGE` | Audio upload exceeds `limits.max_audio_bytes` |
+| 413 | `REQUEST_TOO_LARGE` | The body of a speech request exceeds 1 MiB |
 | 429 | `QUEUE_FULL` | Max pending requests exceeded |
 | 429 | `QUEUE_TIMEOUT` | Queue wait exceeded `request_timeout_seconds` |
 | 503 | `MODEL_NOT_READY` | Model not yet loaded or warming up |

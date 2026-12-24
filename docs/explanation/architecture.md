@@ -68,6 +68,7 @@ The Python worker now has two serving paths with different ownership splits:
 | Text LLM (`native-mlx`) | Repo-owned native runtime, scheduler, executor, and registered MLX architecture plans | Iteration-level continuous batching with chunked prefill, alternating decode and prefill steps |
 | VLM | `mlx_vlm.generate.BatchGenerator` plus repo-owned worker lifecycle/cache policy | Continuous batching with APC reuse and vision-feature caching |
 | Speech-to-text (either backend) | `mlx_audio` Whisper (`model.generate`) | One request at a time, run to completion; next to a chat model, between text/VLM scheduler steps |
+| Text-to-speech (either backend) | Repo-owned Supertonic 3 networks (`mlx_worker/supertonic`) | One request at a time, one sentence-sized chunk after another |
 
 For native text serving, Rust still owns HTTP/SSE, outer admission, worker
 supervision, and telemetry projection. Python owns prompt construction,
@@ -116,12 +117,18 @@ transcription runs synchronously on the worker's model thread, chat scheduling
 pauses for its inference time. The gateway loads the model with a one-second
 silent warmup request right after the worker reports ready.
 
-A Whisper checkpoint can also be the main model. The worker reads the model's
+A Whisper or Supertonic 3 checkpoint can also be the main model. The worker reads the model's
 `config.json` before it imports a text engine; for a speech model it runs a
 separate loop (`mlx_worker/speech_worker.py`) that loads only that model, warms
 it up before reporting ready, and names the model kind in its status messages.
 The gateway serves only the endpoints of that kind
 ([ADR-0018](../adr/0018-speech-models-as-standalone-instances.md)).
+
+Supertonic 3 turns text into speech with four small networks: a duration
+predictor, a text encoder, a flow-matching denoiser, and a vocoder. The worker
+writes numbers out as words, splits the text into chunks, and synthesizes them
+in order, polling for cancellation in between
+([ADR-0019](../adr/0019-supertonic-3-text-to-speech.md)).
 
 Worker scheduling and cache behavior are controlled with backend-specific
 environment variables:

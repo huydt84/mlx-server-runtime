@@ -14,7 +14,12 @@ from typing import Any
 import numpy as np
 
 from .audio_codec import OPUS_SAMPLE_RATE, encode_clip, ensure_ffmpeg_on_path
-from .command_stream import make_should_cancel, read_command_line
+from .command_stream import (
+    drain_commands,
+    is_cancelled_while_queued,
+    make_should_cancel,
+    read_command_line,
+)
 from .config import WorkerConfig
 from .ipc import (
     CancelRequest,
@@ -36,6 +41,9 @@ from .ipc import (
 )
 
 WARMUP_REQUEST_ID = "speech-warmup"
+SPEECH_CACHE_LIMIT_BYTES = 256 * 1024 * 1024
+"""Synthesis is no faster with more: its buffers are small and vary in size."""
+
 WARMUP_TEXT = "Ready."
 
 ShouldCancel = Callable[[], bool]
@@ -70,7 +78,7 @@ def run_speech_worker(
     try:
         _reject_companion_models(config, kind)
         status.send("loading_weights")
-        _limit_mlx_cache(getattr(config, "native_mlx_cache_limit_bytes", None))
+        _limit_mlx_cache(getattr(config, "native_mlx_cache_limit_bytes", None), kind)
         started = time.perf_counter()
         if kind == "speech-to-text":
             handler = _load_transcription(
@@ -97,9 +105,11 @@ def _reject_companion_models(config: WorkerConfig, kind: ModelKind) -> None:
             )
 
 
-def _limit_mlx_cache(limit_bytes: int | None) -> None:
+def _limit_mlx_cache(limit_bytes: int | None, kind: ModelKind) -> None:
     if limit_bytes is None:
         return
+    if kind == "text-to-speech":
+        limit_bytes = min(limit_bytes, SPEECH_CACHE_LIMIT_BYTES)
     import mlx.core as mx
 
     mx.set_cache_limit(limit_bytes)
@@ -201,8 +211,15 @@ def _serve(client: socket.socket, handler: CommandHandler, kind: ModelKind) -> N
         else:
             if isinstance(command, CancelRequest):
                 continue
+            drain_commands(client, read_buffer, pending_lines)
             if command is None:
                 event = _unsupported(command, kind)
+            elif is_cancelled_while_queued(pending_lines, command.request_id):
+                event = WorkerCommandError(
+                    code="WORKER_ERROR",
+                    request_id=command.request_id,
+                    message="request was cancelled while queued",
+                )
             else:
                 event = handler(
                     command,

@@ -10,6 +10,8 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 - Standalone speech-to-text instances: `mlx-air serve --model <whisper>` loads
   only Whisper, reports it on `/ready`, and returns 404 on the chat endpoint.
+- Text-to-speech: `mlx-air serve --model ambassadia/supertonic-3-mlx` serves
+  `POST /v1/audio/speech` in 31 languages with ten voices, as OGG/Opus or WAV.
 - `language` (ISO 639-1) and `duration` in the `json` transcription response.
 - `type` in every JSON error body.
 

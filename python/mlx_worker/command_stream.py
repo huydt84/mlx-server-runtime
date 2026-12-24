@@ -87,6 +87,29 @@ def make_should_cancel(
     return should_cancel
 
 
+def drain_commands(
+    client: socket.socket, read_buffer: bytearray, pending_lines: list[bytes]
+) -> None:
+    """Append every frame that has already arrived to ``pending_lines``.
+
+    A closed connection appends ``b""``, like :func:`read_command_line`.
+    """
+
+    while True:
+        line = read_command_line(client, read_buffer, block=False)
+        if line is None:
+            return
+        pending_lines.append(line)
+        if not line:
+            return
+
+
+def is_cancelled_while_queued(pending_lines: list[bytes], request_id: str) -> bool:
+    """Return whether a cancel for a request waits behind it."""
+
+    return any(_is_matching_cancel_request(line, request_id) for line in pending_lines)
+
+
 def _is_matching_cancel_request(raw_line: bytes, request_id: str) -> bool:
     """Return true when raw frame is cancel for active request."""
 
