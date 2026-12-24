@@ -24,6 +24,12 @@ from .execution_backends import (
     validate_native_execution_backend_id,
 )
 from .executor import MlxGenerationExecutor, MlxOverlapGenerationExecutor
+from .gguf import (
+    find_gguf_file,
+    gguf_to_raw_config,
+    load_gguf_tokenizer,
+    read_gguf_header,
+)
 from .graph_profile import GraphProfiledModel
 from .interfaces import NativeBackendOptions
 from .mapping import (
@@ -444,6 +450,10 @@ def _build_prefix_cache(
 
 
 def _checkpoint_identity(model: str, model_path: Path) -> str:
+    gguf_path = find_gguf_file(model_path)
+    if gguf_path is not None:
+        stat = gguf_path.stat()
+        return f"{model}|{gguf_path.resolve()}|gguf:{stat.st_size}:{stat.st_mtime_ns}"
     config_path = model_path / "config.json"
     stat = config_path.stat()
     return f"{model}|{model_path.resolve()}|config:{stat.st_size}:{stat.st_mtime_ns}"
@@ -451,6 +461,11 @@ def _checkpoint_identity(model: str, model_path: Path) -> str:
 
 def _tokenizer_assets_hash(model_path: Path) -> str:
     digest = hashlib.sha256()
+    gguf_path = find_gguf_file(model_path)
+    if gguf_path is not None:
+        stat = gguf_path.stat()
+        digest.update(f"{gguf_path.name}:{stat.st_size}:{stat.st_mtime_ns}".encode())
+        return digest.hexdigest()
     for name in ("tokenizer.json", "tokenizer_config.json", "special_tokens_map.json"):
         path = model_path / name
         digest.update(name.encode("utf-8"))
@@ -462,20 +477,35 @@ def _tokenizer_assets_hash(model_path: Path) -> str:
 
 
 def detect_native_architecture(model: str) -> NativeArchitecture:
-    """Resolve config.json and select one explicitly registered model."""
+    """Resolve config.json or GGUF header and select one registered model."""
 
     path = resolve_model_path(model)
-    config_path = path / "config.json"
-    try:
-        payload = json.loads(config_path.read_text())
-    except Exception as exc:
-        raise _failure(
-            "INVALID_MODEL_CONFIG",
-            f"could not parse {config_path}: {exc}",
-            "artifact_validation",
-            "malformed_checkpoint",
-            str(config_path),
-        ) from exc
+    gguf_path = find_gguf_file(path)
+    if gguf_path is not None:
+        try:
+            payload = gguf_to_raw_config(read_gguf_header(gguf_path))
+        except Exception as exc:
+            raise _failure(
+                "INVALID_MODEL_CONFIG",
+                f"could not parse {gguf_path}: {exc}",
+                "artifact_validation",
+                "malformed_checkpoint",
+                str(gguf_path),
+            ) from exc
+        config_source = str(gguf_path)
+    else:
+        config_path = path / "config.json"
+        try:
+            payload = json.loads(config_path.read_text())
+        except Exception as exc:
+            raise _failure(
+                "INVALID_MODEL_CONFIG",
+                f"could not parse {config_path}: {exc}",
+                "artifact_validation",
+                "malformed_checkpoint",
+                str(config_path),
+            ) from exc
+        config_source = str(config_path)
     architectures = payload.get("architectures")
     name = (
         architectures[0] if isinstance(architectures, list) and architectures else None
@@ -488,7 +518,7 @@ def detect_native_architecture(model: str) -> NativeArchitecture:
             "config.json is missing architectures[0]",
             "architecture_detection",
             "malformed_checkpoint",
-            str(config_path),
+            config_source,
         )
     spec = get_architecture_spec(name)
     if spec is None:
@@ -503,6 +533,18 @@ def detect_native_architecture(model: str) -> NativeArchitecture:
 
 
 def _load_tokenizer(model_path: Path) -> tuple[Any, Any, tuple[int, ...]]:
+    gguf_path = find_gguf_file(model_path)
+    if gguf_path is not None:
+        try:
+            return load_gguf_tokenizer(gguf_path)
+        except Exception as exc:
+            raise _failure(
+                "TOKENIZER_LOAD_FAILED",
+                str(exc),
+                "prompt_tokenizer_readiness",
+                "malformed_checkpoint",
+                str(gguf_path),
+            ) from exc
     required = ("tokenizer.json", "tokenizer_config.json")
     missing = [name for name in required if not (model_path / name).exists()]
     if missing:
@@ -546,7 +588,7 @@ def resolve_model_path(model: str) -> Path:
 
     path = Path(model)
     if path.is_file():
-        return path.parent
+        return path if path.suffix.lower() == ".gguf" else path.parent
     if path.is_dir():
         return path
     try:
@@ -579,7 +621,9 @@ def _resolve_cached_text_snapshot(model: str) -> Path | None:
         )
     except Exception:
         return None
-    return resolved if (resolved / "config.json").exists() else None
+    if (resolved / "config.json").exists() or find_gguf_file(resolved) is not None:
+        return resolved
+    return None
 
 
 def build_finalized_token_ids(

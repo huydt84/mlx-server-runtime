@@ -178,10 +178,24 @@ and 14.39 tok/s end-to-end HTTP/SSE serving.
 
 ---
 
+**Dec 24, 2026 · 10 min read**
+
+### [Serving Loyal-6GB (27B Ternary GGUF) at 39.1 ms/tok on Apple M4 Pro: Bit-Trick TQ2_0, MMA Prefill, and Fused Hadamard Kernels](2026-12-24-loyal-6gb-gguf-ternary-roofline.md)
+
+Implementing single-file GGUF v3 loading, embedded BPE tokenization, Gated
+DeltaNet V-head un-tiling, and `explicit-post` Walsh-Hadamard transforms for
+`LoyalAI/loyal-6gb`, why base-3 `TQ1_0` stalls at 45–130 GB/s, and how
+lossless GPU-unpacked `TQ2_0` FP16 bit-trick kernels (195–201 GB/s), four-regime
+MMA dispatch (4.88 TFLOPS prefill), and a 228.8 GB/s `Q3_K` output head took
+c=1 decode from 131.04 ms/tok (7.63 tok/s) to 39.08 ms/tok (25.59 tok/s)
+end-to-end over HTTP/SSE.
+
+---
+
 ## Reading paths
 
 - **New to LLM inference:** 2, 5, 3, 6, 8, 11.
-- **Apple Silicon and MLX specifics:** 3, 4, 6, 9, 13, 14, 15, 16.
+- **Apple Silicon and MLX specifics:** 3, 4, 6, 9, 13, 14, 15, 16, 17.
 - **Running or operating MLX Air:** 1, 10, 11.
 
 ## Writing a post

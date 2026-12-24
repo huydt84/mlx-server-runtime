@@ -245,6 +245,8 @@ _REGISTRY: dict[str, ArchitectureSpec] = {
         ),
         supports_prefix_cache=False,
         cache_family="hybrid",
+        weight_index_loader_name="load_qwen3_5_weight_index",
+        weight_loader_name="load_qwen3_5_weights",
     ),
     "Qwen3_5ForConditionalGeneration": ArchitectureSpec(
         architecture_class="Qwen3_5ForConditionalGeneration",
@@ -263,6 +265,8 @@ _REGISTRY: dict[str, ArchitectureSpec] = {
         ),
         supports_prefix_cache=False,
         cache_family="hybrid",
+        weight_index_loader_name="load_qwen3_5_weight_index",
+        weight_loader_name="load_qwen3_5_weights",
     ),
     "Inkling2LoopForConditionalGeneration": ArchitectureSpec(
         architecture_class="Inkling2LoopForConditionalGeneration",
@@ -319,6 +323,7 @@ _REGISTRY: dict[str, ArchitectureSpec] = {
 
 _MODEL_TYPE_ARCHITECTURES: dict[str, str] = {
     "prism_hadamard_qwen35": "Qwen3_5ForConditionalGeneration",
+    "gguf_qwen35": "Qwen3_5ForConditionalGeneration",
 }
 
 

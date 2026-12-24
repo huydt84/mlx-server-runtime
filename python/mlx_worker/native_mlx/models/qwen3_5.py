@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Any
 
 import mlx.core as mx
@@ -35,6 +36,13 @@ from ...prism_hadamard import (
     is_prism_hadamard_config,
     parse_hadamard_pack,
 )
+from ..ggml_quants import (
+    rmsnorm128_silu_hadamard_explicit_post,
+    rmsnorm_hadamard_explicit_post,
+    sigmoid_gate_hadamard_explicit_post,
+    swiglu_hadamard_explicit_post,
+)
+from ..gguf import GGUF_MODEL_TYPE_QWEN35
 from ..interfaces import (
     ForwardBatch,
     HybridLayerAttentionContext,
@@ -45,6 +53,17 @@ from ..mapping import (
     WeightMappingBug,
     WeightMappingEntry,
     WeightMappingPlan,
+    load_mapped_weights,
+    load_weight_index,
+)
+from .qwen3_5_gguf import (
+    GgufHadamardConfig,
+    build_gguf_mapping_plan,
+    install_gguf_modules,
+    is_gguf_index,
+    load_gguf_qwen3_5_weights,
+    load_gguf_weight_index,
+    parse_gguf_hadamard,
 )
 
 ARCHITECTURE_CLASS = "Qwen3_5ForConditionalGeneration"
@@ -78,6 +97,7 @@ class Qwen3_5ModelConfig:
     tie_word_embeddings: bool
     quantization: dict[str, Any] | None
     hadamard: HadamardPackConfig | None = None
+    gguf_hadamard: GgufHadamardConfig | None = None
     kv_cache_dtype: str = "float16"
     """Activation dtype of the K/V projections; resolved after weights load."""
 
@@ -117,20 +137,42 @@ class Qwen3_5Attention(nn.Module):
         self.o_proj = nn.Linear(self.n_heads * self.head_dim, hidden, bias=False)
         self.q_norm = nn.RMSNorm(self.head_dim, eps=config.rms_norm_eps)
         self.k_norm = nn.RMSNorm(self.head_dim, eps=config.rms_norm_eps)
+        self._fused_o_signs: mx.array | None = None
+
+    def attach_fused_o_signs(self, signs: mx.array) -> None:
+        """Enable fused sigmoid-gate + FWHT1024 + post-signs before ``o_proj``."""
+
+        self._fused_o_signs = signs
 
     def __call__(
         self,
         x: mx.array,
         positions: mx.array,
         attention_context: HybridLayerAttentionContext,
+        *,
+        pre_rotated: bool = False,
     ) -> mx.array:
         batch_size, seq_len, _ = x.shape
-        queries, gate = mx.split(
-            self.q_proj(x).reshape(batch_size, seq_len, self.n_heads, -1), 2, axis=-1
-        )
+        qkv_proj = getattr(self, "qkv_proj", None)
+        if qkv_proj is not None:
+            q_dim = self.n_heads * self.head_dim * 2
+            kv_dim = self.n_kv_heads * self.head_dim
+            qkv = qkv_proj(x, pre_rotated=pre_rotated)
+            q_raw, k_raw, v_raw = mx.split(qkv, [q_dim, q_dim + kv_dim], axis=-1)
+            queries, gate = mx.split(
+                q_raw.reshape(batch_size, seq_len, self.n_heads, -1), 2, axis=-1
+            )
+            keys = k_raw.reshape(batch_size, seq_len, self.n_kv_heads, -1)
+            values = v_raw.reshape(batch_size, seq_len, self.n_kv_heads, -1)
+        else:
+            queries, gate = mx.split(
+                self.q_proj(x).reshape(batch_size, seq_len, self.n_heads, -1),
+                2,
+                axis=-1,
+            )
+            keys = self.k_proj(x).reshape(batch_size, seq_len, self.n_kv_heads, -1)
+            values = self.v_proj(x).reshape(batch_size, seq_len, self.n_kv_heads, -1)
         gate = gate.reshape(batch_size, seq_len, -1)
-        keys = self.k_proj(x).reshape(batch_size, seq_len, self.n_kv_heads, -1)
-        values = self.v_proj(x).reshape(batch_size, seq_len, self.n_kv_heads, -1)
         queries = self.q_norm(queries).transpose(0, 2, 1, 3)
         keys = self.k_norm(keys).transpose(0, 2, 1, 3)
         values = values.transpose(0, 2, 1, 3)
@@ -159,6 +201,11 @@ class Qwen3_5Attention(nn.Module):
             mask="causal",
         )
         output = output.transpose(0, 2, 1, 3).reshape(batch_size, seq_len, -1)
+        if self._fused_o_signs is not None:
+            gated_rot = sigmoid_gate_hadamard_explicit_post(
+                output, gate, self._fused_o_signs
+            )
+            return self.o_proj(gated_rot, pre_rotated=True)
         return self.o_proj(output * mx.sigmoid(gate))
 
 
@@ -205,19 +252,40 @@ class Qwen3_5GatedDeltaNet(nn.Module):
         self.A_log = mx.zeros((self.num_v_heads,))
         self.norm = Qwen3_5RMSNormGated(self.head_v_dim, eps=config.rms_norm_eps)
         self.out_proj = nn.Linear(self.value_dim, hidden, bias=False)
+        self._fused_out_signs: mx.array | None = None
+
+    def attach_fused_out_signs(self, signs: mx.array) -> None:
+        """Enable fused RMSNormGated + FWHT1024 + post-signs before ``out_proj``."""
+
+        self._fused_out_signs = signs
 
     def __call__(
         self,
         x: mx.array,
         attention_context: HybridLayerAttentionContext,
+        *,
+        rotated_x: mx.array | None = None,
     ) -> mx.array:
         batch_size, seq_len, _ = x.shape
-        qkv = self.in_proj_qkv(x)
-        z = self.in_proj_z(x).reshape(
-            batch_size, seq_len, self.num_v_heads, self.head_v_dim
-        )
-        b = self.in_proj_b(x)
-        a = self.in_proj_a(x)
+        qkvz_proj = getattr(self, "in_proj_qkvz", None)
+        if qkvz_proj is not None:
+            qkvz = qkvz_proj(
+                rotated_x if rotated_x is not None else x,
+                pre_rotated=rotated_x is not None,
+            )
+            qkv, z_raw = mx.split(qkvz, [self.conv_dim], axis=-1)
+            z = z_raw.reshape(batch_size, seq_len, self.num_v_heads, self.head_v_dim)
+        else:
+            qkv = self.in_proj_qkv(x)
+            z = self.in_proj_z(x).reshape(
+                batch_size, seq_len, self.num_v_heads, self.head_v_dim
+            )
+        ab_proj = getattr(self, "in_proj_ab", None)
+        if ab_proj is not None:
+            a, b = mx.split(ab_proj(x), 2, axis=-1)
+        else:
+            b = self.in_proj_b(x)
+            a = self.in_proj_a(x)
         conv_input = attention_context.prepare_conv_state(qkv, self.conv_kernel_size)
         attention_context.stage_conv_state(conv_input, self.conv_kernel_size)
         conv_out = nn.silu(self.conv1d(conv_input))
@@ -247,6 +315,15 @@ class Qwen3_5GatedDeltaNet(nn.Module):
             use_kernel=True,
         )
         attention_context.stage_recurrent_state(state)
+        if self._fused_out_signs is not None and self.head_v_dim == 128:
+            rot_out = rmsnorm128_silu_hadamard_explicit_post(
+                output,
+                z,
+                self.norm.weight,
+                self._fused_out_signs,
+                self.norm.eps,
+            )
+            return self.out_proj(rot_out, pre_rotated=True)
         output = self.norm(output, z)
         return self.out_proj(output.reshape(batch_size, seq_len, -1))
 
@@ -260,8 +337,22 @@ class Qwen3_5Mlp(nn.Module):
         self.gate_proj = nn.Linear(hidden, inner, bias=False)
         self.up_proj = nn.Linear(hidden, inner, bias=False)
         self.down_proj = nn.Linear(inner, hidden, bias=False)
+        self._fused_down_signs: mx.array | None = None
 
-    def __call__(self, x: mx.array) -> mx.array:
+    def attach_fused_down_signs(self, signs: mx.array) -> None:
+        """Enable fused SwiGLU + FWHT1024 + post-signs before ``down_proj``."""
+
+        self._fused_down_signs = signs
+
+    def __call__(self, x: mx.array, *, pre_rotated: bool = False) -> mx.array:
+        gu_proj = getattr(self, "gate_up_proj", None)
+        if gu_proj is not None:
+            gate_up = gu_proj(x, pre_rotated=pre_rotated)
+            if self._fused_down_signs is not None:
+                act_rot = swiglu_hadamard_explicit_post(gate_up, self._fused_down_signs)
+                return self.down_proj(act_rot, pre_rotated=True)
+            gate, up = mx.split(gate_up, 2, axis=-1)
+            return self.down_proj(swiglu(gate, up))
         return self.down_proj(swiglu(self.gate_proj(x), self.up_proj(x)))
 
 
@@ -271,6 +362,9 @@ class Qwen3_5DecoderLayer(nn.Module):
     def __init__(self, config: Qwen3_5ModelConfig, layer_index: int):
         super().__init__()
         self.is_linear = config.is_linear_layer(layer_index)
+        self._rms_norm_eps = config.rms_norm_eps
+        self._fused_input_signs: mx.array | None = None
+        self._fused_post_signs: mx.array | None = None
         if self.is_linear:
             self.linear_attn = Qwen3_5GatedDeltaNet(config)
         else:
@@ -281,18 +375,60 @@ class Qwen3_5DecoderLayer(nn.Module):
         )
         self.mlp = Qwen3_5Mlp(config)
 
+    def attach_fused_input_signs(self, signs: mx.array) -> None:
+        """Enable fused input RMSNorm + FWHT1024 + post-signs."""
+
+        self._fused_input_signs = signs
+
+    def attach_fused_post_signs(self, signs: mx.array) -> None:
+        """Enable fused post-attention RMSNorm + FWHT1024 + post-signs."""
+
+        self._fused_post_signs = signs
+
     def __call__(
         self,
         x: mx.array,
         positions: mx.array,
         attention_context: HybridLayerAttentionContext,
     ) -> mx.array:
-        normed = self.input_layernorm(x)
         if self.is_linear:
-            residual = self.linear_attn(normed, attention_context)
+            if self._fused_input_signs is not None:
+                rotated, normed = rmsnorm_hadamard_explicit_post(
+                    x,
+                    self.input_layernorm.weight,
+                    self._fused_input_signs,
+                    self._rms_norm_eps,
+                    return_normed=True,
+                )
+                residual = self.linear_attn(
+                    normed, attention_context, rotated_x=rotated
+                )
+            else:
+                residual = self.linear_attn(self.input_layernorm(x), attention_context)
         else:
-            residual = self.self_attn(normed, positions, attention_context)
+            if self._fused_input_signs is not None:
+                rotated = rmsnorm_hadamard_explicit_post(
+                    x,
+                    self.input_layernorm.weight,
+                    self._fused_input_signs,
+                    self._rms_norm_eps,
+                )
+                residual = self.self_attn(
+                    rotated, positions, attention_context, pre_rotated=True
+                )
+            else:
+                residual = self.self_attn(
+                    self.input_layernorm(x), positions, attention_context
+                )
         hidden = x + residual
+        if self._fused_post_signs is not None:
+            mlp_in = rmsnorm_hadamard_explicit_post(
+                hidden,
+                self.post_attention_layernorm.weight,
+                self._fused_post_signs,
+                self._rms_norm_eps,
+            )
+            return hidden + self.mlp(mlp_in, pre_rotated=True)
         return hidden + self.mlp(self.post_attention_layernorm(hidden))
 
 
@@ -358,10 +494,16 @@ def parse_qwen3_5_config(payload: dict[str, Any]) -> Qwen3_5ModelConfig:
     """
 
     hadamard: HadamardPackConfig | None = None
+    gguf_hadamard: GgufHadamardConfig | None = None
     if is_prism_hadamard_config(payload):
         hadamard = parse_hadamard_pack(payload)
         model_type = str(payload["model_type"])
         quantization = None
+    elif payload.get("model_type") == GGUF_MODEL_TYPE_QWEN35:
+        _architecture(payload)
+        model_type = GGUF_MODEL_TYPE_QWEN35
+        quantization = None
+        gguf_hadamard = parse_gguf_hadamard(payload)
     else:
         _architecture(payload)
         model_type = str(payload.get("model_type"))
@@ -442,6 +584,7 @@ def parse_qwen3_5_config(payload: dict[str, Any]) -> Qwen3_5ModelConfig:
         ),
         quantization=quantization,
         hadamard=hadamard,
+        gguf_hadamard=gguf_hadamard,
     )
 
 
@@ -450,10 +593,31 @@ _IGNORED_PREFIXES = ("vision_tower.", "model.visual.", "visual.", "mtp.")
 _CANONICAL_RE = re.compile(r"^(model\.(embed_tokens|norm|layers\.\d+)\.|lm_head\.)")
 
 
+def load_qwen3_5_weight_index(model_path: Path) -> WeightIndex:
+    """Load a Qwen3.5 weight index from either GGUF or safetensors."""
+
+    gguf_index = load_gguf_weight_index(model_path)
+    if gguf_index is not None:
+        return gguf_index
+    return load_weight_index(model_path)
+
+
+def load_qwen3_5_weights(
+    index: WeightIndex, plan: WeightMappingPlan
+) -> list[tuple[str, mx.array]]:
+    """Load Qwen3.5 weights from either GGUF or safetensors."""
+
+    if is_gguf_index(index):
+        return load_gguf_qwen3_5_weights(index, plan)
+    return load_mapped_weights(index, plan)
+
+
 class Qwen3_5WeightAdapter:
     """Map Qwen3.5 language-model tensors into the native graph."""
 
     def build_plan(self, index: WeightIndex) -> WeightMappingPlan:
+        if is_gguf_index(index):
+            return build_gguf_mapping_plan(index, ARCHITECTURE_CLASS)
         entries = []
         for name, source_file in index.weight_map.items():
             canonical = _canonicalize_qwen3_5_name(name)
@@ -492,7 +656,9 @@ def build_qwen3_5_model(
                 "checkpoint with mlx-lm first"
             )
     model = Qwen3_5ForCausalLM(config)
-    if config.hadamard is not None:
+    if config.model_type == GGUF_MODEL_TYPE_QWEN35:
+        install_gguf_modules(model, weights, config.gguf_hadamard)
+    elif config.hadamard is not None:
         install_hadamard_modules(model, config.hadamard)
     else:
         _quantize_model(model, config, weights)
@@ -520,7 +686,9 @@ def _kv_dtype_name(model: Qwen3_5ForCausalLM) -> str:
 
     hidden = model.model.embed_tokens(mx.array([0], dtype=mx.int32))
     attention = model.model.layers[model.config.full_attention_layers[0]].self_attn
-    probe = attention.k_proj(model.model.layers[0].input_layernorm(hidden))
+    normed = model.model.layers[0].input_layernorm(hidden)
+    proj = getattr(attention, "qkv_proj", None) or attention.k_proj
+    probe = proj(normed)
     dtype = (mx.zeros((1,), hidden.dtype) + mx.zeros((1,), probe.dtype)).dtype
     if dtype not in _KV_DTYPES:
         raise ValueError(f"unsupported Qwen3.5 activation dtype {dtype}")

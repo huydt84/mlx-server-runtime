@@ -20,7 +20,7 @@ The registered architecture classes and their known-good checkpoints are:
 | `Qwen3ForCausalLM` | `mlx-community/Qwen3-4B-Instruct-2507-4bit` |
 | `Gemma3ForCausalLM` | `mlx-community/gemma-3-270m-it-qat-8bit` |
 | `Lfm2MoeForCausalLM` | `mlx-community/LFM2.5-8B-A1B-MLX-4bit` |
-| `Qwen3_5ForConditionalGeneration` (dense, text only) | `prism-ml/Bonsai-27B-mlx-1bit`, `prism-ml/Ternary-Bonsai-2-27B-mlx-2bit` |
+| `Qwen3_5ForConditionalGeneration` (dense, text only) | `prism-ml/Bonsai-27B-mlx-1bit`, `prism-ml/Ternary-Bonsai-2-27B-mlx-2bit`, `LoyalAI/loyal-6gb` (GGUF) |
 | `Inkling2LoopForConditionalGeneration` (LookAtMyQuant packs, text only) | `shinmegamiboson/Inkling-2-Mini-LookAtMyQuant-5.4GB`, `shinmegamiboson/Inkling-2-Mini-LookAtMyQuant-12.8GB` |
 | `Qwen4MoeForConditionalGeneration` (text only, SSD Engram + budgeted MoE residency) | `unsloth/Qwen4-35B-A3B-MLX-4bit` |
 
@@ -182,7 +182,7 @@ checkpoints using the isolated `qwen4` cache/attention bundle (`paged-mlx-qwen4`
   `MLX_RUNTIME_QWEN4_OFFLOAD_EMBED`, and `MLX_RUNTIME_QWEN4_OFFLOAD_ENGRAM`.
 - **Host validation:** `bash mlx-host-validation/scripts/native_qwen4.sh`.
 
-### Hadamard-Rotated Packs
+### Hadamard-Rotated Packs and GGUF Ternary Checkpoints
 
 `prism_hadamard_qwen35` packs store projection weights folded with a
 blockwise sign-and-Hadamard rotation. The native model, and the v1 backend
@@ -190,6 +190,25 @@ when it loads such a pack, apply the activation rotation before each packed
 matmul and rotate looked-up embedding rows back. Plain `mlx_lm.load` cannot
 load these packs. Their norms and other unquantized tensors are float32, so
 the residual stream and the KV cache are float32.
+
+`LoyalAI/loyal-6gb` (single-file GGUF `qwen35` with `TQ1_0` decoder weights,
+`Q3_K` output head, `Q2_K` token embeddings, and `prism.hadamard.sign_mode =
+"explicit-post"`) is served directly by `native-mlx` from either its Hugging
+Face repo ID or a local `.gguf` file without conversion:
+
+- The embedded GGUF BPE tokenizer, `tokenizer.chat_template`, and auto-inferred
+  `qwen3_coder` tool parser are loaded directly from the GGUF header.
+- At load time, `TQ1_0` weights are losslessly unpacked on GPU into
+  bit-interleaved `TQ2_0` (2.0625 bpw) and concatenated into fused banks
+  (`in_proj_qkvz`, `in_proj_ab`, `qkv_proj`, `gate_up_proj`), Gated DeltaNet
+  V heads are un-tiled back to grouped order so `gated_delta_update` runs
+  without runtime permutation, and activations/KV run in `float16`
+  ([ADR-0017](../adr/0017-loyal-6gb-gguf-ternary-kernels.md)).
+- Custom Metal kernels run four dispatch regimes for `TQ2_0` (`M=1` bit-trick
+  matvec, `M=2..4` streaming matvec, `M=5..8` `8x64` MMA, `M>8` `32x32` MMA),
+  a `half2` bit-trick `Q3_K` `lm_head` kernel, a `Q2_K` embedding lookup, and
+  fused block-1024 Walsh-Hadamard transforms.
+- **Host validation:** `bash mlx-host-validation/scripts/native_loyal_6gb.sh`.
 
 ## Packed Inkling-2-Mini Checkpoints
 

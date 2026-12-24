@@ -88,6 +88,9 @@ checkpoint = "prism-ml/Bonsai-27B-mlx-1bit"
 [models.hybrid_ternary]
 checkpoint = "prism-ml/Ternary-Bonsai-2-27B-mlx-2bit"
 
+[models.hybrid_loyal_gguf]
+checkpoint = "LoyalAI/loyal-6gb"
+
 # Inkling-2-Mini packs (LookAtMyQuant codes): a distilled drafter exists for
 # the 5.4 GB pack; the 12.8 GB pack uses the stock one.
 [models.packed_small]
@@ -391,3 +394,13 @@ trials = 3
 runtime_configurations = ["packed"]
 diagnostics = []
 coverage = { packed_small = ["cold_prefill_2k_c1", "interactive_stream_c1", "decode_128_c1"] }
+
+# Loyal-6GB (Qwen3.8-27B GGUF TQ1_0 + explicit-post Hadamard) served natively
+# through the overlap scheduler: covers interactive TTFT, 2K prefill, 128-token
+# decode TPOT, and 4-request concurrent decode.
+[suites.loyal_gguf]
+rounds = 1
+trials = 2
+runtime_configurations = ["overlap"]
+diagnostics = []
+coverage = { hybrid_loyal_gguf = ["interactive_stream_c1", "decode_128_c1", "steady_short_c4", "cold_prefill_2k_c1"] }
