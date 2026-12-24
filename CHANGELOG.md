@@ -6,6 +6,43 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-24
+
+### Added
+
+- Native single-file GGUF v3 serving for `LoyalAI/loyal-6gb` (Qwen3.8-27B
+  hybrid Gated DeltaNet + full attention) with embedded BPE tokenization,
+  `qwen3_coder` tool calling, load-time GDN V-head un-tiling, lossless GPU
+  `TQ1_0`-to-`TQ2_0` unpacking, IEEE-754 FP16 bit-trick `TQ2_0` and `Q3_K`
+  Metal kernels, four-regime MMA dispatch, and single-barrier fused `FWHT1024`
+  kernels (`loyal_gguf` benchmark suite and `native_loyal_6gb.sh` host
+  validation).
+- Native `Qwen4-35B-A3B` (`Qwen4MoeForConditionalGeneration`) serving on
+  24 GiB Apple Silicon with GIL-releasing parallel `os.pread` SSD Engram
+  offloading, Metal working-set wiring, budget-aware MoE residency, overlapped
+  GPU LRU expert caching, and compact QSA sparse attention.
+- Dedicated `M=8` 4-bit MMA Metal kernel (`dspark.metal`), async overlap
+  prefetch, and calibrated draft-length controller for Inkling-2 DSpark
+  speculative decoding.
+- Roofline optimization blog posts and ADRs (ADR-0015 to ADR-0017) for
+  Inkling-2, Whisper, Qwen4-35B-A3B, and Loyal-6GB.
+
+### Changed
+
+- Accelerated Inkling-2-Mini packed prefill and decode with `32×16`
+  half-precision MMA tiles, 16-simdgroup 13-bit `rtr1` pair LUTs, MMA
+  Paley-72 rotations without prompt-length shader recompiles, and GQA-shared
+  tiled FlashAttention for relative paged attention.
+- Accelerated Whisper speech-to-text with single-pass 30 s encoder/cross-KV
+  caching, static per-layer self-KV caches, GPU-resident `@mx.compile`
+  timestamp rules, fused `half4` Metal GEMV/GELU kernels, and GPU Metal median
+  filter and anti-diagonal DTW word alignment.
+
+### Fixed
+
+- Filtered non-finite Whisper segment values (`NaN`/`Infinity`) out of
+  transcription JSON responses.
+
 ## [0.4.0] - 2026-11-26
 
 ### Added
@@ -88,7 +125,8 @@ and versions follow [Semantic Versioning](https://semver.org/).
   bounded.
 - Decode rows are never padded to a prefill chunk.
 
-[Unreleased]: https://github.com/huydt84/mlx-server-runtime/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/huydt84/mlx-server-runtime/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/huydt84/mlx-server-runtime/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/huydt84/mlx-server-runtime/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/huydt84/mlx-server-runtime/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/huydt84/mlx-server-runtime/releases/tag/v0.2.0
