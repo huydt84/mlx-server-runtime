@@ -331,7 +331,13 @@ pub(crate) fn render_response(
     match request.response_format {
         ResponseFormat::Json => RenderedAudioResponse {
             content_type: "application/json",
-            body: json!({ "text": text, "usage": usage }).to_string(),
+            body: json!({
+                "text": text,
+                "language": response.language_code,
+                "duration": response.duration,
+                "usage": usage,
+            })
+            .to_string(),
         },
         ResponseFormat::VerboseJson => {
             let mut payload = json!({
@@ -493,6 +499,7 @@ pub(crate) mod tests {
             task: AudioTask::Transcribe,
             text: " Hello there. General Kenobi.".to_string(),
             language: "english".to_string(),
+            language_code: "en".to_string(),
             duration: 3661.2,
             segments: vec![
                 TranscriptionSegment {
@@ -699,6 +706,8 @@ pub(crate) mod tests {
         let json_body: Value =
             serde_json::from_str(&render_response(&response(), &request).body).unwrap();
         assert_eq!(json_body["text"], "Hello there. General Kenobi.");
+        assert_eq!(json_body["language"], "en");
+        assert_eq!(json_body["duration"], 3661.2);
         assert_eq!(json_body["usage"]["seconds"], 3662);
 
         request.response_format = ResponseFormat::Text;

@@ -2,8 +2,8 @@ use crate::errors::GatewayError;
 use crate::telemetry::MetricsRegistry;
 use mlx_runtime_protocol::{
     decode_worker_event, encode_gateway_command, BenchmarkResetState, ChatCompletionDelta,
-    ChatCompletionRequest, ChatCompletionResponse, GatewayCommand, TranscriptionRequest,
-    TranscriptionResponse, WorkerEvent,
+    ChatCompletionRequest, ChatCompletionResponse, GatewayCommand, SpeechRequest, SpeechResponse,
+    TranscriptionRequest, TranscriptionResponse, WorkerEvent,
 };
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
@@ -18,6 +18,10 @@ static BENCHMARK_RESET_SEQUENCE: std::sync::atomic::AtomicU64 =
 enum RoutedWorkerEvent {
     Event(Box<WorkerEvent>),
     Failure(String),
+}
+
+fn duration_ms(seconds: f64) -> u64 {
+    (seconds.max(0.0) * 1000.0).round() as u64
 }
 
 /// A request/response client for Python worker IPC.
@@ -83,67 +87,110 @@ impl WorkerClient {
     ) -> Result<TranscriptionResponse, GatewayError> {
         let request_id = request.request_id.clone();
         let task = request.task;
+        let response = self.request_audio(
+            &request_id,
+            GatewayCommand::Transcription { request },
+            |event| match event {
+                WorkerEvent::Transcription { response } => Some(response),
+                _ => None,
+            },
+        )?;
+        self.record_audio_latencies(
+            "mlx-audio",
+            &[
+                ("audio_decode", response.audio_decode_latency_ms),
+                ("audio_inference", response.inference_latency_ms),
+            ],
+        );
+        self.metrics.increment_labeled_counter(
+            "mlx_audio_input_ms_by_backend_total",
+            &[("backend", "mlx-audio"), ("task", task.as_str())],
+            duration_ms(response.duration),
+        );
+        Ok(response)
+    }
+
+    /// Sends a text-to-speech request and waits for the encoded clip.
+    pub fn synthesize(&self, request: SpeechRequest) -> Result<SpeechResponse, GatewayError> {
+        let request_id = request.request_id.clone();
+        let response = self.request_audio(
+            &request_id,
+            GatewayCommand::Speech { request },
+            |event| match event {
+                WorkerEvent::Speech { response } => Some(response),
+                _ => None,
+            },
+        )?;
+        self.record_audio_latencies(
+            "mlx-speech",
+            &[
+                ("speech_inference", response.inference_latency_ms),
+                ("speech_encode", response.audio_encode_latency_ms),
+            ],
+        );
+        self.metrics.increment_labeled_counter(
+            "mlx_audio_output_ms_by_backend_total",
+            &[("backend", "mlx-speech")],
+            duration_ms(response.duration),
+        );
+        Ok(response)
+    }
+
+    /// Sends one audio command and waits for the event `select` accepts.
+    fn request_audio<T>(
+        &self,
+        request_id: &str,
+        command: GatewayCommand,
+        select: impl Fn(WorkerEvent) -> Option<T>,
+    ) -> Result<T, GatewayError> {
         let (sender, receiver) = mpsc::channel();
-        self.register_request(&request_id, sender)?;
-        if let Err(error) = self.send_command(GatewayCommand::Transcription { request }) {
-            self.unregister_request(&request_id);
+        self.register_request(request_id, sender)?;
+        if let Err(error) = self.send_command(command) {
+            self.unregister_request(request_id);
             return Err(error);
         }
         let roundtrip_started = std::time::Instant::now();
-
-        loop {
-            let event = match receiver.recv() {
-                Ok(RoutedWorkerEvent::Event(event)) => *event,
+        let result = loop {
+            match receiver.recv() {
+                Ok(RoutedWorkerEvent::Event(event)) => match *event {
+                    WorkerEvent::Error { code, message, .. } => {
+                        break Err(if code == "INVALID_REQUEST" {
+                            GatewayError::InvalidRequest(message)
+                        } else {
+                            GatewayError::Protocol(message)
+                        });
+                    }
+                    event => {
+                        if let Some(response) = select(event) {
+                            self.metrics.record_ipc_roundtrip_latency_ms(
+                                roundtrip_started.elapsed().as_millis() as u64,
+                            );
+                            break Ok(response);
+                        }
+                    }
+                },
                 Ok(RoutedWorkerEvent::Failure(message)) => {
-                    self.unregister_request(&request_id);
-                    return Err(GatewayError::Protocol(message));
+                    break Err(GatewayError::Protocol(message));
                 }
                 Err(_) => {
-                    self.unregister_request(&request_id);
-                    return Err(GatewayError::Protocol(
+                    break Err(GatewayError::Protocol(
                         "worker closed the inference socket".to_string(),
                     ));
                 }
-            };
-            match event {
-                WorkerEvent::Transcription { response } if response.request_id == request_id => {
-                    self.unregister_request(&request_id);
-                    self.metrics.record_ipc_roundtrip_latency_ms(
-                        roundtrip_started.elapsed().as_millis() as u64,
-                    );
-                    let labels = [("backend", "mlx-audio"), ("modality", "audio")];
-                    for (kind, value) in [
-                        ("audio_decode", response.audio_decode_latency_ms),
-                        ("audio_inference", response.inference_latency_ms),
-                    ] {
-                        if let Some(value) = value {
-                            self.metrics.set_labeled_gauge(
-                                "mlx_latency_by_backend_ms",
-                                &[labels[0], labels[1], ("kind", kind)],
-                                u64::from(value),
-                            );
-                        }
-                    }
-                    self.metrics.increment_labeled_counter(
-                        "mlx_audio_input_ms_by_backend_total",
-                        &[labels[0], ("task", task.as_str())],
-                        (response.duration.max(0.0) * 1000.0).round() as u64,
-                    );
-                    return Ok(response);
-                }
-                WorkerEvent::Error {
-                    code,
-                    request_id: response_id,
-                    message,
-                } if response_id == request_id => {
-                    self.unregister_request(&request_id);
-                    return if code == "INVALID_REQUEST" {
-                        Err(GatewayError::InvalidRequest(message))
-                    } else {
-                        Err(GatewayError::Protocol(message))
-                    };
-                }
-                _ => continue,
+            }
+        };
+        self.unregister_request(request_id);
+        result
+    }
+
+    fn record_audio_latencies(&self, backend: &str, latencies: &[(&str, Option<u32>)]) {
+        for (kind, value) in latencies {
+            if let Some(value) = value {
+                self.metrics.set_labeled_gauge(
+                    "mlx_latency_by_backend_ms",
+                    &[("backend", backend), ("modality", "audio"), ("kind", kind)],
+                    u64::from(*value),
+                );
             }
         }
     }
@@ -228,7 +275,7 @@ impl WorkerClient {
                 Ok(RoutedWorkerEvent::Event(event)) => match *event {
                     WorkerEvent::SchedulerMetrics { .. } => continue,
                     WorkerEvent::BenchmarkReset { .. } => continue,
-                    WorkerEvent::Transcription { .. } => continue,
+                    WorkerEvent::Transcription { .. } | WorkerEvent::Speech { .. } => continue,
                     WorkerEvent::ChatCompletionDelta { delta } => {
                         if !stream {
                             self.unregister_request(&request_id);
@@ -1210,6 +1257,7 @@ impl WorkerClient {
                     WorkerEvent::ChatCompletionDelta { delta } => delta.request_id.clone(),
                     WorkerEvent::ChatCompletion { response, .. } => response.request_id.clone(),
                     WorkerEvent::Transcription { response } => response.request_id.clone(),
+                    WorkerEvent::Speech { response } => response.request_id.clone(),
                     WorkerEvent::Error { request_id, .. } => request_id.clone(),
                 };
 
@@ -1470,6 +1518,7 @@ mod tests {
                             task: request.task,
                             text: "hello".to_string(),
                             language: "english".to_string(),
+                            language_code: "en".to_string(),
                             duration: 2.5,
                             segments: vec![],
                             words: vec![],
@@ -1502,6 +1551,70 @@ mod tests {
             "mlx_audio_input_ms_by_backend_total{backend=\"mlx-audio\",task=\"transcribe\"} 2500"
         ));
         assert!(rendered.contains("kind=\"audio_inference\""));
+    }
+
+    #[test]
+    fn synthesis_routes_result_worker_failure_and_disconnect() {
+        use mlx_runtime_protocol::{SpeechFormat, SpeechRequest, SpeechResponse};
+
+        let (client, server) = UnixStream::pair().unwrap();
+        let metrics = Arc::new(MetricsRegistry::new());
+        let worker = WorkerClient::new(client, metrics.clone()).unwrap();
+        let speech_request = |request_id: &str| SpeechRequest {
+            request_id: request_id.to_string(),
+            model: "tts".to_string(),
+            input: "hello".to_string(),
+            voice: "F1".to_string(),
+            language: Some("en".to_string()),
+            response_format: SpeechFormat::Opus,
+        };
+
+        let server_thread = std::thread::spawn(move || {
+            let mut reader = BufReader::new(server.try_clone().unwrap());
+            let mut writer = server;
+            for _ in 0..3 {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                let GatewayCommand::Speech { request } = decode_gateway_command(&line).unwrap()
+                else {
+                    panic!("expected speech command");
+                };
+                let event = match request.request_id.as_str() {
+                    "speech-ok" => WorkerEvent::Speech {
+                        response: SpeechResponse {
+                            request_id: request.request_id,
+                            model: request.model,
+                            audio_base64: "T2dnUw==".to_string(),
+                            duration: 1.25,
+                            inference_latency_ms: Some(80),
+                            audio_encode_latency_ms: Some(9),
+                        },
+                    },
+                    "speech-crash" => WorkerEvent::Error {
+                        code: "WORKER_ERROR".to_string(),
+                        request_id: request.request_id,
+                        message: "speech synthesis failed".to_string(),
+                    },
+                    _ => return,
+                };
+                writeln!(writer, "{}", encode_worker_event(&event).unwrap()).unwrap();
+                writer.flush().unwrap();
+            }
+        });
+
+        let response = worker.synthesize(speech_request("speech-ok")).unwrap();
+        assert_eq!(response.audio_base64, "T2dnUw==");
+        let crash = worker.synthesize(speech_request("speech-crash"));
+        assert!(matches!(crash, Err(GatewayError::Protocol(_))));
+        let disconnected = worker.synthesize(speech_request("speech-lost"));
+        assert!(matches!(disconnected, Err(GatewayError::Protocol(_))));
+        server_thread.join().unwrap();
+
+        let rendered = metrics.render_prometheus(0);
+        assert!(
+            rendered.contains("mlx_audio_output_ms_by_backend_total{backend=\"mlx-speech\"} 1250")
+        );
+        assert!(rendered.contains("kind=\"speech_encode\""));
     }
 
     #[test]

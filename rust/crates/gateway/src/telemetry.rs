@@ -586,6 +586,10 @@ impl MetricsRegistry {
                     "mlx_audio_input_ms_by_backend_total",
                     "Total decoded audio input duration in milliseconds by backend and task.",
                 ),
+                (
+                    "mlx_audio_output_ms_by_backend_total",
+                    "Total synthesized speech duration in milliseconds by backend.",
+                ),
             ],
         );
         render_labeled_metrics(

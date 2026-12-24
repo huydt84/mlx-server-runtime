@@ -11,7 +11,6 @@ import base64
 import binascii
 import io
 import math
-import os
 import shutil
 import sys
 import time
@@ -20,6 +19,11 @@ from typing import Any
 
 import numpy as np
 
+from .audio_codec import (
+    decode_stream,
+    ensure_ffmpeg_on_path,
+    streamable_container,
+)
 from .ipc import (
     TranscriptionRequest,
     TranscriptionResponse,
@@ -34,37 +38,15 @@ SAMPLE_RATE = 16_000
 FALLBACK_TEMPERATURES = (0.0, 0.2, 0.4, 0.6, 0.8, 1.0)
 """Temperatures tried in order when a request asks for temperature 0."""
 
-HOMEBREW_BIN_DIRS = ("/opt/homebrew/bin", "/usr/local/bin")
-"""Homebrew prefixes searched for ffmpeg when it is not on ``PATH``.
+FFMPEG_REQUIRED = (
+    "decoding this audio format requires ffmpeg on PATH "
+    "(install it with `brew install ffmpeg`), or upload WAV, MP3, or FLAC"
+)
 
-A detached instance runs under launchd, whose ``PATH`` omits Homebrew.
-"""
+ISO_639_1_REPLACEMENTS = {"jw": "jv"}
+"""Whisper language codes that differ from ISO 639-1."""
 
 AudioReader = Callable[[bytes], np.ndarray]
-
-
-def ensure_ffmpeg_on_path(
-    candidates: tuple[str, ...] = HOMEBREW_BIN_DIRS,
-) -> bool:
-    """Append a Homebrew directory holding ffmpeg to ``PATH`` when needed.
-
-    Args:
-        candidates: Directories to search, in order.
-
-    Returns:
-        Whether ``ffmpeg`` is reachable through ``PATH`` afterwards.
-    """
-
-    if shutil.which("ffmpeg") is not None:
-        return True
-    for directory in candidates:
-        if os.access(os.path.join(directory, "ffmpeg"), os.X_OK):
-            current = os.environ.get("PATH", "")
-            os.environ["PATH"] = (
-                f"{current}{os.pathsep}{directory}" if current else directory
-            )
-            return True
-    return False
 
 
 ModelLoader = Callable[[str], Any]
@@ -73,8 +55,10 @@ ModelLoader = Callable[[str], Any]
 def read_audio(data: bytes) -> np.ndarray:
     """Decode an uploaded audio file into 16 kHz mono float32 samples.
 
-    WAV, MP3, and FLAC decode in-process with ``miniaudio``. M4A/MP4, Ogg,
-    WebM, and other containers need ``ffmpeg`` on ``PATH``.
+    WAV, MP3, and FLAC decode in-process with ``miniaudio``. Ogg and WebM are
+    piped through ``ffmpeg``. M4A/MP4 and other containers also need
+    ``ffmpeg``, which must seek in them, so ``mlx-audio`` keeps the upload in a
+    temporary file until it is decoded.
 
     Args:
         data: Raw uploaded file bytes.
@@ -87,9 +71,16 @@ def read_audio(data: bytes) -> np.ndarray:
             ``ffmpeg`` and it is not installed.
     """
 
+    ensure_ffmpeg_on_path()
+    demuxer = streamable_container(data)
+    if demuxer is not None:
+        if shutil.which("ffmpeg") is None:
+            raise ValueError(FFMPEG_REQUIRED)
+        return decode_stream(data, demuxer, SAMPLE_RATE)
+
+    from miniaudio import MiniaudioError
     from mlx_audio.audio_io import read
 
-    ensure_ffmpeg_on_path()
     try:
         samples, _ = read(
             io.BytesIO(data),
@@ -97,14 +88,10 @@ def read_audio(data: bytes) -> np.ndarray:
             sample_rate=SAMPLE_RATE,
             nchannels=1,
         )
-    except (ValueError, RuntimeError, OSError) as exc:
+    except (ValueError, RuntimeError, OSError, MiniaudioError) as exc:
         message = " ".join(str(exc).split())
         if "ffmpeg" in message.lower() and shutil.which("ffmpeg") is None:
-            raise ValueError(
-                "decoding this audio format requires ffmpeg on PATH "
-                "(install it with `brew install ffmpeg`), or upload WAV, MP3, "
-                "or FLAC"
-            ) from exc
+            raise ValueError(FFMPEG_REQUIRED) from exc
         raise ValueError(f"unable to decode audio: {message}") from exc
     samples = np.asarray(samples, dtype=np.float32).reshape(-1)
     if samples.size == 0:
@@ -260,7 +247,7 @@ class WhisperTranscriptionEngine:
             for segment in raw_segments
             for word in segment.get("words", None) or []
         )
-        names, _ = self._language_tables()
+        names, codes = self._language_tables()
         detected = str(getattr(output, "language", None) or language or "en")
         return TranscriptionResponse(
             request_id=request.request_id,
@@ -268,6 +255,7 @@ class WhisperTranscriptionEngine:
             task=request.task,
             text=str(getattr(output, "text", "")),
             language=names.get(detected, detected),
+            language_code=_iso_639_1(codes.get(detected, detected)),
             duration=round(samples.size / SAMPLE_RATE, 3),
             segments=segments,
             words=words if request.word_timestamps else (),
@@ -336,6 +324,10 @@ class TranscriptionService:
         return WorkerCommandError(
             code=code, request_id=request.request_id, message=message
         )
+
+
+def _iso_639_1(whisper_code: str) -> str:
+    return ISO_639_1_REPLACEMENTS.get(whisper_code, whisper_code)
 
 
 def _finite(value: Any) -> float:

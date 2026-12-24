@@ -23,9 +23,9 @@ compatibility contract.
 | `python` | string | `"python/.venv/bin/python"` | Python interpreter path |
 | `module` | string | `"mlx_worker.main"` | Python module entry point |
 | `backend` | string | `"native-mlx"` | Backend selector: `native-mlx`, or `v1` (`mlx-lm`) for checkpoints native-mlx does not implement and for `vlm_model` |
-| `model` | string | `"mlx-community/Qwen2.5-7B-Instruct-4bit"` | Hugging Face model ID |
+| `model` | string | `"mlx-community/Qwen2.5-7B-Instruct-4bit"` | Hugging Face model ID or local directory. Its `config.json` decides the [endpoints the instance serves](api.md#endpoints-by-model-kind): a Whisper checkpoint makes a speech-to-text instance with either backend |
 | `vlm_model` | string or null | `null` | Optional VLM model ID |
-| `transcription_model` | string or null | `null` | Optional Whisper checkpoint served by `/v1/audio/transcriptions` and `/v1/audio/translations` through `mlx-audio`, such as `mlx-community/whisper-large-v3-turbo-asr-fp16`. Works with both backends. The worker loads it right after startup; its weights are outside the native-mlx `[memory]` budget |
+| `transcription_model` | string or null | `null` | Optional Whisper checkpoint served by `/v1/audio/transcriptions` and `/v1/audio/translations` through `mlx-audio`, such as `mlx-community/whisper-large-v3-turbo-asr-fp16`. Works with both backends. The worker loads it right after startup; its weights are outside the native-mlx `[memory]` budget. Leave it unset when `model` is itself a Whisper checkpoint |
 | `drafter` | string or null | `null` | Drafter for [speculative decoding](native-mlx-v2.md#speculative-decoding), native-mlx only: a model ID or local directory. CLI: `mlx-air serve --drafter` |
 | `ipc_path` | string | `"/tmp/mlx-runtime.sock"` | Unix domain socket path |
 | `tool_call_parser` | string | `"auto"` | Tool-call format of the text model: `auto` infers it, `none` rejects requests with tools, and `json_tools`, `qwen3_coder`, `pythonic` or `inkling2` selects one. An unknown name stops the worker at startup. CLI: `mlx-air serve --tool-call-parser`. See [Tool Calling](../explanation/tool-calling.md) |

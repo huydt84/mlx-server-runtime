@@ -6,6 +6,26 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Standalone speech-to-text instances: `mlx-air serve --model <whisper>` loads
+  only Whisper, reports it on `/ready`, and returns 404 on the chat endpoint.
+- `language` (ISO 639-1) and `duration` in the `json` transcription response.
+- `type` in every JSON error body.
+
+### Changed
+
+- Audio endpoints of a chat instance without a transcription model return 404
+  instead of 400. The error code is still `TRANSCRIPTION_NOT_CONFIGURED`.
+- ogg and webm uploads are decoded in memory instead of through a temporary
+  file.
+
+### Fixed
+
+- A corrupt WAV, MP3, or FLAC upload returns 400 instead of 500.
+- A client that is still uploading when its request is rejected with 413
+  receives the response instead of a connection reset.
+
 ## [0.5.0] - 2026-12-24
 
 ### Added

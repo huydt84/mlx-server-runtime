@@ -27,6 +27,18 @@ pub enum ModelState {
     Unloading,
 }
 
+/// What a model does, which decides the endpoints an instance serves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ModelKind {
+    /// Text or vision-language chat.
+    Chat,
+    /// Speech-to-text (Whisper).
+    SpeechToText,
+    /// Text-to-speech.
+    TextToSpeech,
+}
+
 /// Error metadata for a model lifecycle transition.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelError {
@@ -66,6 +78,9 @@ pub struct ModelLoadProgress {
 pub struct ModelStatus {
     /// Model identifier.
     pub model: String,
+    /// Model kind; absent until the worker has inspected the checkpoint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<ModelKind>,
     /// Revision or source identifier for the model.
     pub revision: Option<String>,
     /// Current lifecycle state.
@@ -123,6 +138,7 @@ impl ModelStatus {
         let model = model.into();
         Self {
             model: model.clone(),
+            kind: None,
             revision: Some(model),
             state: ModelState::NotLoaded,
             ready: false,

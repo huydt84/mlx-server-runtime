@@ -64,6 +64,7 @@ Status JSON fields:
 | `warmup_passed` | bool | Warmup result |
 | `last_warmup_at` | int or null | Unix timestamp |
 | `last_warmup_latency_ms` | int or null | Warmup duration |
+| `kind` | string or null | What the model does: `chat`, `speech-to-text`, or `text-to-speech`. Decides the HTTP endpoints; null counts as `chat` once the model is ready |
 
 When `last_error` is present, it may include:
 
@@ -195,7 +196,7 @@ The response of a request with tools adds these fields to `response`:
 | `tool_parse_failures` | int | Calls returned as text because they could not be parsed |
 
 **Transcription** (result of a transcription command): `language` is the
-lowercase Whisper language name, `duration` the decoded input length in
+lowercase Whisper language name, `language_code` its ISO 639-1 code, `duration` the decoded input length in
 seconds, and `words` is empty unless `word_timestamps` was requested.
 
 ```json
@@ -207,6 +208,7 @@ seconds, and `words` is empty unless `word_timestamps` was requested.
     "task": "transcribe",
     "text": " Hello there.",
     "language": "english",
+    "language_code": "en",
     "duration": 1.62,
     "segments": [
       {"id": 0, "seek": 0, "start": 0.0, "end": 1.62, "text": " Hello there.",

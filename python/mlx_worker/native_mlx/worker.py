@@ -132,6 +132,7 @@ def run_native_worker(
                 warmup_passed=True,
                 last_warmup_at=loaded_at,
                 last_warmup_latency_ms=runtime.last_warmup_latency_ms,
+                kind="chat",
             )
         )
     )
@@ -381,6 +382,7 @@ def _stage_emitter(
                     warmup_passed=False,
                     last_warmup_at=None,
                     last_warmup_latency_ms=None,
+                    kind="chat",
                 )
             )
         )
@@ -412,6 +414,7 @@ def _emit_failure(
                 warmup_passed=False,
                 last_warmup_at=None,
                 last_warmup_latency_ms=None,
+                kind="chat",
             )
         )
     )

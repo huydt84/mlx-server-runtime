@@ -449,6 +449,8 @@ pub struct TranscriptionResponse {
     /// Detected or requested input language, as the lowercase English name
     /// Whisper uses (for example `english`).
     pub language: String,
+    /// Same language as an ISO 639-1 code (for example `en`).
+    pub language_code: String,
     /// Decoded input duration in seconds.
     pub duration: f64,
     /// Decoded segments.
@@ -463,4 +465,23 @@ pub struct TranscriptionResponse {
     /// Time spent in Whisper inference.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inference_latency_ms: Option<u32>,
+}
+
+/// A synthesized clip from the worker.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SpeechResponse {
+    /// Request identifier copied from the request.
+    pub request_id: String,
+    /// Model that served the request.
+    pub model: String,
+    /// The encoded clip, standard base64 encoded.
+    pub audio_base64: String,
+    /// Clip duration in seconds.
+    pub duration: f64,
+    /// Time spent in model inference.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inference_latency_ms: Option<u32>,
+    /// Time spent encoding samples into the requested format.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_encode_latency_ms: Option<u32>,
 }

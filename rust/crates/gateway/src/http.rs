@@ -5,8 +5,9 @@ use crate::supervisor::RuntimeState;
 use crate::telemetry::RequestTracker;
 use mlx_runtime_protocol::{
     AudioTask, BenchmarkResetState, ChatCompletionDelta, ChatCompletionRequest,
-    ChatCompletionResponse, ChatMessage, ContentPart, MessageContent, MessageRole, ModelState,
-    ModelStatus, TranscriptionRequest, TranscriptionResponse,
+    ChatCompletionResponse, ChatMessage, ContentPart, MessageContent, MessageRole, ModelKind,
+    ModelState, ModelStatus, SpeechRequest, SpeechResponse, TranscriptionRequest,
+    TranscriptionResponse,
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -17,6 +18,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
+
+const REJECTED_UPLOAD_READ_TIMEOUT: Duration = Duration::from_secs(1);
+const REJECTED_UPLOAD_TOTAL_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Service used by the HTTP layer to fulfill completions.
 pub trait ChatCompletionService: Send + Sync {
@@ -48,6 +52,13 @@ pub trait ChatCompletionService: Send + Sync {
     ) -> Result<TranscriptionResponse, GatewayError> {
         Err(GatewayError::Protocol(
             "audio transcription is unavailable".to_string(),
+        ))
+    }
+
+    /// Synthesize one clip from text.
+    fn synthesize(&self, _request: SpeechRequest) -> Result<SpeechResponse, GatewayError> {
+        Err(GatewayError::Protocol(
+            "speech synthesis is unavailable".to_string(),
         ))
     }
 
@@ -90,6 +101,10 @@ impl<T: ChatCompletionService + ?Sized> ChatCompletionService for Arc<T> {
         (**self).transcribe(request)
     }
 
+    fn synthesize(&self, request: SpeechRequest) -> Result<SpeechResponse, GatewayError> {
+        (**self).synthesize(request)
+    }
+
     fn benchmark_reset(
         &self,
         clear_cache: bool,
@@ -124,6 +139,10 @@ impl ChatCompletionService for crate::ipc::WorkerClient {
         request: TranscriptionRequest,
     ) -> Result<TranscriptionResponse, GatewayError> {
         crate::ipc::WorkerClient::transcribe(self, request)
+    }
+
+    fn synthesize(&self, request: SpeechRequest) -> Result<SpeechResponse, GatewayError> {
+        crate::ipc::WorkerClient::synthesize(self, request)
     }
 
     fn benchmark_reset(
@@ -386,21 +405,17 @@ fn handle_connection(mut stream: TcpStream, state: AppState) -> Result<(), Gatew
         .and_then(|value| value.parse::<usize>().ok())
         .unwrap_or(0);
     let audio_task = crate::audio::audio_route(&request_line);
-    if audio_task.is_some()
-        && content_length
-            > state
-                .limits
-                .max_audio_bytes
-                .saturating_add(crate::audio::MULTIPART_OVERHEAD_BYTES)
+    let is_speech = crate::speech::is_speech_route(&request_line);
+    if let Some(response) =
+        oversized_upload_response(audio_task, is_speech, content_length, &state.limits)
     {
-        let error = crate::audio::AudioRequestError::too_large(state.limits.max_audio_bytes);
-        let response = json_error_response(error.status, error.code, &error.message);
         write_response(
-            &mut stream,
+            &mut &stream,
             &response.status,
             response.content_type,
             &response.body,
         )?;
+        discard_unread_upload(&stream, &mut reader, content_length);
         return Ok(());
     }
     let mut body = vec![0; content_length];
@@ -448,6 +463,21 @@ fn handle_connection(mut stream: TcpStream, state: AppState) -> Result<(), Gatew
         return Ok(());
     }
 
+    if is_speech {
+        let disconnect_monitor = DisconnectMonitor::start(stream.try_clone()?)?;
+        let result = handle_speech_request(&body, &state, Some(disconnect_monitor.disconnected()));
+        drop(disconnect_monitor);
+        return match result {
+            Ok(clip) => write_response(&mut stream, "200 OK", clip.content_type, &clip.audio),
+            Err(response) => write_response(
+                &mut stream,
+                &response.status,
+                response.content_type,
+                &response.body,
+            ),
+        };
+    }
+
     let response = response_for_request(&request_line, &body, &state);
     write_response(
         &mut stream,
@@ -456,6 +486,57 @@ fn handle_connection(mut stream: TcpStream, state: AppState) -> Result<(), Gatew
         &response.body,
     )?;
     Ok(())
+}
+
+/// Rejects an upload from its declared length, before any of it is read.
+fn oversized_upload_response(
+    audio_task: Option<AudioTask>,
+    is_speech: bool,
+    content_length: usize,
+    limits: &crate::config::RequestLimits,
+) -> Option<HttpResponse> {
+    let max_audio_body = limits
+        .max_audio_bytes
+        .saturating_add(crate::audio::MULTIPART_OVERHEAD_BYTES);
+    if audio_task.is_some() && content_length > max_audio_body {
+        let error = crate::audio::AudioRequestError::too_large(limits.max_audio_bytes);
+        return Some(json_error_response(
+            error.status,
+            error.code,
+            &error.message,
+        ));
+    }
+    if is_speech && content_length > crate::speech::MAX_SPEECH_BODY_BYTES {
+        return Some(json_error_response(
+            "413 Payload Too Large",
+            "REQUEST_TOO_LARGE",
+            &format!(
+                "request body exceeds the maximum size of {} bytes",
+                crate::speech::MAX_SPEECH_BODY_BYTES
+            ),
+        ));
+    }
+    None
+}
+
+/// Reads and drops the rest of a rejected upload. Closing a socket with unread
+/// bytes resets the connection, and the client would lose the response.
+fn discard_unread_upload(
+    stream: &TcpStream,
+    reader: &mut BufReader<&TcpStream>,
+    content_length: usize,
+) {
+    let _ = stream.shutdown(std::net::Shutdown::Write);
+    let _ = stream.set_read_timeout(Some(REJECTED_UPLOAD_READ_TIMEOUT));
+    let deadline = Instant::now() + REJECTED_UPLOAD_TOTAL_TIMEOUT;
+    let mut remaining = content_length;
+    let mut chunk = [0_u8; 16 * 1024];
+    while remaining > 0 && Instant::now() < deadline {
+        match reader.read(&mut chunk) {
+            Ok(0) | Err(_) => return,
+            Ok(count) => remaining = remaining.saturating_sub(count),
+        }
+    }
 }
 
 fn read_headers(
@@ -912,6 +993,9 @@ fn handle_chat_completion(
     state: &AppState,
     disconnected: Option<Arc<AtomicBool>>,
 ) -> HttpResponse {
+    if let Err(response) = require_endpoint(ModelEndpoint::Chat, state) {
+        return response;
+    }
     let request = match serde_json::from_slice::<ChatCompletionHttpRequest>(body) {
         Ok(request) => request,
         Err(err) => {
@@ -1089,6 +1173,109 @@ fn handle_chat_completion(
     response
 }
 
+/// An endpoint whose availability depends on the loaded model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ModelEndpoint {
+    Chat,
+    Transcription,
+    Speech,
+}
+
+/// Checks that the loaded model serves `endpoint` and returns the main model's
+/// status.
+///
+/// Until the worker reports the model kind, an endpoint that might turn out to
+/// be served answers 503, so a client does not take a starting instance for a
+/// wrongly configured one.
+fn require_endpoint(
+    endpoint: ModelEndpoint,
+    state: &AppState,
+) -> Result<ModelStatus, HttpResponse> {
+    let status = state
+        .runtime
+        .snapshot()
+        .map_err(|err| internal_error_response(&err.to_string()))?;
+    let kind = match status.kind {
+        Some(kind) => kind,
+        None if status.ready || endpoint == ModelEndpoint::Chat => ModelKind::Chat,
+        None if endpoint == ModelEndpoint::Transcription && state.transcription_model.is_some() => {
+            ModelKind::Chat
+        }
+        None => return Err(not_ready_error(&status)),
+    };
+    match (kind, endpoint) {
+        (ModelKind::Chat, ModelEndpoint::Chat)
+        | (ModelKind::SpeechToText, ModelEndpoint::Transcription)
+        | (ModelKind::TextToSpeech, ModelEndpoint::Speech) => Ok(status),
+        (ModelKind::Chat, ModelEndpoint::Transcription) if state.transcription_model.is_some() => {
+            Ok(status)
+        }
+        (ModelKind::Chat, ModelEndpoint::Transcription) => Err(json_error_response(
+            "404 Not Found",
+            "TRANSCRIPTION_NOT_CONFIGURED",
+            "no transcription model is configured; serve one with --model or start the server with --transcription-model",
+        )),
+        (kind, _) => Err(json_error_response(
+            "404 Not Found",
+            "ENDPOINT_NOT_SERVED",
+            &format!(
+                "this instance serves a {} model, which does not provide this endpoint",
+                match kind {
+                    ModelKind::Chat => "chat",
+                    ModelKind::SpeechToText => "speech-to-text",
+                    ModelKind::TextToSpeech => "text-to-speech",
+                }
+            ),
+        )),
+    }
+}
+
+/// Waits for an execution slot and returns it with the time spent waiting.
+fn admit_audio_request(
+    state: &AppState,
+    disconnected: Option<&AtomicBool>,
+) -> Result<(RequestPermit, u64), HttpResponse> {
+    let queue_started_at = Instant::now();
+    match state.admission.acquire_until(disconnected) {
+        Ok(Some(permit)) => {
+            let queue_time_ms = queue_started_at.elapsed().as_millis() as u64;
+            record_gateway_queue_wait(&state.runtime, "audio", queue_time_ms);
+            Ok((permit, queue_time_ms))
+        }
+        Ok(None) => Err(HttpResponse {
+            status: "499 Client Closed Request".to_string(),
+            content_type: "application/json",
+            body: String::new(),
+        }),
+        Err(response) => {
+            if response.status.starts_with("429") {
+                state.runtime.metrics.increment_queue_rejected_total();
+            }
+            Err(response)
+        }
+    }
+}
+
+fn audio_backend(state: &AppState) -> Option<Arc<dyn ChatCompletionService>> {
+    if let Some(backend) = &state.test_backend {
+        return Some(backend.clone());
+    }
+    let guard = state.runtime.worker_client.lock().ok()?;
+    guard
+        .as_ref()
+        .map(|client| client.clone() as Arc<dyn ChatCompletionService>)
+}
+
+/// Maps a worker failure of an instance whose only model is a speech model.
+fn speech_model_error_response(err: &GatewayError) -> HttpResponse {
+    match err {
+        GatewayError::Protocol(message) => {
+            json_error_response("502 Bad Gateway", "MODEL_FAILED", message)
+        }
+        err => gateway_error_response(err),
+    }
+}
+
 fn handle_audio_request(
     task: AudioTask,
     content_type: Option<&str>,
@@ -1096,12 +1283,14 @@ fn handle_audio_request(
     state: &AppState,
     disconnected: Option<Arc<AtomicBool>>,
 ) -> HttpResponse {
-    let Some(configured_model) = state.transcription_model.as_deref() else {
-        return json_error_response(
-            "400 Bad Request",
-            "TRANSCRIPTION_NOT_CONFIGURED",
-            "no transcription model is configured; start the server with --transcription-model",
-        );
+    let main_status = match require_endpoint(ModelEndpoint::Transcription, state) {
+        Ok(status) => status,
+        Err(response) => return response,
+    };
+    let is_standalone = main_status.kind == Some(ModelKind::SpeechToText);
+    let configured_model = match state.transcription_model.as_deref() {
+        Some(model) if !is_standalone => model,
+        _ => state.model.as_str(),
     };
     let audio_request = match crate::audio::parse_audio_request(
         task,
@@ -1122,34 +1311,23 @@ fn handle_audio_request(
             ),
         );
     }
-    let status = match state.runtime.snapshot_transcription() {
-        Ok(Some(status)) => status,
-        Ok(None) => ModelStatus::new(configured_model),
-        Err(err) => return internal_error_response(&err.to_string()),
+    let status = if is_standalone {
+        main_status
+    } else {
+        match state.runtime.snapshot_transcription() {
+            Ok(Some(status)) => status,
+            Ok(None) => ModelStatus::new(configured_model),
+            Err(err) => return internal_error_response(&err.to_string()),
+        }
     };
     if !status.ready {
         return not_ready_error(&status);
     }
 
-    let queue_started_at = Instant::now();
-    let _permit = match state.admission.acquire_until(disconnected.as_deref()) {
-        Ok(Some(permit)) => permit,
-        Ok(None) => {
-            return HttpResponse {
-                status: "499 Client Closed Request".to_string(),
-                content_type: "application/json",
-                body: String::new(),
-            };
-        }
-        Err(response) => {
-            if response.status.starts_with("429") {
-                state.runtime.metrics.increment_queue_rejected_total();
-            }
-            return response;
-        }
+    let (_permit, queue_time_ms) = match admit_audio_request(state, disconnected.as_deref()) {
+        Ok(admitted) => admitted,
+        Err(response) => return response,
     };
-    let queue_time_ms = queue_started_at.elapsed().as_millis() as u64;
-    record_gateway_queue_wait(&state.runtime, "audio", queue_time_ms);
     let request_tracker = RequestTracker::new(
         state.runtime.metrics.clone(),
         audio_request.request.request_id.clone(),
@@ -1160,18 +1338,7 @@ fn handle_audio_request(
         false,
         0,
     );
-
-    let backend = if let Some(backend) = &state.test_backend {
-        Some(backend.clone())
-    } else {
-        match state.runtime.worker_client.lock() {
-            Ok(guard) => guard
-                .as_ref()
-                .map(|client| client.clone() as Arc<dyn ChatCompletionService>),
-            Err(_) => None,
-        }
-    };
-    let Some(backend) = backend else {
+    let Some(backend) = audio_backend(state) else {
         request_tracker.finish(0, 0, None, false, Some("backend unavailable".to_string()));
         return not_ready_error(&status);
     };
@@ -1199,7 +1366,76 @@ fn handle_audio_request(
         }
         Err(err) => {
             request_tracker.finish(0, 0, None, cancelled, Some(err.to_string()));
-            gateway_error_response(&err)
+            if is_standalone {
+                speech_model_error_response(&err)
+            } else {
+                gateway_error_response(&err)
+            }
+        }
+    }
+}
+
+fn handle_speech_request(
+    body: &[u8],
+    state: &AppState,
+    disconnected: Option<Arc<AtomicBool>>,
+) -> Result<crate::speech::SpeechClip, HttpResponse> {
+    let status = require_endpoint(ModelEndpoint::Speech, state)?;
+    let request = crate::speech::parse_speech_request(body)
+        .map_err(|message| json_error_response("400 Bad Request", "INVALID_REQUEST", &message))?;
+    if request.model != state.model {
+        return Err(json_error_response(
+            "400 Bad Request",
+            "INVALID_REQUEST",
+            &format!(
+                "requested model does not match the configured model '{}'",
+                state.model
+            ),
+        ));
+    }
+    if !status.ready {
+        return Err(not_ready_error(&status));
+    }
+
+    let (_permit, queue_time_ms) = admit_audio_request(state, disconnected.as_deref())?;
+    let request_tracker = RequestTracker::new(
+        state.runtime.metrics.clone(),
+        request.request_id.clone(),
+        request.model.clone(),
+        0,
+        false,
+        queue_time_ms,
+        false,
+        0,
+    );
+    let Some(backend) = audio_backend(state) else {
+        request_tracker.finish(0, 0, None, false, Some("backend unavailable".to_string()));
+        return Err(not_ready_error(&status));
+    };
+
+    let cancel_on_disconnect = DisconnectCancellation::start(
+        disconnected.clone(),
+        backend.clone(),
+        request.request_id.clone(),
+    );
+    let format = request.response_format;
+    let result = backend.synthesize(request).and_then(|response| {
+        crate::speech::decode_clip(&response, format)
+            .ok_or_else(|| GatewayError::Protocol("worker returned no audio".to_string()))
+    });
+    drop(cancel_on_disconnect);
+    let cancelled = disconnected
+        .as_ref()
+        .is_some_and(|flag| flag.load(Ordering::Relaxed));
+
+    match result {
+        Ok(clip) => {
+            request_tracker.finish(0, 0, Some("stop".to_string()), cancelled, None);
+            Ok(clip)
+        }
+        Err(err) => {
+            request_tracker.finish(0, 0, None, cancelled, Some(err.to_string()));
+            Err(speech_model_error_response(&err))
         }
     }
 }
@@ -1226,6 +1462,14 @@ fn stream_chat_completion_with_disconnect<W: Write>(
     state: &AppState,
     disconnected: Option<Arc<AtomicBool>>,
 ) -> Result<(), GatewayError> {
+    if let Err(response) = require_endpoint(ModelEndpoint::Chat, state) {
+        return write_response(
+            writer,
+            &response.status,
+            response.content_type,
+            &response.body,
+        );
+    }
     let request = match serde_json::from_slice::<ChatCompletionHttpRequest>(body) {
         Ok(request) => request,
         Err(err) => {
@@ -1793,6 +2037,7 @@ fn not_ready_error(status: &ModelStatus) -> HttpResponse {
     let mut payload = json!({
         "error": {
             "code": code,
+            "type": error_type("503 Service Unavailable"),
             "message": message,
             "model": status.model,
             "state": status.state,
@@ -1829,7 +2074,20 @@ fn json_error_response(status: &str, code: &str, message: &str) -> HttpResponse 
     HttpResponse {
         status: status.to_string(),
         content_type: "application/json",
-        body: json!({ "error": { "code": code, "message": message } }).to_string(),
+        body: json!({
+            "error": { "code": code, "type": error_type(status), "message": message }
+        })
+        .to_string(),
+    }
+}
+
+fn error_type(status: &str) -> &'static str {
+    if status.starts_with("429") {
+        "rate_limit_error"
+    } else if status.starts_with('4') {
+        "invalid_request_error"
+    } else {
+        "server_error"
     }
 }
 
@@ -1907,14 +2165,15 @@ fn write_response<W: Write>(
     stream: &mut W,
     status: &str,
     content_type: &str,
-    body: &str,
+    body: impl AsRef<[u8]>,
 ) -> Result<(), GatewayError> {
+    let body = body.as_ref();
     write!(
         stream,
-        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nContent-Type: {content_type}\r\nConnection: close\r\n\r\n{}",
-        body.len(),
-        body
+        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nContent-Type: {content_type}\r\nConnection: close\r\n\r\n",
+        body.len()
     )?;
+    stream.write_all(body)?;
     stream.flush()?;
     Ok(())
 }
@@ -2268,6 +2527,7 @@ mod tests {
             .set_status(ModelStatus {
                 model: "test-model".to_string(),
                 revision: Some("rev-1".to_string()),
+                kind: Some(ModelKind::Chat),
                 state: ModelState::LoadingWeights,
                 ready: false,
                 servable: false,
@@ -4618,6 +4878,7 @@ mod tests {
                     task: AudioTask::Transcribe,
                     text: " Hello world.".to_string(),
                     language: "english".to_string(),
+                    language_code: "en".to_string(),
                     duration: 1.2,
                     segments: vec![],
                     words: vec![],
@@ -4694,6 +4955,8 @@ mod tests {
         assert_eq!(response.content_type, "application/json");
         let body: serde_json::Value = serde_json::from_str(&response.body).unwrap();
         assert_eq!(body["text"], "Hello world.");
+        assert_eq!(body["language"], "en");
+        assert_eq!(body["duration"], 1.2);
         let seen = service.seen.lock().unwrap();
         assert_eq!(seen.len(), 1);
         assert_eq!(
@@ -4728,7 +4991,7 @@ mod tests {
             (
                 None,
                 "whisper-model",
-                "400 Bad Request",
+                "404 Not Found",
                 "TRANSCRIPTION_NOT_CONFIGURED",
             ),
             (
@@ -4840,10 +5103,270 @@ mod tests {
         assert!(response.contains("AUDIO_TOO_LARGE"));
     }
 
+    struct SpeechService {
+        result: Result<Vec<u8>, GatewayError>,
+        seen: Mutex<Vec<SpeechRequest>>,
+    }
+
+    impl SpeechService {
+        fn new(result: Result<Vec<u8>, GatewayError>) -> Arc<Self> {
+            Arc::new(Self {
+                result,
+                seen: Mutex::new(Vec::new()),
+            })
+        }
+    }
+
+    impl ChatCompletionService for SpeechService {
+        fn complete(
+            &self,
+            _request: ChatCompletionRequest,
+        ) -> Result<ChatCompletionResponse, GatewayError> {
+            Err(GatewayError::Protocol("chat is not used".to_string()))
+        }
+
+        fn synthesize(&self, request: SpeechRequest) -> Result<SpeechResponse, GatewayError> {
+            let response = SpeechResponse {
+                request_id: request.request_id.clone(),
+                model: request.model.clone(),
+                audio_base64: String::new(),
+                duration: 1.0,
+                inference_latency_ms: None,
+                audio_encode_latency_ms: None,
+            };
+            self.seen.lock().unwrap().push(request);
+            match &self.result {
+                Ok(audio) => Ok(SpeechResponse {
+                    audio_base64: crate::audio::base64_encode(audio),
+                    ..response
+                }),
+                Err(GatewayError::InvalidRequest(message)) => {
+                    Err(GatewayError::InvalidRequest(message.clone()))
+                }
+                Err(err) => Err(GatewayError::Protocol(err.to_string())),
+            }
+        }
+    }
+
+    fn state_with_kind(
+        kind: Option<ModelKind>,
+        model_state: ModelState,
+        backend: Arc<dyn ChatCompletionService>,
+    ) -> AppState {
+        let state = test_state(model_state, backend);
+        let mut status = state.runtime.snapshot().unwrap();
+        status.kind = kind;
+        state.runtime.set_status(status).unwrap();
+        state
+    }
+
+    fn speech_body(model: &str) -> Vec<u8> {
+        json!({
+            "model": model,
+            "input": "private words",
+            "voice": "F1",
+            "language": "en",
+            "response_format": "opus",
+        })
+        .to_string()
+        .into_bytes()
+    }
+
+    fn error_body(response: &HttpResponse) -> Value {
+        serde_json::from_str::<Value>(&response.body).unwrap()["error"].clone()
+    }
+
     #[test]
-    fn speech_endpoint_is_not_routed() {
-        let state = audio_state(Some(ModelState::Ready), TranscriptionService::ok());
-        let response = response_for_request("POST /v1/audio/speech HTTP/1.1\r\n", b"{}", &state);
-        assert_eq!(response.status, "404 Not Found");
+    fn standalone_transcription_instance_serves_only_transcriptions() {
+        let service = TranscriptionService::ok();
+        let state = state_with_kind(
+            Some(ModelKind::SpeechToText),
+            ModelState::Ready,
+            service.clone(),
+        );
+        let response = handle_audio_request(
+            AudioTask::Transcribe,
+            Some(&audio_content_type()),
+            &audio_body("test-model", &[]),
+            &state,
+            None,
+        );
+        assert_eq!(response.status, "200 OK", "{}", response.body);
+        assert_eq!(service.seen.lock().unwrap().len(), 1);
+
+        let ready = response_for_request("GET /ready HTTP/1.1\r\n", &[], &state);
+        assert_eq!(ready.status, "200 OK");
+        assert!(ready.body.contains("\"model\":\"test-model\""));
+
+        for body in [b"not json".as_slice(), b"{}"] {
+            let chat = handle_chat_completion(body, &state, None);
+            assert_eq!(chat.status, "404 Not Found");
+            assert_eq!(error_body(&chat)["code"], "ENDPOINT_NOT_SERVED");
+            assert_eq!(error_body(&chat)["type"], "invalid_request_error");
+        }
+        assert!(stream_body(&state, b"{}").starts_with("HTTP/1.1 404"));
+        let speech = handle_speech_request(&speech_body("test-model"), &state, None).unwrap_err();
+        assert_eq!(speech.status, "404 Not Found");
+    }
+
+    #[test]
+    fn speech_instance_returns_audio_and_serves_nothing_else() {
+        let service = SpeechService::new(Ok(b"OggS\x00\xff".to_vec()));
+        let state = state_with_kind(
+            Some(ModelKind::TextToSpeech),
+            ModelState::Ready,
+            service.clone(),
+        );
+        let clip = handle_speech_request(&speech_body("test-model"), &state, None)
+            .unwrap_or_else(|response| panic!("{}", response.body));
+        assert_eq!(clip.content_type, "audio/ogg");
+        assert_eq!(clip.audio, b"OggS\x00\xff");
+        assert_eq!(service.seen.lock().unwrap()[0].input, "private words");
+
+        let chat = handle_chat_completion(b"{}", &state, None);
+        assert_eq!(chat.status, "404 Not Found");
+        let audio = handle_audio_request(
+            AudioTask::Transcribe,
+            Some(&audio_content_type()),
+            &audio_body("test-model", &[]),
+            &state,
+            None,
+        );
+        assert_eq!(audio.status, "404 Not Found");
+    }
+
+    #[test]
+    fn speech_failures_keep_the_input_out_of_the_error() {
+        let ready = Some(ModelKind::TextToSpeech);
+        let cases = [
+            (
+                ready,
+                ModelState::Ready,
+                "other-model",
+                Ok(vec![1]),
+                "400 Bad Request",
+            ),
+            (
+                ready,
+                ModelState::Ready,
+                "test-model",
+                Err(GatewayError::InvalidRequest("unknown voice".to_string())),
+                "400 Bad Request",
+            ),
+            (
+                ready,
+                ModelState::Ready,
+                "test-model",
+                Err(GatewayError::Protocol("synthesis failed".to_string())),
+                "502 Bad Gateway",
+            ),
+            (
+                ready,
+                ModelState::Ready,
+                "test-model",
+                Ok(Vec::new()),
+                "502 Bad Gateway",
+            ),
+            (
+                ready,
+                ModelState::LoadingWeights,
+                "test-model",
+                Ok(vec![1]),
+                "503 Service Unavailable",
+            ),
+            (
+                None,
+                ModelState::LoadingWeights,
+                "test-model",
+                Ok(vec![1]),
+                "503 Service Unavailable",
+            ),
+            (
+                None,
+                ModelState::Ready,
+                "test-model",
+                Ok(vec![1]),
+                "404 Not Found",
+            ),
+        ];
+        for (kind, model_state, model, result, status) in cases {
+            let state = state_with_kind(kind, model_state, SpeechService::new(result));
+            let response = handle_speech_request(&speech_body(model), &state, None).unwrap_err();
+            assert_eq!(response.status, status, "{}", response.body);
+            assert!(!response.body.contains("private"), "{}", response.body);
+            assert!(error_body(&response)["message"].is_string());
+            assert!(error_body(&response)["type"].is_string());
+        }
+    }
+
+    #[test]
+    fn speech_request_returns_429_when_the_queue_is_full() {
+        let mut state = state_with_kind(
+            Some(ModelKind::TextToSpeech),
+            ModelState::Ready,
+            SpeechService::new(Ok(vec![1])),
+        );
+        state.admission = Arc::new(RequestAdmission::new(0, 1, Duration::from_secs(1)));
+        let _permit = state
+            .admission
+            .acquire()
+            .unwrap_or_else(|response| panic!("{}", response.body));
+        let response = handle_speech_request(&speech_body("test-model"), &state, None).unwrap_err();
+        assert_eq!(response.status, "429 Too Many Requests");
+        assert_eq!(error_body(&response)["type"], "rate_limit_error");
+    }
+
+    #[test]
+    fn standalone_transcription_model_failure_is_a_bad_gateway() {
+        let state = state_with_kind(
+            Some(ModelKind::SpeechToText),
+            ModelState::Ready,
+            SpeechService::new(Ok(vec![1])),
+        );
+        let response = handle_audio_request(
+            AudioTask::Transcribe,
+            Some(&audio_content_type()),
+            &audio_body("test-model", &[]),
+            &state,
+            None,
+        );
+        assert_eq!(response.status, "502 Bad Gateway", "{}", response.body);
+    }
+
+    #[test]
+    fn rejected_upload_is_drained_so_the_client_reads_the_response() {
+        let mut config = RuntimeConfig::default();
+        config.server.port = 0;
+        let server = HttpServer::bind(config, RuntimeState::new("model")).unwrap();
+        let address = server.local_addr();
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let server_shutdown = shutdown.clone();
+        let server_thread = thread::spawn(move || {
+            server
+                .serve_until(&server_shutdown, Duration::from_millis(100))
+                .unwrap();
+        });
+        let body = vec![b' '; crate::speech::MAX_SPEECH_BODY_BYTES * 4];
+        let mut client = TcpStream::connect(address).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        client
+            .write_all(
+                format!(
+                    "POST /v1/audio/speech HTTP/1.1\r\nContent-Length: {}\r\n\r\n",
+                    body.len()
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        client.write_all(&body).unwrap();
+        let mut response = String::new();
+        client.read_to_string(&mut response).unwrap();
+        shutdown.store(true, Ordering::Relaxed);
+        server_thread.join().unwrap();
+
+        assert!(response.starts_with("HTTP/1.1 413"), "{response:?}");
+        assert!(response.contains("REQUEST_TOO_LARGE"));
     }
 }

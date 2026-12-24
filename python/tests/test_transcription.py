@@ -15,6 +15,7 @@ from typing import Any, Self
 import numpy as np
 import pytest
 
+from mlx_worker.audio_codec import ensure_ffmpeg_on_path
 from mlx_worker.ipc import (
     TranscriptionRequest,
     TranscriptionResponse,
@@ -27,7 +28,6 @@ from mlx_worker.transcription import (
     FALLBACK_TEMPERATURES,
     TranscriptionService,
     WhisperTranscriptionEngine,
-    ensure_ffmpeg_on_path,
     read_audio,
 )
 
@@ -269,7 +269,6 @@ def test_read_audio_names_ffmpeg_when_a_container_needs_it(monkeypatch) -> None:
     from mlx_worker import transcription as transcription_module
 
     monkeypatch.setattr(shutil, "which", lambda _name: None)
-    monkeypatch.setattr(transcription_module, "HOMEBREW_BIN_DIRS", ())
     monkeypatch.setattr(transcription_module, "ensure_ffmpeg_on_path", lambda: False)
     ogg = b"OggS" + b"\x00" * 60
 
@@ -346,6 +345,7 @@ def test_native_worker_serves_multi_megabyte_transcription_line(monkeypatch) -> 
                 task=request.task,
                 text="ok",
                 language="english",
+                language_code="en",
                 duration=1.0,
             )
 
@@ -443,6 +443,7 @@ def test_v1_worker_routes_transcription_without_touching_text_engine(
                 task=request.task,
                 text="v1 ok",
                 language="english",
+                language_code="en",
                 duration=0.5,
             )
 

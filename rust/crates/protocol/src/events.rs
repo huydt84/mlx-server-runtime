@@ -1,7 +1,7 @@
-use super::request::{ChatCompletionRequest, TranscriptionRequest};
+use super::request::{ChatCompletionRequest, SpeechRequest, TranscriptionRequest};
 use super::response::{
     BenchmarkResetState, ChatCompletionDelta, ChatCompletionResponse, SchedulerMetricsEvent,
-    TranscriptionResponse, WorkerError, WorkerReady,
+    SpeechResponse, TranscriptionResponse, WorkerError, WorkerReady,
 };
 use super::status::ModelStatus;
 use core::fmt;
@@ -78,6 +78,8 @@ pub enum GatewayCommand {
     CancelRequest { request_id: String },
     /// An audio transcription or translation request.
     Transcription { request: TranscriptionRequest },
+    /// A text-to-speech request.
+    Speech { request: SpeechRequest },
     /// Reset idle worker state for an authorized benchmark process.
     BenchmarkReset {
         request_id: String,
@@ -180,6 +182,8 @@ pub enum WorkerEvent {
     },
     /// A completed audio transcription or translation.
     Transcription { response: TranscriptionResponse },
+    /// A synthesized clip.
+    Speech { response: SpeechResponse },
     /// A worker-side request failure.
     Error {
         /// Machine-readable failure code.
@@ -412,7 +416,8 @@ mod tests {
                 model: "whisper".to_string(),
                 task: crate::AudioTask::Translate,
                 text: " Hello.".to_string(),
-                language: "fr".to_string(),
+                language: "french".to_string(),
+                language_code: "fr".to_string(),
                 duration: 1.5,
                 segments: vec![crate::TranscriptionSegment {
                     id: 0,
@@ -437,6 +442,71 @@ mod tests {
         };
         let encoded = encode_worker_event(&event).unwrap();
         assert_eq!(decode_worker_event(&encoded).unwrap(), event);
+    }
+
+    #[test]
+    fn speech_command_and_event_round_trip() {
+        let command = GatewayCommand::Speech {
+            request: crate::SpeechRequest {
+                request_id: "req-speech".to_string(),
+                model: "tts".to_string(),
+                input: "Xin chào.".to_string(),
+                voice: "F1".to_string(),
+                language: Some("vi".to_string()),
+                response_format: crate::SpeechFormat::Opus,
+            },
+        };
+        let encoded = encode_gateway_command(&command).unwrap();
+        assert!(encoded.contains("\"type\":\"speech\""));
+        assert!(encoded.contains("\"response_format\":\"opus\""));
+        assert_eq!(decode_gateway_command(&encoded).unwrap(), command);
+
+        let event = WorkerEvent::Speech {
+            response: SpeechResponse {
+                request_id: "req-speech".to_string(),
+                model: "tts".to_string(),
+                audio_base64: "T2dnUw==".to_string(),
+                duration: 0.9,
+                inference_latency_ms: Some(80),
+                audio_encode_latency_ms: Some(12),
+            },
+        };
+        let encoded = encode_worker_event(&event).unwrap();
+        assert_eq!(decode_worker_event(&encoded).unwrap(), event);
+    }
+
+    #[test]
+    fn speech_request_debug_output_hides_the_input_text() {
+        let request = crate::SpeechRequest {
+            request_id: "req-speech".to_string(),
+            model: "tts".to_string(),
+            input: "private words".to_string(),
+            voice: "F1".to_string(),
+            language: None,
+            response_format: crate::SpeechFormat::Wav,
+        };
+        let rendered = format!("{request:?}");
+        assert!(!rendered.contains("private"));
+        assert!(rendered.contains("input_characters: 13"));
+    }
+
+    #[test]
+    fn model_status_kind_is_optional_on_the_wire() {
+        let mut status = ModelStatus::new("whisper");
+        let encoded = serde_json::to_string(&status).unwrap();
+        assert!(!encoded.contains("kind"));
+        assert_eq!(
+            serde_json::from_str::<ModelStatus>(&encoded).unwrap(),
+            status
+        );
+
+        status.kind = Some(crate::ModelKind::SpeechToText);
+        let encoded = serde_json::to_string(&status).unwrap();
+        assert!(encoded.contains("\"kind\":\"speech-to-text\""));
+        assert_eq!(
+            serde_json::from_str::<ModelStatus>(&encoded).unwrap(),
+            status
+        );
     }
 
     #[test]

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import queue
-import select
 import signal
 import socket
 import threading
@@ -20,6 +19,7 @@ from .batching import (
     PromptCacheStore,
     validate_continuous_batching_backend,
 )
+from .command_stream import make_should_cancel, read_command_line
 from .config import load_config
 from .ipc import (
     BenchmarkResetRequest,
@@ -41,104 +41,11 @@ from .ipc import (
     encode_event,
     request_has_images,
 )
+from .model_kind import detect_model_kind
 from .tool_calling import request_error_code
 
 if TYPE_CHECKING:
     from .transcription import TranscriptionService
-
-
-def _pop_buffered_line(read_buffer: bytearray) -> bytes | None:
-    """Pop one newline-delimited frame from buffer."""
-
-    newline = read_buffer.find(b"\n")
-    if newline < 0:
-        return None
-    line = bytes(read_buffer[: newline + 1])
-    del read_buffer[: newline + 1]
-    return line
-
-
-def _read_command_line(
-    client: socket.socket,
-    read_buffer: bytearray,
-    *,
-    block: bool,
-) -> bytes | None:
-    """Read one newline-delimited frame from socket.
-
-    Returns `None` only for non-blocking polls with no full frame available.
-    Returns `b""` on EOF.
-    """
-
-    line = _pop_buffered_line(read_buffer)
-    if line is not None:
-        return line
-
-    while True:
-        if not block and not select.select([client], [], [], 0)[0]:
-            return None
-
-        chunk = client.recv(1 << 20)
-        if not chunk:
-            return b""
-
-        read_buffer.extend(chunk)
-        line = _pop_buffered_line(read_buffer)
-        if line is not None:
-            return line
-
-        if not block:
-            return None
-
-
-def _make_should_cancel(
-    client: socket.socket,
-    read_buffer: bytearray,
-    pending_lines: list[bytes],
-    request_id: str,
-) -> Callable[[], bool]:
-    """Build a ``should_cancel`` callback for the active request.
-
-    Returns a closure that the engine should call before expensive
-    operations.  Each invocation peeks at the socket without blocking.
-    On a matched ``cancel_request``, EOF, or internal error the closure
-    returns ``True`` and caches the result so subsequent calls stay
-    cancelled.
-    """
-    cancelled: bool = False
-
-    def should_cancel() -> bool:
-        nonlocal cancelled
-        if cancelled:
-            return True
-        pending = _read_command_line(client, read_buffer, block=False)
-        if pending is None:
-            return False
-        if not pending:
-            cancelled = True
-            return True
-        if _is_matching_cancel_request(pending, request_id):
-            cancelled = True
-            return True
-        pending_lines.append(pending)
-        return False
-
-    return should_cancel
-
-
-def _is_matching_cancel_request(raw_line: bytes, request_id: str) -> bool:
-    """Return true when raw frame is cancel for active request."""
-
-    try:
-        payload = json.loads(raw_line)
-    except (json.JSONDecodeError, TypeError, ValueError):
-        return False
-    if not isinstance(payload, dict):
-        return False
-    return (
-        payload.get("type") == "cancel_request"
-        and payload.get("request_id") == request_id
-    )
 
 
 def main(
@@ -157,6 +64,14 @@ def main(
 
     signal.signal(signal.SIGTERM, handle_signal)
     signal.signal(signal.SIGINT, handle_signal)
+
+    model_kind = detect_model_kind(config.model)
+    if model_kind != "chat":
+        from .speech_worker import run_speech_worker
+
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.connect(config.socket_path)
+            return run_speech_worker(client, config, model_kind)
 
     if engine_factory is None:
         from .engine import MlxWorkerEngine
@@ -293,7 +208,7 @@ def main(
             if pending_lines:
                 raw_line = pending_lines.pop(0)
             else:
-                raw_line = _read_command_line(client, read_buffer, block=True)
+                raw_line = read_command_line(client, read_buffer, block=True)
             if not raw_line:
                 break
 
@@ -335,7 +250,7 @@ def main(
                 else:
                     try:
                         vlm_model_cfg: str | None = getattr(config, "vlm_model", None)
-                        should_cancel = _make_should_cancel(
+                        should_cancel = make_should_cancel(
                             client, read_buffer, pending_lines, request.request_id
                         )
                         if vlm_model_cfg is not None and request.model == vlm_model_cfg:
@@ -453,7 +368,7 @@ def _run_continuous_batch_loop(
         read_buffer = bytearray()
         try:
             while not stop.is_set():
-                raw_line = _read_command_line(client, read_buffer, block=True)
+                raw_line = read_command_line(client, read_buffer, block=True)
                 if raw_line is None:
                     continue
                 if not raw_line:
@@ -736,6 +651,7 @@ def _status(
         warmup_passed=warmup_passed,
         last_warmup_at=last_warmup_at,
         last_warmup_latency_ms=last_warmup_latency_ms,
+        kind="chat",
     )
 
 

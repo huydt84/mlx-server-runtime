@@ -15,6 +15,7 @@ mod http;
 mod instances;
 mod ipc;
 mod openai;
+mod speech;
 mod supervisor;
 mod telemetry;
 

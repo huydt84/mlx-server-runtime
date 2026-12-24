@@ -98,11 +98,12 @@ enum Command {
 
 #[derive(Debug, Args)]
 struct ServeArgs {
-    /// Model identifier or local model path.
+    /// Model identifier or local model path. A chat model serves chat
+    /// completions; a Whisper model serves only the audio endpoints.
     #[arg(long)]
     model: Option<String>,
-    /// Whisper speech-to-text model identifier or local path served by
-    /// `/v1/audio/transcriptions` and `/v1/audio/translations`.
+    /// Whisper speech-to-text model identifier or local path served next to a
+    /// chat model by `/v1/audio/transcriptions` and `/v1/audio/translations`.
     #[arg(long, value_name = "MODEL")]
     transcription_model: Option<String>,
     /// Drafter checkpoint for speculative decoding: a model identifier or

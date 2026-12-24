@@ -26,6 +26,7 @@ what it costs. Code comments are banned in this repository (see
 | [0015](0015-half-mma-packed-prefill-and-flash-relative-attention.md) | Half-precision MMA tiles, 13-bit trellis pair LUTs, MMA rotations, and tiled FlashAttention for Inkling-2 | Accepted |
 | [0016](0016-qwen4-ssd-engram-and-budgeted-moe-residency.md) | Qwen4-MoE SSD Engram, budgeted MoE residency, and paged QSA state | Accepted |
 | [0017](0017-loyal-6gb-gguf-ternary-kernels.md) | GGUF Qwen3.5/3.8 ternary Hadamard support and lossless TQ2_0 Metal kernels | Accepted |
+| [0018](0018-speech-models-as-standalone-instances.md) | Speech models as standalone instances, model kind reported by the worker, and in-memory audio | Accepted |
 
 The [2026-11-22 comment audit](comment-audit-2026-11-22.md) lists every comment
 that ADRs 0002–0010 replaced.

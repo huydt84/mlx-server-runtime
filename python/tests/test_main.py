@@ -5,6 +5,7 @@ from collections.abc import Callable
 from types import SimpleNamespace
 from typing import ClassVar, Self
 
+from mlx_worker import command_stream
 from mlx_worker.ipc import (
     ChatCompletionDelta,
     ChatCompletionRequest,
@@ -204,7 +205,7 @@ def test_main_skips_final_event_when_cancelled(monkeypatch) -> None:
         lambda: SimpleNamespace(socket_path="/tmp/test.sock", model="test-model"),
     )
     monkeypatch.setattr(
-        worker_main.select, "select", lambda *args, **kwargs: ([fake_socket], [], [])
+        command_stream.select, "select", lambda *args, **kwargs: ([fake_socket], [], [])
     )
 
     class FakeEngine:
@@ -255,7 +256,7 @@ def test_main_detects_buffered_cancel_without_socket_readable(monkeypatch) -> No
         lambda: SimpleNamespace(socket_path="/tmp/test.sock", model="test-model"),
     )
     monkeypatch.setattr(
-        worker_main.select, "select", lambda *args, **kwargs: ([], [], [])
+        command_stream.select, "select", lambda *args, **kwargs: ([], [], [])
     )
 
     class FakeEngine:
@@ -306,7 +307,7 @@ def test_main_preserves_unmatched_buffered_command(monkeypatch) -> None:
         lambda: SimpleNamespace(socket_path="/tmp/test.sock", model="test-model"),
     )
     monkeypatch.setattr(
-        worker_main.select, "select", lambda *args, **kwargs: ([fake_socket], [], [])
+        command_stream.select, "select", lambda *args, **kwargs: ([fake_socket], [], [])
     )
 
     class FakeEngine:
@@ -370,7 +371,7 @@ def test_main_preserves_stream_when_buffered_frame_is_malformed(monkeypatch) -> 
         lambda: SimpleNamespace(socket_path="/tmp/test.sock", model="test-model"),
     )
     monkeypatch.setattr(
-        worker_main.select, "select", lambda *args, **kwargs: ([fake_socket], [], [])
+        command_stream.select, "select", lambda *args, **kwargs: ([fake_socket], [], [])
     )
 
     class FakeEngine:
@@ -1418,7 +1419,7 @@ def test_main_vlm_cancel_before_init_skips_initialize(monkeypatch) -> None:
         ),
     )
     monkeypatch.setattr(
-        worker_main.select, "select", lambda *args, **kwargs: ([fake_socket], [], [])
+        command_stream.select, "select", lambda *args, **kwargs: ([fake_socket], [], [])
     )
 
     exit_code = worker_main.main(

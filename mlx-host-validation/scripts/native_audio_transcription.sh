@@ -19,6 +19,13 @@
 #   - a chat completion still succeeds after the audio requests
 #   - /metrics exposes the audio duration counter and audio latency gauges
 #
+# Then, against a second gateway whose only model is the Whisper checkpoint:
+#   - /ready reports the Whisper model
+#   - an ogg/opus upload returns the sentence, language `en`, and a duration
+#     (skipped without ffmpeg)
+#   - chat and speech requests return 404
+#   - the gateway log does not contain the transcript
+#
 # Speech comes from the macOS `say` command, so the expected words are fixed.
 #
 # Host requirements:
@@ -36,6 +43,7 @@
 #   - `audio_errors_ok=1`
 #   - `chat_after_audio_ok=1`
 #   - `audio_metrics_ok=1`
+#   - `standalone_transcription_ok=1`
 #   - `audio_transcription_validation_ok=1`
 #
 # Expected failure signals:
@@ -56,6 +64,8 @@ cli_option CHECKPOINT --checkpoint MLX_AUDIO_TRANSCRIPTION_CHECKPOINT string \
     "mlx-community/Qwen3-4B-Instruct-2507-4bit" "Chat checkpoint served by native-mlx next to Whisper."
 cli_option TRANSCRIPTION_MODEL --transcription-model MLX_AUDIO_TRANSCRIPTION_MODEL string \
     "mlx-community/whisper-large-v3-turbo-asr-fp16" "Whisper checkpoint served on the audio endpoints."
+cli_option KV_CACHE --kv-cache-memory MLX_AUDIO_TRANSCRIPTION_KV_CACHE string "1GiB" \
+    "KV pool of the chat model; one short chat request needs little."
 cli_option PORT --port MLX_AUDIO_TRANSCRIPTION_PORT port 18200 "Gateway port."
 cli_option HEALTH_TIMEOUT --health-timeout MLX_AUDIO_TRANSCRIPTION_HEALTH_TIMEOUT int 600 \
     "Seconds to wait for the chat model and then the transcription model to become ready."
@@ -76,19 +86,34 @@ CONFIG_PATH="$ARTIFACTS_DIR/runtime.toml"
 CAPTURE_DIR="$ARTIFACTS_DIR/captures"
 SPEECH_WAV="$ARTIFACTS_DIR/speech.wav"
 SPEECH_M4A="$ARTIFACTS_DIR/speech.m4a"
+SPEECH_OGG="$ARTIFACTS_DIR/speech.ogg"
+STANDALONE_LOG="$ARTIFACTS_DIR/standalone-gateway.log"
+STANDALONE_CONFIG_PATH="$ARTIFACTS_DIR/standalone-runtime.toml"
 GATEWAY_BIN="$ROOT/target/debug/mlx_runtime_gateway"
 SOCKET_PATH="/tmp/mlx-audio-transcription-$PORT.sock"
 SENTENCE="The quick brown fox jumps over the lazy dog."
 mkdir -p "$CAPTURE_DIR"
 
 GATEWAY_PID=""
-cleanup() {
+stop_gateway() {
     if [[ -n "$GATEWAY_PID" ]] && kill -0 "$GATEWAY_PID" >/dev/null 2>&1; then
         kill "$GATEWAY_PID" >/dev/null 2>&1 || true
         wait "$GATEWAY_PID" >/dev/null 2>&1 || true
     fi
+    GATEWAY_PID=""
 }
-trap cleanup EXIT
+trap stop_gateway EXIT
+
+post_json() {
+    local name="$1" path="$2" expected="$3" body="$4"
+    local status
+    status=$(curl -sS --max-time "$REQUEST_TIMEOUT" -o "$CAPTURE_DIR/$name" -w '%{http_code}' \
+        -X POST "$BASE_URL$path" -H 'Content-Type: application/json' --data "$body")
+    if [[ "$status" != "$expected" ]]; then
+        echo "$path: expected HTTP $expected, got $status; inspect $CAPTURE_DIR/$name" >&2
+        exit 1
+    fi
+}
 
 post_audio() {
     local name="$1" endpoint="$2" expected="$3"
@@ -102,7 +127,7 @@ post_audio() {
     fi
 }
 
-echo "[1/6] Sync Python environment and build the gateway"
+echo "[1/7] Sync Python environment and build the gateway"
 if [[ "$SKIP_BUILD" == "1" ]]; then
     echo "build_skipped=1"
 else
@@ -114,11 +139,11 @@ if [[ "$(uname -m)" != "arm64" ]]; then
     exit 1
 fi
 
-echo "[2/6] Synthesize speech and write the runtime config"
+echo "[2/7] Synthesize speech and write the runtime config"
 say -o "$SPEECH_WAV" --data-format=LEI16@16000 "$SENTENCE"
 say -o "$SPEECH_M4A" --file-format=m4af --data-format=aac "$SENTENCE"
 uv --directory "$PYTHON_DIR" run python - <<'PY' \
-    "$ROOT/config/runtime.toml" "$CONFIG_PATH" "$CHECKPOINT" "$TRANSCRIPTION_MODEL" "$PORT" "$SOCKET_PATH"
+    "$ROOT/config/runtime.toml" "$CONFIG_PATH" "$CHECKPOINT" "$TRANSCRIPTION_MODEL" "$PORT" "$SOCKET_PATH" "$STANDALONE_CONFIG_PATH" "$KV_CACHE"
 import pathlib
 import sys
 
@@ -138,10 +163,20 @@ source = source.replace(
     f'ipc_path = "{sys.argv[6]}"',
     1,
 )
-pathlib.Path(sys.argv[2]).write_text(source)
+pathlib.Path(sys.argv[2]).write_text(
+    source.replace("utilization = 0.5\n", f'utilization = 0.5\nkv_cache_bytes = "{sys.argv[8]}"\n', 1)
+)
+if "utilization = 0.5\n" not in source:
+    raise SystemExit("config/runtime.toml no longer contains 'utilization = 0.5'")
+standalone = source.replace(
+    f'model = "{sys.argv[3]}"\ntranscription_model = "{sys.argv[4]}"',
+    f'model = "{sys.argv[4]}"',
+    1,
+)
+pathlib.Path(sys.argv[7]).write_text(standalone)
 PY
 
-echo "[3/6] Start the gateway and wait for both models"
+echo "[3/7] Start the gateway and wait for both models"
 rm -f "$GATEWAY_LOG" "$SOCKET_PATH"
 (
     cd "$ROOT"
@@ -167,7 +202,7 @@ until curl -sf --max-time 2 "$BASE_URL/models/$ENCODED_MODEL/ready" >/dev/null; 
 done
 echo "transcription_ready_ok=1"
 
-echo "[4/6] Transcribe and translate"
+echo "[4/7] Transcribe and translate"
 MODEL_FIELD=(-F "model=$TRANSCRIPTION_MODEL")
 post_audio json.json transcriptions 200 "${MODEL_FIELD[@]}" -F "file=@$SPEECH_WAV" -F language=en
 post_audio text.txt transcriptions 200 "${MODEL_FIELD[@]}" -F "file=@$SPEECH_WAV" -F response_format=text
@@ -184,25 +219,15 @@ else
     post_audio m4a.json transcriptions 400 "${MODEL_FIELD[@]}" -F "file=@$SPEECH_M4A"
 fi
 
-echo "[5/6] Error paths and chat after audio"
+echo "[5/7] Error paths and chat after audio"
 post_audio missing-file.json transcriptions 400 "${MODEL_FIELD[@]}"
-SPEECH_STATUS=$(curl -sS --max-time "$REQUEST_TIMEOUT" -o "$CAPTURE_DIR/speech.txt" -w '%{http_code}' \
-    -X POST "$BASE_URL/v1/audio/speech" -H 'Content-Type: application/json' \
-    --data '{"model":"tts","input":"hello","voice":"alloy"}')
-if [[ "$SPEECH_STATUS" != "404" ]]; then
-    echo "/v1/audio/speech: expected HTTP 404, got $SPEECH_STATUS" >&2
-    exit 1
-fi
-CHAT_STATUS=$(curl -sS --max-time "$REQUEST_TIMEOUT" -o "$CAPTURE_DIR/chat.json" -w '%{http_code}' \
-    -X POST "$BASE_URL/v1/chat/completions" -H 'Content-Type: application/json' \
-    --data "{\"model\":\"$CHECKPOINT\",\"messages\":[{\"role\":\"user\",\"content\":\"Say hello.\"}],\"max_tokens\":8,\"temperature\":0}")
-if [[ "$CHAT_STATUS" != "200" ]]; then
-    echo "chat after audio: expected HTTP 200, got $CHAT_STATUS; inspect $CAPTURE_DIR/chat.json" >&2
-    exit 1
-fi
+SPEECH_BODY='{"model":"tts","input":"hello","voice":"alloy"}'
+post_json speech.json /v1/audio/speech 404 "$SPEECH_BODY"
+post_json chat.json /v1/chat/completions 200 \
+    "{\"model\":\"$CHECKPOINT\",\"messages\":[{\"role\":\"user\",\"content\":\"Say hello.\"}],\"max_tokens\":8,\"temperature\":0}"
 curl -fsS --max-time 10 "$BASE_URL/metrics" >"$CAPTURE_DIR/metrics.txt"
 
-echo "[6/6] Verify captured responses"
+echo "[6/7] Verify captured responses"
 uv --directory "$PYTHON_DIR" run python - <<'PY' "$CAPTURE_DIR" "$FFMPEG_PRESENT"
 import json
 import pathlib
@@ -226,6 +251,8 @@ def require_sentence(name: str, text: str) -> None:
 
 payload = json.loads((captures / "json.json").read_text())
 require_sentence("json", payload["text"])
+if payload["language"] != "en" or not 1.0 < payload["duration"] < 10.0:
+    raise SystemExit(f"json: language/duration {payload['language']}/{payload['duration']}")
 if payload["usage"]["type"] != "duration" or payload["usage"]["seconds"] < 1:
     raise SystemExit(f"json: unexpected usage {payload['usage']}")
 print(f"transcription_json_text={payload['text']!r}")
@@ -292,6 +319,50 @@ for needle in (
     if needle not in metrics:
         raise SystemExit(f"metrics missing {needle}")
 print("audio_metrics_ok=1")
+PY
+
+echo "[7/7] Serve the Whisper checkpoint as the only model"
+stop_gateway
+rm -f "$STANDALONE_LOG" "$SOCKET_PATH"
+(
+    cd "$ROOT"
+    exec env MLX_RUNTIME_CONFIG="$STANDALONE_CONFIG_PATH" "$GATEWAY_BIN"
+) >"$STANDALONE_LOG" 2>&1 &
+GATEWAY_PID=$!
+gateway_wait_ready "$PORT" "$HEALTH_TIMEOUT" "$GATEWAY_PID" "$STANDALONE_LOG"
+curl -fsS --max-time 10 "$BASE_URL/ready" >"$CAPTURE_DIR/standalone-ready.json"
+STANDALONE_UPLOAD="$SPEECH_WAV"
+if [[ "$FFMPEG_PRESENT" == "1" ]]; then
+    ffmpeg -nostdin -v error -y -i "$SPEECH_WAV" -c:a libopus -b:a 32k -ar 48000 -ac 1 "$SPEECH_OGG"
+    STANDALONE_UPLOAD="$SPEECH_OGG"
+fi
+post_audio standalone.json transcriptions 200 "${MODEL_FIELD[@]}" -F "file=@$STANDALONE_UPLOAD"
+post_json standalone-chat.json /v1/chat/completions 404 \
+    "{\"model\":\"$TRANSCRIPTION_MODEL\",\"messages\":[{\"role\":\"user\",\"content\":\"Say hello.\"}]}"
+post_json standalone-speech.json /v1/audio/speech 404 "$SPEECH_BODY"
+if grep -qi "brown fox" "$STANDALONE_LOG"; then
+    echo "transcript text reached the gateway log: $STANDALONE_LOG" >&2
+    exit 1
+fi
+uv --directory "$PYTHON_DIR" run python - <<'PY' "$CAPTURE_DIR" "$TRANSCRIPTION_MODEL"
+import json
+import pathlib
+import sys
+
+captures = pathlib.Path(sys.argv[1])
+ready = json.loads((captures / "standalone-ready.json").read_text())
+if ready["model"] != sys.argv[2] or not ready["ready"]:
+    raise SystemExit(f"standalone /ready: {ready}")
+payload = json.loads((captures / "standalone.json").read_text())
+if "brown fox" not in payload["text"].lower() or payload["language"] != "en":
+    raise SystemExit(f"standalone transcription: {payload}")
+if not 1.0 < payload["duration"] < 10.0:
+    raise SystemExit(f"standalone duration: {payload['duration']}")
+for name in ("standalone-chat.json", "standalone-speech.json"):
+    error = json.loads((captures / name).read_text())["error"]
+    if error["code"] != "ENDPOINT_NOT_SERVED":
+        raise SystemExit(f"{name}: {error}")
+print("standalone_transcription_ok=1")
 PY
 
 echo "gateway_log=$GATEWAY_LOG"

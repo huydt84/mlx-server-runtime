@@ -348,9 +348,17 @@ and have no effect.
 
 ### POST /v1/audio/transcriptions
 
-Transcribe an audio file with the configured Whisper model
-(`worker.transcription_model`, or `mlx-air serve --transcription-model`).
-OpenAI-compatible `multipart/form-data` request.
+Transcribe an audio file with Whisper. OpenAI-compatible
+`multipart/form-data` request. An instance serves this endpoint when either
+
+- its main model is a Whisper checkpoint (`mlx-air serve --model
+  mlx-community/whisper-large-v3-turbo-asr-fp16`). Only Whisper is loaded,
+  `GET /ready` reports it, and `/v1/chat/completions` returns 404; or
+- a Whisper checkpoint runs next to a chat model
+  (`worker.transcription_model`, or `mlx-air serve --transcription-model`).
+
+Any other instance returns 404. See
+[Endpoints by Model Kind](#endpoints-by-model-kind).
 
 ```bash
 curl http://127.0.0.1:8000/v1/audio/transcriptions \
@@ -364,8 +372,8 @@ curl http://127.0.0.1:8000/v1/audio/transcriptions \
 
 | Field | Type | Required | Default | Description |
 |-------|------|----------|---------|-------------|
-| `file` | file | yes | — | Audio file, at most `limits.max_audio_bytes` (25 MiB by default). WAV, MP3, and FLAC decode in the worker; m4a, mp4, ogg, and webm need `ffmpeg` on the worker's `PATH` or in `/opt/homebrew/bin` or `/usr/local/bin` (detached instances run with launchd's minimal `PATH`) |
-| `model` | string | yes | — | Must match the configured transcription model |
+| `file` | file | yes | — | Audio file, at most `limits.max_audio_bytes` (25 MiB by default). WAV, MP3, and FLAC decode in the worker; m4a, mp4, ogg (Opus or Vorbis), and webm need `ffmpeg` on the worker's `PATH` or in `/opt/homebrew/bin` or `/usr/local/bin` (detached instances run with launchd's minimal `PATH`) |
+| `model` | string | yes | — | Must match the Whisper model the instance serves |
 | `language` | string | no | detected | Input language as an ISO-639-1 code (`en`) or Whisper language name (`english`) |
 | `prompt` | string | no | — | Text that conditions the first 30-second window, such as names or vocabulary |
 | `response_format` | string | no | `json` | `json`, `text`, `srt`, `verbose_json`, or `vtt` |
@@ -378,8 +386,19 @@ Other OpenAI fields are ignored.
 **Response 200 (`json`):**
 
 ```json
-{ "text": "Hello there.", "usage": { "type": "duration", "seconds": 2 } }
+{
+  "text": "Hello there.",
+  "language": "en",
+  "duration": 1.62,
+  "usage": { "type": "duration", "seconds": 2 }
+}
 ```
+
+`language` is the spoken language as an ISO 639-1 code, detected unless the
+request names it. Two Whisper languages have no ISO 639-1 code and keep
+Whisper's: `haw` (Hawaiian) and `yue` (Cantonese). `duration` is the decoded
+length in seconds. OpenAI's `json` format has neither field. `verbose_json`
+reports `language` as Whisper's English name instead, like OpenAI.
 
 **Response 200 (`verbose_json`):**
 
@@ -415,6 +434,11 @@ scheduling again, so concurrent chat requests wait for the transcription's
 inference time. Audio requests share the gateway admission queue
 (`max_active_requests`, `max_pending_requests`) with chat requests.
 
+Transcripts and audio are never logged. WAV, MP3, FLAC, ogg, and webm uploads
+are decoded in memory. For m4a, mp4, and other containers `ffmpeg` has to seek
+in the file, so the worker keeps the upload in a temporary file until it is
+decoded, then deletes it.
+
 ### POST /v1/audio/translations
 
 Translate speech in any supported language into English text. Same form
@@ -422,8 +446,20 @@ fields and response formats as `/v1/audio/transcriptions`, except `language`
 is rejected (the output is always English) and `verbose_json` reports
 `"task": "translate"` with the detected source `language`.
 
-`POST /v1/audio/speech` (text-to-speech) is not served: Whisper only converts
-speech to text.
+### Endpoints by Model Kind
+
+The worker reads the main model's `config.json` and reports what the model
+does. The gateway then serves only the endpoints that model provides:
+
+| Main model | `/v1/chat/completions` | `/v1/audio/transcriptions`, `/v1/audio/translations` |
+|------------|------------------------|------------------------------------------------------|
+| Chat | yes | only with a transcription model |
+| Speech-to-text (Whisper) | 404 | yes |
+
+A 404 from these endpoints means the instance is running the wrong kind of
+model. While the kind is still unknown, right after startup, an endpoint that
+might be served returns 503 instead. A speech model is served alone: combining
+it with `transcription_model`, `vlm_model`, or `drafter` fails at startup.
 
 ## Error Responses
 
@@ -431,14 +467,16 @@ speech to text.
 |--------|------|---------|
 | 400 | `INVALID_REQUEST` | Malformed JSON, empty model/message, malformed tools or tool history, unsupported `tool_choice`, token limits exceeded |
 | 400 | `TOOLS_NOT_SUPPORTED` | Tools sent to a model without a tool-call parser or to a VLM |
-| 400 | `TRANSCRIPTION_NOT_CONFIGURED` | Audio endpoint called without a configured transcription model |
 | 404 | — | Unknown endpoint or model |
+| 404 | `ENDPOINT_NOT_SERVED` | The instance's model does not provide this endpoint |
+| 404 | `TRANSCRIPTION_NOT_CONFIGURED` | Audio endpoint called on a chat instance without a transcription model |
 | 413 | `AUDIO_TOO_LARGE` | Audio upload exceeds `limits.max_audio_bytes` |
 | 429 | `QUEUE_FULL` | Max pending requests exceeded |
 | 429 | `QUEUE_TIMEOUT` | Queue wait exceeded `request_timeout_seconds` |
 | 503 | `MODEL_NOT_READY` | Model not yet loaded or warming up |
 | 503 | `MODEL_LOAD_FAILED` | Worker failed to load the model |
 | 500 | `INTERNAL_ERROR` | Unexpected server or protocol error |
+| 502 | `MODEL_FAILED` | The model of a speech instance failed on this request |
 
 Error body:
 
@@ -446,7 +484,11 @@ Error body:
 {
   "error": {
     "code": "INVALID_REQUEST",
+    "type": "invalid_request_error",
     "message": "model must not be empty"
   }
 }
 ```
+
+`type` is `invalid_request_error` for 4xx, `rate_limit_error` for 429, and
+`server_error` for 5xx.

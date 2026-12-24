@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from typing import Any, Literal
 
 ModelState = Literal[
@@ -18,6 +18,12 @@ ModelState = Literal[
     "failed",
     "unloading",
 ]
+
+ModelKind = Literal["chat", "speech-to-text", "text-to-speech"]
+"""What a model does, which decides the HTTP endpoints an instance serves."""
+
+SpeechFormat = Literal["opus", "wav"]
+"""Encoding of a synthesized clip: OGG/Opus or 16-bit PCM WAV."""
 
 
 @dataclass(frozen=True)
@@ -76,6 +82,7 @@ class ModelStatus:
     warmup_passed: bool
     last_warmup_at: int | None
     last_warmup_latency_ms: int | None
+    kind: ModelKind | None = None
 
 
 @dataclass(frozen=True)
@@ -306,6 +313,7 @@ class TranscriptionResponse:
         task: Task that was run.
         text: Full output text.
         language: Input language as the lowercase English name Whisper uses.
+        language_code: Same language as an ISO 639-1 code.
         duration: Decoded input duration in seconds.
         segments: Decoded segments.
         words: Words with timestamps, when requested.
@@ -318,11 +326,55 @@ class TranscriptionResponse:
     task: Literal["transcribe", "translate"]
     text: str
     language: str
+    language_code: str
     duration: float
     segments: tuple[TranscriptionSegment, ...] = ()
     words: tuple[TranscriptionWord, ...] = ()
     audio_decode_latency_ms: int | None = None
     inference_latency_ms: int | None = None
+
+
+@dataclass(frozen=True)
+class SpeechRequest:
+    """A text-to-speech request.
+
+    Attributes:
+        request_id: Gateway-assigned request identifier.
+        model: Text-to-speech model requested by the client.
+        input: Plain text to speak. Left out of ``repr`` so it cannot reach a
+            log or an error message.
+        voice: Voice name provided by the model.
+        language: ISO 639-1 language of the text, when the client names one.
+        response_format: Encoding of the returned clip.
+    """
+
+    request_id: str
+    model: str
+    input: str = field(repr=False)
+    voice: str
+    language: str | None = None
+    response_format: SpeechFormat = "opus"
+
+
+@dataclass(frozen=True)
+class SpeechResponse:
+    """A synthesized clip.
+
+    Attributes:
+        request_id: Request identifier copied from the request.
+        model: Model that served the request.
+        audio_base64: Encoded clip, standard base64 encoded.
+        duration: Clip duration in seconds.
+        inference_latency_ms: Time spent in model inference.
+        audio_encode_latency_ms: Time spent encoding samples.
+    """
+
+    request_id: str
+    model: str
+    audio_base64: str = field(repr=False)
+    duration: float
+    inference_latency_ms: int | None = None
+    audio_encode_latency_ms: int | None = None
 
 
 @dataclass(frozen=True)
@@ -494,6 +546,7 @@ def decode_bootstrap_message(
             warmup_passed=payload["warmup_passed"],
             last_warmup_at=payload.get("last_warmup_at"),
             last_warmup_latency_ms=payload.get("last_warmup_latency_ms"),
+            kind=payload.get("kind"),
         )
 
     return None
@@ -627,6 +680,7 @@ def decode_command(
     | CancelRequest
     | BenchmarkResetRequest
     | TranscriptionRequest
+    | SpeechRequest
     | None
 ):
     """Decode a gateway command."""
@@ -647,6 +701,19 @@ def decode_command(
             prompt=request.get("prompt"),
             temperature=float(request.get("temperature", 0.0)),
             word_timestamps=bool(request.get("word_timestamps", False)),
+        )
+    if payload.get("type") == "speech":
+        request = payload["request"]
+        response_format = request["response_format"]
+        if response_format not in ("opus", "wav"):
+            raise ValueError(f"unsupported speech format: {response_format!r}")
+        return SpeechRequest(
+            request_id=request["request_id"],
+            model=request["model"],
+            input=request["input"],
+            voice=request["voice"],
+            language=request.get("language"),
+            response_format=response_format,
         )
     if payload.get("type") != "chat_completion":
         if payload.get("type") == "cancel_request":
@@ -684,6 +751,7 @@ def encode_event(
         | SchedulerMetricsEvent
         | BenchmarkResetState
         | TranscriptionResponse
+        | SpeechResponse
     ),
 ) -> bytes:
     """Encode a worker event."""
@@ -813,6 +881,8 @@ def encode_event(
             if response[key] is None:
                 del response[key]
         payload = {"type": "transcription", "response": response}
+    elif isinstance(event, SpeechResponse):
+        payload = {"type": "speech", "response": asdict(event)}
     else:
         payload = {
             "type": "benchmark_reset",
@@ -831,6 +901,7 @@ def decode_event(
     | SchedulerMetricsEvent
     | BenchmarkResetState
     | TranscriptionResponse
+    | SpeechResponse
     | None
 ):
     """Decode a worker event."""
@@ -844,6 +915,7 @@ def decode_event(
             task=response["task"],
             text=response["text"],
             language=response["language"],
+            language_code=response["language_code"],
             duration=response["duration"],
             segments=tuple(
                 TranscriptionSegment(**{**segment, "tokens": tuple(segment["tokens"])})
@@ -855,6 +927,8 @@ def decode_event(
             audio_decode_latency_ms=response.get("audio_decode_latency_ms"),
             inference_latency_ms=response.get("inference_latency_ms"),
         )
+    if payload.get("type") == "speech":
+        return SpeechResponse(**payload["response"])
     if payload.get("type") == "chat_completion":
         response = payload["response"]
         return ChatCompletionResponse(

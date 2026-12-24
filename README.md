@@ -67,6 +67,14 @@ curl http://127.0.0.1:8000/v1/audio/transcriptions \
   -F model=mlx-community/whisper-large-v3-turbo-asr-fp16 -F file=@speech.wav
 ```
 
+To run speech-to-text on its own, pass the Whisper checkpoint as `--model`. The
+instance loads nothing else and answers 404 on the chat endpoint:
+
+```bash
+~/.local/bin/mlx-air serve --model mlx-community/whisper-large-v3-turbo-asr-fp16 \
+  --port 8001 --detach --name whisper
+```
+
 With `--detach --name NAME --port PORT` the command returns once the instance
 is ready. If the worker cannot start (for example the memory settings cannot
 hold the model), it stops the launchd service and reports the error right
@@ -120,8 +128,8 @@ curl -X POST http://127.0.0.1:8000/v1/chat/completions \
 - `GET /metrics` exposes Prometheus metrics.
 - `POST /v1/chat/completions` serves OpenAI-compatible chat completions.
 - `POST /v1/audio/transcriptions` and `POST /v1/audio/translations` serve
-  OpenAI-compatible Whisper speech-to-text when a transcription model is
-  configured (see below).
+  OpenAI-compatible Whisper speech-to-text when the main model is a Whisper
+  checkpoint or a transcription model is configured.
 
 ## Telemetry
 
