@@ -6,6 +6,8 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-25
+
 ### Added
 
 - Standalone speech-to-text instances: `mlx-air serve --model <whisper>` loads
@@ -14,9 +16,17 @@ and versions follow [Semantic Versioning](https://semver.org/).
   `POST /v1/audio/speech` in 31 languages with ten voices, as OGG/Opus or WAV.
 - `language` (ISO 639-1) and `duration` in the `json` transcription response.
 - `type` in every JSON error body.
+- Apple Silicon profiling how-to guide and field guide, plus Supertonic 3 TTS
+  optimization blog post and ADRs (ADR-0018 and ADR-0019).
 
 ### Changed
 
+- Accelerated Supertonic 3 text-to-speech with fused Metal
+  `edge_dwconv_layernorm` and `split_rope` kernels, FP16 compute with FP32
+  kernel reductions, static weight/voice/time precomputation, length-sorted
+  ragged multi-chunk batching with bounded Vocoder sub-batching, and
+  `libopus` `-compression_level 0`, cutting total latency by 1.83×–2.36× and
+  halving resident weights from 397.6 MB to 207.6 MB.
 - Audio endpoints of a chat instance without a transcription model return 404
   instead of 400. The error code is still `TRANSCRIPTION_NOT_CONFIGURED`.
 - ogg and webm uploads are decoded in memory instead of through a temporary
@@ -147,7 +157,8 @@ and versions follow [Semantic Versioning](https://semver.org/).
   bounded.
 - Decode rows are never padded to a prefill chunk.
 
-[Unreleased]: https://github.com/huydt84/mlx-server-runtime/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/huydt84/mlx-server-runtime/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/huydt84/mlx-server-runtime/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/huydt84/mlx-server-runtime/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/huydt84/mlx-server-runtime/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/huydt84/mlx-server-runtime/compare/v0.2.0...v0.3.0
