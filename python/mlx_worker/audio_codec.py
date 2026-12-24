@@ -27,6 +27,7 @@ FFMPEG_TIMEOUT_SECONDS = 120
 
 OPUS_SAMPLE_RATE = 48_000
 OPUS_BIT_RATE = "32k"
+OPUS_COMPRESSION_LEVEL = "0"
 
 _STREAMABLE_CONTAINERS = ((b"OggS", "ogg"), (b"\x1a\x45\xdf\xa3", "matroska"))
 
@@ -155,6 +156,8 @@ def encode_clip(
             "libopus",
             "-b:a",
             OPUS_BIT_RATE,
+            "-compression_level",
+            OPUS_COMPRESSION_LEVEL,
             "-ar",
             str(OPUS_SAMPLE_RATE),
             "-ac",

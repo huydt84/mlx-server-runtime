@@ -21,15 +21,23 @@ from mlx_worker.supertonic.engine import (
     SAMPLE_RATE,
     SupertonicEngine,
     VoiceStyle,
+    _pack_latent_batches,
+)
+from mlx_worker.supertonic.kernels import (
+    fused_edge_dwconv_layernorm,
+    fused_split_rope,
 )
 from mlx_worker.supertonic.network import (
     LATENT_CHANNELS,
     SAMPLES_PER_LATENT,
+    ConvNeXtBlock,
     Denoiser,
     DurationPredictor,
     RelativeAttention,
     TextEncoder,
     Vocoder,
+    _rotate_by_relative_position,
+    _split_heads,
     convert_weights,
 )
 from mlx_worker.supertonic.text import LANGUAGE_PACING, CharacterTokenizer
@@ -209,3 +217,132 @@ def test_engine_loader_rejects_other_checkpoints(tmp_path: Path) -> None:
 
     with pytest.raises(RuntimeError, match="no text-to-speech engine"):
         load_speech_engine(str(tmp_path))
+
+
+def test_fused_dwconv_layernorm_matches_eager_with_ragged_batch_lengths() -> None:
+    mx.random.seed(7)
+    dim = 128
+    for causal, kernel_size, dilation in ((False, 5, 2), (True, 7, 4)):
+        block = ConvNeXtBlock(
+            dim, dim * 2, kernel_size=kernel_size, dilation=dilation, causal=causal
+        )
+        block.dwconv.weight = mx.random.normal(block.dwconv.weight.shape) * 0.2
+        block.dwconv.bias = mx.random.normal((dim,)) * 0.1
+        block.norm.weight = mx.random.normal((dim,)) * 0.5 + 1.0
+        block.norm.bias = mx.random.normal((dim,)) * 0.1
+        mx.eval(block.parameters())
+
+        lengths = [11, 19, 7]
+        l_max = max(lengths)
+        singles = [mx.random.normal((1, length, dim)) for length in lengths]
+        padded = [
+            mx.concatenate(
+                [item, mx.full((1, l_max - item.shape[1], dim), 99.0)], axis=1
+            )
+            if item.shape[1] < l_max
+            else item
+            for item in singles
+        ]
+        batched = mx.concatenate(padded, axis=0)
+        weight_kc = mx.contiguous(block.dwconv.weight.reshape(dim, kernel_size).T)
+        mx.eval(batched, weight_kc)
+
+        fused = fused_edge_dwconv_layernorm(
+            batched,
+            weight_kc,
+            block.dwconv.bias,
+            block.norm.weight,
+            block.norm.bias,
+            mx.array(lengths, dtype=mx.int32),
+            dilation=dilation,
+            left_pad=block.dwconv._left,
+        )
+        mx.eval(fused)
+
+        for idx, (single, length) in enumerate(zip(singles, lengths, strict=True)):
+            expected = block.norm(block.dwconv(single))
+            mx.eval(expected)
+            diff = float(
+                mx.max(mx.abs(fused[idx : idx + 1, :length, :] - expected)).item()
+            )
+            assert diff < 1e-4
+
+
+def test_fused_split_rope_matches_eager_rotation() -> None:
+    mx.random.seed(11)
+    batch, length, heads, head_dim = 4, 23, 8, 64
+    x = mx.random.normal((batch, length, heads * head_dim), dtype=mx.float16)
+    theta = mx.random.normal((1, 1, head_dim // 2), dtype=mx.float32) * 5.0
+    angles = (mx.arange(length, dtype=mx.float32)[:, None] / length) * theta.reshape(
+        1, -1
+    )
+    cos_t = mx.broadcast_to(
+        mx.cos(angles)[None, None, :, :], (batch, 1, length, head_dim // 2)
+    ).astype(mx.float16)
+    sin_t = mx.broadcast_to(
+        mx.sin(angles)[None, None, :, :], (batch, 1, length, head_dim // 2)
+    ).astype(mx.float16)
+    mx.eval(x, theta, cos_t, sin_t)
+
+    expected = _rotate_by_relative_position(
+        _split_heads(x.astype(mx.float32), heads), theta
+    )
+    actual = fused_split_rope(x, heads, cos_t, sin_t).astype(mx.float32)
+    mx.eval(expected, actual)
+
+    assert float(mx.max(mx.abs(actual - expected)).item()) < 2e-2
+
+
+def test_batched_engine_restores_original_chunk_order_and_honors_cancellation() -> None:
+    class BatchedFakeNetworks:
+        def __init__(self) -> None:
+            self.durations = [2.1, 0.7, 1.4]
+            self.calls = 0
+            self.batches_seen: list[list[int]] = []
+
+        def predict_seconds(
+            self, text_ids: mx.array, duration_style: mx.array
+        ) -> float:
+            del text_ids, duration_style
+            value = self.durations[self.calls]
+            self.calls += 1
+            return value
+
+        def speak(
+            self, text_ids: mx.array, style: mx.array, noise: mx.array, steps: int
+        ) -> mx.array:
+            raise AssertionError("batched path should call speak_batch")
+
+        def speak_batch(
+            self,
+            text_ids_batch: list[list[int]],
+            samples_batch: list[int],
+            latents_batch: list[int],
+            *,
+            voice: str,
+            style: mx.array,
+            steps: int,
+            should_cancel: object,
+        ) -> list[np.ndarray]:
+            del text_ids_batch, voice, style, steps, should_cancel
+            self.batches_seen.append(latents_batch)
+            return [
+                np.full(samples, float(latents), dtype=np.float32)
+                for samples, latents in zip(samples_batch, latents_batch, strict=True)
+            ]
+
+    networks = BatchedFakeNetworks()
+    samples = _engine(networks).synthesize(
+        "First.\n\nSecond.\n\nThird.", voice="F1", language="en", should_cancel=_never
+    )
+
+    assert len(networks.batches_seen) == 1
+    assert networks.batches_seen[0] == sorted(networks.batches_seen[0])
+    pause = int(PAUSE_SECONDS * SAMPLE_RATE)
+    first_len = int((2.1 / 1.05) * SAMPLE_RATE)
+    second_len = int((0.7 / 1.05) * SAMPLE_RATE)
+    assert samples[0] > samples[first_len + pause]
+    assert samples[first_len + pause] < samples[first_len + pause + second_len + pause]
+
+    packed = _pack_latent_batches([(i, [1], 1000, 300) for i in range(5)])
+    assert all(len(group) * max(item[3] for item in group) <= 768 for group in packed)

@@ -7,10 +7,19 @@ padding mask, because every sequence in a batch has the same length.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 import mlx.core as mx
+import numpy as np
 from mlx import nn
+
+from .kernels import (
+    compiled_gelu,
+    compiled_prelu,
+    fused_edge_dwconv_layernorm,
+    fused_split_rope,
+)
 
 VOCAB_SIZE = 8322
 STYLE_TOKENS = 50
@@ -30,6 +39,10 @@ RELATIVE_WINDOW = 4
 CROSS_ATTENTION_SCALE = 1 / 16
 CONDITIONAL_WEIGHT = 4.0
 UNCONDITIONAL_WEIGHT = 3.0
+COMPUTE_DTYPE = mx.float16
+DEFAULT_DENOISING_STEPS = 8
+MAX_VOCODER_BATCH = 2
+NOISE_SEED = 0
 
 KeysValues = tuple[mx.array, mx.array]
 
@@ -97,6 +110,36 @@ class ConvNeXtBlock(nn.Module):
 
         y = self.pwconv1(self.norm(self.dwconv(x)))
         return x + self.pwconv2(nn.gelu(y)) * self.gamma
+
+    def prepare_fast(self, dtype: mx.Dtype) -> None:
+        """Fold ``gamma`` into ``pwconv2`` and build coalesced depthwise weights."""
+
+        gamma = self.gamma
+        self.pwconv2.weight = (self.pwconv2.weight * gamma[:, None]).astype(dtype)
+        if self.pwconv2.bias is not None:
+            self.pwconv2.bias = (self.pwconv2.bias * gamma).astype(dtype)
+        self.gamma = mx.ones((1,), dtype=dtype)
+        weight_kc = self.dwconv.weight.reshape(
+            self.dwconv.weight.shape[0], self.dwconv.weight.shape[1]
+        ).T
+        self._dw_weight_kc = mx.contiguous(weight_kc.astype(dtype))
+        self.dwconv.weight = mx.zeros((1,), dtype=dtype)
+
+    def forward_fast(self, x: mx.array, lengths: mx.array) -> mx.array:
+        """Run fused Metal depthwise-conv + LayerNorm and residual MLP."""
+
+        normed = fused_edge_dwconv_layernorm(
+            x,
+            self._dw_weight_kc,
+            self.dwconv.bias,
+            self.norm.weight,
+            self.norm.bias,
+            lengths,
+            dilation=self.dwconv.dilation,
+            left_pad=self.dwconv._left,
+        )
+        hidden = compiled_gelu(self.pwconv1(normed))
+        return mx.addmm(x + self.pwconv2.bias, hidden, self.pwconv2.weight.T)
 
 
 class PReLU(nn.Module):
@@ -586,6 +629,19 @@ class FrozenBatchNorm(nn.Module):
         scale = self.weight * mx.rsqrt(self.running_var + BATCH_NORM_EPS)
         return (x - self.running_mean) * scale + self.bias
 
+    def prepare_fast(self, dtype: mx.Dtype) -> None:
+        """Pre-fold running statistics into one affine transform."""
+
+        scale = self.weight * mx.rsqrt(self.running_var + BATCH_NORM_EPS)
+        shift = self.bias - self.running_mean * scale
+        self._fused_scale = scale.astype(dtype)
+        self._fused_shift = shift.astype(dtype)
+
+    def forward_fast(self, x: mx.array) -> mx.array:
+        """Apply pre-folded channel normalization."""
+
+        return x * self._fused_scale + self._fused_shift
+
 
 class WaveformHead(nn.Module):
     """Maps each frame to its audio samples."""
@@ -661,6 +717,12 @@ class Vocoder(nn.Module):
 class SupertonicNetworks:
     """The networks of one checkpoint, loaded from its safetensors files.
 
+    Weights load strictly in FP32 and are prepared for Apple Silicon inference:
+    ``TextEncoder``, ``Denoiser``, and ``Vocoder`` run in FP16 with fused Metal
+    depthwise-conv/LayerNorm and split-RoPE kernels, static weight folding, and
+    length-aware multi-chunk batching, while ``DurationPredictor`` stays in
+    FP32.
+
     Args:
         weights_dir: Directory with one safetensors file per network.
 
@@ -682,6 +744,317 @@ class SupertonicNetworks:
             tensors = mx.load(str(weights_dir / f"{name}.safetensors"))
             network.load_weights(convert_weights(tensors), strict=True)
             mx.eval(network.parameters())
+        self._voice_cache: dict[
+            str, tuple[KeysValues, KeysValues, list[KeysValues]]
+        ] = {}
+        self._prepare_fast_inference()
+
+    def _prepare_fast_inference(self) -> None:
+        dtype = COMPUTE_DTYPE
+        vf = self._denoiser.vector_field
+        voc = self._vocoder
+        absent = self._denoiser.uncond_masker
+
+        for block in self._text.text_encoder.convnext:
+            block.prepare_fast(dtype)
+        for main_block in vf.main_blocks:
+            if isinstance(main_block, ConvNeXtStack):
+                for block in main_block.convnext:
+                    block.prepare_fast(dtype)
+        for block in vf.last_convnext.convnext:
+            block.prepare_fast(dtype)
+        for block in voc.decoder.convnext:
+            block.prepare_fast(dtype)
+        voc.decoder.final_norm.prepare_fast(dtype)
+
+        self._text.set_dtype(dtype)
+        self._denoiser.set_dtype(dtype)
+        self._vocoder.set_dtype(dtype)
+
+        self._theta_f32 = vf.theta.reshape(1, 1, -1).astype(mx.float32)
+        self._voc_scale = (voc.latent_std.swapaxes(1, 2) / voc.normalizer.scale).astype(
+            dtype
+        )
+        self._voc_mean = voc.latent_mean.swapaxes(1, 2).astype(dtype)
+
+        self._time_biases = self._build_time_biases(DEFAULT_DENOISING_STEPS)
+        self._uncond_d_styles = [
+            block.attention.project(
+                absent.style_key_special_token,
+                absent.style_value_special_token,
+            )
+            for block in vf.main_blocks
+            if isinstance(block, StyleConditioning)
+        ]
+        absent_tok = absent.text_special_token.swapaxes(1, 2)
+        self._absent_text_kv = [
+            (
+                _split_heads(block.attn.W_key(absent_tok), block.attn.HEADS),
+                _split_heads(block.attn.W_value(absent_tok), block.attn.HEADS),
+            )
+            for block in vf.main_blocks
+            if isinstance(block, TextConditioning)
+        ]
+
+        mx.eval(
+            self._duration.parameters(),
+            self._text.parameters(),
+            self._denoiser.parameters(),
+            self._vocoder.parameters(),
+            self._theta_f32,
+            self._voc_scale,
+            self._voc_mean,
+            self._time_biases,
+            self._uncond_d_styles,
+            self._absent_text_kv,
+        )
+        mx.clear_cache()
+
+    def _build_time_biases(self, steps: int) -> list[list[mx.array]]:
+        vf = self._denoiser.vector_field
+        biases: list[list[mx.array]] = []
+        for step in range(steps):
+            time_emb = vf.time_encoder(step / steps).astype(COMPUTE_DTYPE)
+            biases.append(
+                [
+                    block.linear(time_emb)
+                    for block in vf.main_blocks
+                    if isinstance(block, TimeConditioning)
+                ]
+            )
+        return biases
+
+    def prepare_voices(self, voices: Mapping[str, object]) -> None:
+        """Precompute voice style K/V projections once for every preset voice."""
+
+        vf = self._denoiser.vector_field
+        style_key = self._text.style_key
+        spe = self._text.speech_prompted_text_encoder
+        for name, voice_style in voices.items():
+            speech = voice_style.speech.astype(COMPUTE_DTYPE)
+            t_att1 = spe.attention1.project(style_key, speech)
+            t_att2 = spe.attention2.project(style_key, speech)
+            d_cond = [
+                block.attention.project(style_key, speech)
+                for block in vf.main_blocks
+                if isinstance(block, StyleConditioning)
+            ]
+            self._voice_cache[name] = (t_att1, t_att2, d_cond)
+        if self._voice_cache:
+            mx.eval(self._voice_cache)
+
+    def _voice_projections(
+        self, voice: str | None, style: mx.array
+    ) -> tuple[KeysValues, KeysValues, list[KeysValues]]:
+        if voice is not None and voice in self._voice_cache:
+            return self._voice_cache[voice]
+        vf = self._denoiser.vector_field
+        style_key = self._text.style_key
+        spe = self._text.speech_prompted_text_encoder
+        speech = style.astype(COMPUTE_DTYPE)
+        return (
+            spe.attention1.project(style_key, speech),
+            spe.attention2.project(style_key, speech),
+            [
+                block.attention.project(style_key, speech)
+                for block in vf.main_blocks
+                if isinstance(block, StyleConditioning)
+            ],
+        )
+
+    def _encode_text_fast(
+        self, text_ids: mx.array, t_att1: KeysValues, t_att2: KeysValues
+    ) -> mx.array:
+        encoder = self._text.text_encoder
+        lengths = mx.array([text_ids.shape[1]], dtype=mx.int32)
+        local = encoder.embedding(text_ids)
+        for block in encoder.convnext:
+            local = block.forward_fast(local, lengths)
+        x = local
+        layers = zip(
+            encoder.attn_layers,
+            encoder.norm_layers_1,
+            encoder.ffn_layers,
+            encoder.norm_layers_2,
+            strict=True,
+        )
+        for attention, attention_norm, feed_forward, feed_forward_norm in layers:
+            x = attention_norm(x + attention(x))
+            x = feed_forward_norm(x + feed_forward(x))
+        text = x + local
+        spe = self._text.speech_prompted_text_encoder
+        first = spe.attention1(text, t_att1)
+        second = spe.attention2(text + first, t_att2)
+        return spe.norm(text + second)
+
+    def _denoise_batch(
+        self,
+        text_feats: list[mx.array],
+        noise_batch: mx.array,
+        latent_lengths: list[int],
+        d_cond_styles: list[KeysValues],
+        steps: int,
+    ) -> mx.array:
+        batch_size = len(text_feats)
+        dtype = COMPUTE_DTYPE
+        vf = self._denoiser.vector_field
+
+        t_lens = [feat.shape[1] for feat in text_feats]
+        t_max = max(t_lens)
+        if batch_size == 1:
+            text_batch = text_feats[0]
+            attn_mask = None
+        else:
+            padded_text = [
+                mx.pad(feat, [(0, 0), (0, t_max - feat.shape[1]), (0, 0)])
+                if feat.shape[1] < t_max
+                else feat
+                for feat in text_feats
+            ]
+            text_batch = mx.concatenate(padded_text, axis=0)
+            valid = mx.arange(t_max)[None, :] < mx.array(t_lens)[:, None]
+            mask_k = mx.where(
+                valid, mx.array(0.0, dtype=dtype), mx.array(-1e9, dtype=dtype)
+            )
+            attn_mask = mx.concatenate([mask_k, mask_k], axis=0)[:, None, None, :]
+
+        t_lens_f = mx.array(t_lens, dtype=mx.float32)[:, None, None]
+        t_angles = (
+            mx.arange(t_max, dtype=mx.float32)[None, :, None] / t_lens_f
+        ) * self._theta_f32
+        t_angles_2k = mx.concatenate([t_angles, t_angles], axis=0)[:, None, :, :]
+        cos_k = mx.cos(t_angles_2k).astype(dtype)
+        sin_k = mx.sin(t_angles_2k).astype(dtype)
+
+        l_max = noise_batch.shape[1]
+        l_lens_f = mx.array(latent_lengths, dtype=mx.float32)[:, None, None]
+        q_angles = (
+            mx.arange(l_max, dtype=mx.float32)[None, :, None] / l_lens_f
+        ) * self._theta_f32
+        q_angles_2k = mx.concatenate([q_angles, q_angles], axis=0)[:, None, :, :]
+        cos_q = mx.cos(q_angles_2k).astype(dtype)
+        sin_q = mx.sin(q_angles_2k).astype(dtype)
+
+        text_conds: list[KeysValues] = []
+        text_index = 0
+        for block in vf.main_blocks:
+            if isinstance(block, TextConditioning):
+                attn = block.attn
+                ck_raw = attn.W_key(text_batch)
+                cv = _split_heads(attn.W_value(text_batch), attn.HEADS)
+                ak, av = self._absent_text_kv[text_index]
+                ck = _split_heads(ck_raw, attn.HEADS)
+                k_cat = mx.concatenate([ck, mx.broadcast_to(ak, ck.shape)], axis=0)
+                half = k_cat.shape[-1] // 2
+                k_rot = mx.concatenate(
+                    [
+                        k_cat[..., :half] * cos_k - k_cat[..., half:] * sin_k,
+                        k_cat[..., :half] * sin_k + k_cat[..., half:] * cos_k,
+                    ],
+                    axis=-1,
+                )
+                v_cat = mx.concatenate([cv, mx.broadcast_to(av, cv.shape)], axis=0)
+                text_conds.append((k_rot, v_cat))
+                text_index += 1
+
+        d_styles: list[KeysValues] = []
+        for (ck, cv), (uk, uv) in zip(
+            d_cond_styles, self._uncond_d_styles, strict=True
+        ):
+            if batch_size == 1:
+                d_styles.append(
+                    (
+                        mx.concatenate([ck, uk], axis=0),
+                        mx.concatenate([cv, uv], axis=0),
+                    )
+                )
+            else:
+                d_styles.append(
+                    (
+                        mx.concatenate(
+                            [
+                                mx.repeat(ck, batch_size, axis=0),
+                                mx.repeat(uk, batch_size, axis=0),
+                            ],
+                            axis=0,
+                        ),
+                        mx.concatenate(
+                            [
+                                mx.repeat(cv, batch_size, axis=0),
+                                mx.repeat(uv, batch_size, axis=0),
+                            ],
+                            axis=0,
+                        ),
+                    )
+                )
+
+        time_biases = (
+            self._time_biases
+            if steps == DEFAULT_DENOISING_STEPS
+            else self._build_time_biases(steps)
+        )
+        lengths_2k = mx.array(latent_lengths + latent_lengths, dtype=mx.int32)
+        latent = noise_batch.astype(dtype)
+        inv_steps = 1.0 / steps
+
+        for step in range(steps):
+            x = vf.proj_in(mx.concatenate([latent, latent], axis=0))
+            time_index = 0
+            text_index = 0
+            style_index = 0
+            for block in vf.main_blocks:
+                if isinstance(block, TimeConditioning):
+                    x = x + time_biases[step][time_index]
+                    time_index += 1
+                elif isinstance(block, TextConditioning):
+                    attn = block.attn
+                    queries = fused_split_rope(
+                        attn.W_query(x), attn.HEADS, cos_q, sin_q
+                    )
+                    attended = mx.fast.scaled_dot_product_attention(
+                        queries,
+                        *text_conds[text_index],
+                        scale=CROSS_ATTENTION_SCALE,
+                        mask=attn_mask,
+                    )
+                    x = block.norm(x + attn.out_fc(_merge_heads(attended)))
+                    text_index += 1
+                elif isinstance(block, StyleConditioning):
+                    x = block(x, d_styles[style_index])
+                    style_index += 1
+                else:
+                    for conv_block in block.convnext:
+                        x = conv_block.forward_fast(x, lengths_2k)
+            for conv_block in vf.last_convnext.convnext:
+                x = conv_block.forward_fast(x, lengths_2k)
+            velocity = vf.proj_out(x)
+            conditional = velocity[:batch_size]
+            unconditional = velocity[batch_size:]
+            guided = (
+                CONDITIONAL_WEIGHT * conditional - UNCONDITIONAL_WEIGHT * unconditional
+            )
+            latent = latent + guided * inv_steps
+            mx.async_eval(latent)
+        return latent
+
+    def _vocode_batch(self, latents: mx.array, latent_lengths: list[int]) -> mx.array:
+        batch_size, length, _ = latents.shape
+        frames = (
+            latents.reshape(batch_size, length, CODEC_CHANNELS, FRAMES_PER_LATENT)
+            .swapaxes(2, 3)
+            .reshape(batch_size, -1, CODEC_CHANNELS)
+        )
+        decoder = self._vocoder.decoder
+        x = decoder.embed(frames * self._voc_scale + self._voc_mean)
+        voc_lengths = mx.array(
+            [lat * FRAMES_PER_LATENT for lat in latent_lengths], dtype=mx.int32
+        )
+        for conv_block in decoder.convnext:
+            x = conv_block.forward_fast(x, voc_lengths)
+        x = decoder.final_norm.forward_fast(x)
+        head = decoder.head
+        waveform = head.layer2(compiled_prelu(head.layer1(x), head.act.weight))
+        return waveform.reshape(batch_size, -1).astype(mx.float32)
 
     def predict_seconds(self, text_ids: mx.array, duration_style: mx.array) -> float:
         """Return the duration of a text at normal speed."""
@@ -700,9 +1073,87 @@ class SupertonicNetworks:
             steps: Number of denoising steps.
         """
 
-        text = self._text(text_ids, style)
-        latent = self._denoiser(noise, text, self._text.style_key, style, steps)
-        return self._vocoder(latent)
+        t_att1, t_att2, d_cond = self._voice_projections(None, style)
+        text_feat = self._encode_text_fast(text_ids, t_att1, t_att2)
+        latent_length = noise.shape[1]
+        latent = self._denoise_batch([text_feat], noise, [latent_length], d_cond, steps)
+        return self._vocode_batch(latent, [latent_length])[0]
+
+    def speak_batch(
+        self,
+        text_ids_batch: list[list[int]],
+        samples_batch: list[int],
+        latents_batch: list[int],
+        *,
+        voice: str,
+        style: mx.array,
+        steps: int,
+        should_cancel: Callable[[], bool],
+    ) -> list[np.ndarray]:
+        """Synthesize a length-aligned batch of chunks in parallel.
+
+        Each chunk uses its own exact length in edge-padded convolutions and
+        fractional RoPE, and causal vocoding runs in bounded sub-batches to
+        keep peak memory low.
+
+        Args:
+            text_ids_batch: Encoded character id lists, one per chunk.
+            samples_batch: Desired output sample count per chunk.
+            latents_batch: Latent frame count per chunk.
+            voice: Voice name used to look up precomputed style projections.
+            style: Fallback voice style tensor if ``voice`` was not cached.
+            steps: Number of Euler denoising steps.
+            should_cancel: Polled before vocoder sub-batches.
+
+        Returns:
+            List of mono float32 waveforms matching ``text_ids_batch`` order.
+        """
+
+        from ..speech import SpeechCancelledError
+
+        t_att1, t_att2, d_cond = self._voice_projections(voice, style)
+        text_feats = [
+            self._encode_text_fast(mx.array([ids]), t_att1, t_att2)
+            for ids in text_ids_batch
+        ]
+        l_max = max(latents_batch)
+        if len(latents_batch) == 1:
+            noise_batch = mx.random.normal(
+                (1, l_max, LATENT_CHANNELS),
+                dtype=COMPUTE_DTYPE,
+                key=mx.random.key(NOISE_SEED),
+            )
+        else:
+            noises = []
+            for lat in latents_batch:
+                noise = mx.random.normal(
+                    (1, lat, LATENT_CHANNELS),
+                    dtype=COMPUTE_DTYPE,
+                    key=mx.random.key(NOISE_SEED),
+                )
+                if lat < l_max:
+                    noise = mx.pad(noise, [(0, 0), (0, l_max - lat), (0, 0)])
+                noises.append(noise)
+            noise_batch = mx.concatenate(noises, axis=0)
+
+        latent = self._denoise_batch(
+            text_feats, noise_batch, latents_batch, d_cond, steps
+        )
+
+        waveforms: list[np.ndarray] = []
+        total = len(latents_batch)
+        for start in range(0, total, MAX_VOCODER_BATCH):
+            if should_cancel():
+                raise SpeechCancelledError
+            end = min(start + MAX_VOCODER_BATCH, total)
+            sub_latents = latents_batch[start:end]
+            sub_samples = samples_batch[start:end]
+            sub_l_max = max(sub_latents)
+            audio = self._vocode_batch(latent[start:end, :sub_l_max, :], sub_latents)
+            audio_np = np.array(audio, dtype=np.float32)
+            for idx, sample_count in enumerate(sub_samples):
+                waveforms.append(audio_np[idx, :sample_count].copy())
+        return waveforms
 
 
 _NAMESPACE = re.compile(r"^tts\.(?:dp|ttl|ae)\.")

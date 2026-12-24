@@ -29,6 +29,8 @@ DENOISING_STEPS = 8
 MIN_CHUNK_SECONDS = 0.5
 PAUSE_SECONDS = 0.3
 NOISE_SEED = 0
+MAX_DENOISER_BATCH = 6
+MAX_BATCH_LATENTS = 768
 
 CHECKPOINT_FILES = (
     "config.json",
@@ -87,6 +89,9 @@ class SupertonicEngine:
         self._tokenizer = tokenizer
         self._styles = voices
         self.voices = tuple(voices)
+        prepare_voices = getattr(networks, "prepare_voices", None)
+        if callable(prepare_voices):
+            prepare_voices(voices)
 
     def synthesize(
         self,
@@ -102,20 +107,75 @@ class SupertonicEngine:
         pacing = LANGUAGE_PACING.get(language or "", DEFAULT_PACING)
         text = spell_numbers(text, language)
         style = self._styles[voice]
+        encoded_chunks = [
+            ids
+            for chunk in split_text(text, pacing.max_chars)
+            if (ids := self._tokenizer.encode(chunk, language))
+        ]
+        if not encoded_chunks:
+            raise SpeechInputError("field 'input' has no text that can be spoken")
+
+        speak_batch = getattr(self._networks, "speak_batch", None)
+        if callable(speak_batch):
+            waveforms = self._synthesize_batched(
+                encoded_chunks, voice, style, pacing.speed, should_cancel, speak_batch
+            )
+        else:
+            waveforms = []
+            for text_ids in encoded_chunks:
+                if should_cancel():
+                    raise SpeechCancelledError
+                waveforms.append(self._speak(text_ids, style, pacing.speed))
+
+        if len(waveforms) == 1:
+            return waveforms[0]
         pause = np.zeros(int(PAUSE_SECONDS * SAMPLE_RATE), dtype=np.float32)
         parts: list[np.ndarray] = []
-        for chunk in split_text(text, pacing.max_chars):
-            text_ids = self._tokenizer.encode(chunk, language)
-            if not text_ids:
-                continue
-            if should_cancel():
-                raise SpeechCancelledError
+        for wav in waveforms:
             if parts:
                 parts.append(pause)
-            parts.append(self._speak(text_ids, style, pacing.speed))
-        if not parts:
-            raise SpeechInputError("field 'input' has no text that can be spoken")
+            parts.append(wav)
         return np.concatenate(parts)
+
+    def _synthesize_batched(
+        self,
+        encoded_chunks: list[list[int]],
+        voice: str,
+        style: VoiceStyle,
+        speed: float,
+        should_cancel: ShouldCancel,
+        speak_batch: object,
+    ) -> list[np.ndarray]:
+        prepared: list[tuple[int, list[int], int, int]] = []
+        for idx, text_ids in enumerate(encoded_chunks):
+            if should_cancel():
+                raise SpeechCancelledError
+            seconds = (
+                self._networks.predict_seconds(mx.array([text_ids]), style.duration)
+                / speed
+            )
+            samples = int(max(seconds, MIN_CHUNK_SECONDS) * SAMPLE_RATE)
+            latents = -(-samples // SAMPLES_PER_LATENT)
+            prepared.append((idx, text_ids, samples, latents))
+
+        ordered = sorted(prepared, key=lambda item: item[3])
+        batches = _pack_latent_batches(ordered)
+        results: list[np.ndarray | None] = [None] * len(prepared)
+        for batch in batches:
+            if should_cancel():
+                raise SpeechCancelledError
+            waveforms = speak_batch(
+                [item[1] for item in batch],
+                [item[2] for item in batch],
+                [item[3] for item in batch],
+                voice=voice,
+                style=style.speech,
+                steps=DENOISING_STEPS,
+                should_cancel=should_cancel,
+            )
+            for item, wav in zip(batch, waveforms, strict=True):
+                results[item[0]] = wav
+        return [wav for wav in results if wav is not None]
 
     def _speak(
         self, text_ids: list[int], style: VoiceStyle, speed: float
@@ -148,6 +208,28 @@ def load_supertonic_engine(model_ref: str) -> SupertonicEngine:
         CharacterTokenizer(index),
         {voice: _load_voice(root, voice) for voice in VOICES},
     )
+
+
+def _pack_latent_batches(
+    ordered: list[tuple[int, list[int], int, int]],
+) -> list[list[tuple[int, list[int], int, int]]]:
+    """Group length-sorted chunks into batches bounded by count and total latents."""
+
+    batches: list[list[tuple[int, list[int], int, int]]] = []
+    current: list[tuple[int, list[int], int, int]] = []
+    for item in ordered:
+        proposed_count = len(current) + 1
+        proposed_latents = proposed_count * item[3]
+        if current and (
+            proposed_count > MAX_DENOISER_BATCH or proposed_latents > MAX_BATCH_LATENTS
+        ):
+            batches.append(current)
+            current = [item]
+        else:
+            current.append(item)
+    if current:
+        batches.append(current)
+    return batches
 
 
 def _checkpoint_dir(model_ref: str) -> Path:
