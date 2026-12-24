@@ -192,11 +192,31 @@ end-to-end over HTTP/SSE.
 
 ---
 
+**Dec 25, 2026 · 10 min read**
+
+### [How to Profile Any MLX Model on Apple Silicon: A Step-by-Step Field Guide for LLMs, STT, and TTS](2026-12-25-how-to-profile-llm-stt-tts-on-apple-silicon.md)
+
+The five-step profiling funnel we use before touching any model or kernel code:
+checking for GPU contention, measuring silicon bandwidth and TFLOPS ceilings,
+inventorying checkpoint weights, zooming from end-to-end to stages to individual
+ops across LLMs, Whisper STT, and Supertonic 3 TTS, and validating changes with
+interleaved A/B runs and parity checks.
+
+---
+
+**Dec 25, 2026 · 8 min read**
+
+### [Accelerating Supertonic 3 Text-to-Speech on Apple M4 Pro: Fused Metal Kernels, Ragged Multi-Chunk Batching, FP16, and Fast Opus](2026-12-25-supertonic-3-tts-metal-kernels-batching.md)
+
+Why a 4,096-character Supertonic 3 request took 6.72 s end-to-end (`4.22 s` MLX + `2.50 s` Opus), why `bfloat16`, `gelu_fast_approx`, and `INT8` MLPs were rejected, and how fused Metal `edge_dwconv_layernorm` and `split_rope` kernels, length-sorted ragged multi-chunk batching, FP16 compute with FP32 reductions, and Opus `-compression_level 0` cut total latency by `1.83×`–`2.36×` (`105×`–`140×` real-time ML) while halving resident weights from `397.6 MB` to `207.6 MB`.
+
+---
+
 ## Reading paths
 
-- **New to LLM inference:** 2, 5, 3, 6, 8, 11.
-- **Apple Silicon and MLX specifics:** 3, 4, 6, 9, 13, 14, 15, 16, 17.
-- **Running or operating MLX Air:** 1, 10, 11.
+- **New to LLM inference:** 2, 5, 3, 6, 8, 11, 18.
+- **Apple Silicon and MLX specifics:** 3, 4, 6, 9, 13, 14, 15, 16, 17, 18, 19.
+- **Running or operating MLX Air:** 1, 10, 11, 18.
 
 ## Writing a post
 
