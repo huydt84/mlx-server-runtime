@@ -12,7 +12,9 @@ and versions follow [Semantic Versioning](https://semver.org/).
   level and trellis weights, and speculative decoding with the Inkling-2-Mini
   drafter.
 - `--drafter FermionResearch/Neutrino-2-Draft`: Fermion Research's draft head for
-  Neutrino-2, chosen by the drafter repository's own format.
+  Neutrino-2, chosen by the drafter repository's own format. On an M4 Pro it
+  decodes in 22.42 ms per token, against 23.49 ms with the Inkling-2-Mini drafter
+  and 26.68 ms without one, with identical single-stream outputs.
 - Checkpoints without `tokenizer_config.json` load when they have a
   `chat_template.jinja` and an `eos_token_id` in `config.json`.
 

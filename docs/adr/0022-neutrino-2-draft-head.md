@@ -1,4 +1,4 @@
-# 0021. Graph and serving of the Neutrino-2 draft head
+# 0022. Graph and serving of the Neutrino-2 draft head
 
 - Status: Accepted
 - Date: 2026-12-25

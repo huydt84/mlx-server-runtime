@@ -223,10 +223,21 @@ after it changed greedy outputs.
 
 ---
 
+**Dec 25, 2026 · 4 min read**
+
+### [Drafting for Neutrino-2 with Its Own Head: Recovering the Graph and Knowing When to Stop](2026-12-25-neutrino-2-draft-head.md)
+
+Neutrino-2's draft head is published without its graph. How prediction loss on
+recorded states recovered it, and why drafting three tokens at a time took decode
+to 22.42 ms per token, against 23.49 ms with a third-party drafter and 26.68 ms
+without one.
+
+---
+
 ## Reading paths
 
 - **New to LLM inference:** 2, 5, 3, 6, 8, 11, 18.
-- **Apple Silicon and MLX specifics:** 3, 4, 6, 9, 13, 14, 15, 16, 17, 18, 19, 20.
+- **Apple Silicon and MLX specifics:** 3, 4, 6, 9, 13, 14, 15, 16, 17, 18, 19, 20, 21.
 - **Running or operating MLX Air:** 1, 10, 11, 18.
 
 ## Writing a post
