@@ -38,7 +38,6 @@ _LEVEL_BITS = {LEVELS3: 3, LEVELS4: 4, LEVELS5: 5}
 _LEVEL_GROUP = {LEVELS3: 128, LEVELS4: 128, LEVELS5: 64}
 _CODE_ALIGNMENT = 64
 _MAX_ROW_TOKENS = 8
-_MAX_SPLITS = 4
 _BLOCKED_TOKENS = 32
 _PRODUCT_ROWS = 4
 _ROTATION_SIMDGROUPS = 3
@@ -46,28 +45,24 @@ _ROTATION_THREADS = _ROTATION_SIMDGROUPS * 32
 _PLAIN, _SIGMOID, _SOFT = range(3)
 
 _DENSE_SOURCE = """
-    threadgroup float scratch[
-        MAX_TOKENS > 8 ? 1024 : SPLITS > 1 ? SPLITS * MAX_TOKENS * 32 : 1];
-    mlx_air::tiled_dense<FORMATS, N, MAX_TOKENS, SPLITS>(
+    threadgroup half4 staged[MAX_TOKENS > 8 ? 512 : 1];
+    mlx_air::tiled_dense<FORMATS, N, MAX_TOKENS>(
         reinterpret_cast<const device uchar*>(codes), scales, descriptors,
         mlx_air::tiled_step_book<MAX_TOKENS>(
             reinterpret_cast<const device half4*>(book)), x, meta, y,
-        scratch, EXTRA,
+        reinterpret_cast<threadgroup half*>(staged), EXTRA,
         threadgroup_position_in_grid.x, threadgroup_position_in_grid.y,
-        simdgroup_index_in_threadgroup,
         thread_index_in_simdgroup);
 """
 
 _EXPERT_SOURCE = """
-    threadgroup float scratch[
-        MAX_TOKENS > 8 ? 1024 : SPLITS > 1 ? SPLITS * MAX_TOKENS * 32 : 1];
-    mlx_air::tiled_expert<FORMATS, N, MAX_TOKENS, SPLITS, SIDE>(
+    threadgroup half4 staged[MAX_TOKENS > 8 ? 512 : 1];
+    mlx_air::tiled_expert<FORMATS, N, MAX_TOKENS, SIDE>(
         reinterpret_cast<const device uchar*>(codes), scales, layout,
         mlx_air::tiled_step_book<MAX_TOKENS>(
             reinterpret_cast<const device half4*>(book)), x, experts, order, units,
-        units_shape[0], meta, y, scratch,
+        units_shape[0], meta, y, reinterpret_cast<threadgroup half*>(staged),
         threadgroup_position_in_grid.x, threadgroup_position_in_grid.y,
-        simdgroup_index_in_threadgroup,
         thread_index_in_simdgroup);
 """
 
@@ -84,6 +79,14 @@ _INPUT_PRODUCTS_SOURCE = """
         source, weight, y + token * weight_shape[0],
         threadgroup_position_in_grid.x * GROUP, weight_shape[0],
         thread_index_in_simdgroup);
+"""
+
+_GATE_SOURCE = """
+    uint2 at = thread_position_in_grid.xy;
+    mlx_air::RotationSource<INPUT, N, X> source{
+        x + ulong(at.y) * N, gate + ulong(at.y) * gate_layout[0] + gate_layout[1],
+        x, float2(1.0f)};
+    y[ulong(at.y) * N + at.x] = source.raw(at.x);
 """
 
 _ROTATE_SOURCE = """
@@ -140,20 +143,6 @@ def _check_width(fmt: int, input_width: int) -> None:
     unit = STREAM_COLUMNS if fmt in TRELLIS_BITS else 128
     if input_width <= 0 or input_width % unit:
         raise ValueError(f"tiled width {input_width} must be a multiple of {unit}")
-
-
-def _column_splits(formats: int, input_width: int) -> int:
-    """Return how many SIMD groups share one tile's columns in short steps.
-
-    Every part must hold whole trellis streams or whole scale groups.
-    """
-
-    trellis = formats >> TRELLIS_BITS[0]
-    unit = STREAM_COLUMNS if trellis else _LEVEL_GROUP[LEVELS3]
-    splits = _MAX_SPLITS
-    while input_width % (splits * unit):
-        splits //= 2
-    return splits
 
 
 def expand_book(book: mx.array) -> mx.array:
@@ -236,7 +225,6 @@ class TiledBank:
             self.output_rows += matrix.rows
             self.formats |= 1 << matrix.fmt
         self.tiles = len(descriptors)
-        self.splits = _column_splits(self.formats, input_width)
         self.codes = mx.concatenate(codes)
         self.scales = mx.concatenate(scales)
         self.descriptors = mx.array(descriptors, dtype=mx.uint32).reshape(-1)
@@ -266,7 +254,6 @@ class TiledBank:
             _BLOCKED_TOKENS if tokens > _MAX_ROW_TOKENS else _row_tokens(tokens)
         )
         units = math.ceil(tokens / max_tokens)
-        splits = self.splits if max_tokens <= _MAX_ROW_TOKENS else 1
         if correction is not None and int(correction[0].shape[1]) % TILE_ROWS:
             raise ValueError(f"correction rank must be a multiple of {TILE_ROWS}")
         fused = correction is not None and max_tokens <= _MAX_ROW_TOKENS
@@ -282,7 +269,6 @@ class TiledBank:
             ("FORMATS", self.formats),
             ("N", self.input_width),
             ("MAX_TOKENS", max_tokens),
-            ("SPLITS", splits),
         ]
         if fused:
             inputs += correction
@@ -290,8 +276,8 @@ class TiledBank:
         y = _dense_kernel(fused)(
             inputs=inputs,
             template=template,
-            grid=(units * splits * TILE_ROWS, self.tiles, 1),
-            threadgroup=(splits * TILE_ROWS, 1, 1),
+            grid=(units * TILE_ROWS, self.tiles, 1),
+            threadgroup=(TILE_ROWS, 1, 1),
             output_shapes=[(tokens, self.output_rows)],
             output_dtypes=[mx.float32],
         )[0]
@@ -344,7 +330,6 @@ class TiledExperts:
             if end > codes.size or offset % 16:
                 raise ValueError("expert codes lie outside the payload")
             self.formats |= 1 << bits
-        self.splits = _column_splits(self.formats, input_width)
         self.input_width = input_width
         self.output_rows = rows
         self.codes = codes
@@ -374,7 +359,6 @@ class TiledExperts:
         """
 
         slots = int(experts.shape[0])
-        splits = self.splits if plan.max_tokens <= _MAX_ROW_TOKENS else 1
         return _expert_kernel()(
             inputs=[
                 self.codes,
@@ -391,18 +375,40 @@ class TiledExperts:
                 ("FORMATS", self.formats),
                 ("N", self.input_width),
                 ("MAX_TOKENS", plan.max_tokens),
-                ("SPLITS", splits),
                 ("SIDE", self.side),
             ],
             grid=(
-                plan.unit_count * splits * TILE_ROWS,
+                plan.unit_count * TILE_ROWS,
                 self.output_rows // TILE_ROWS,
                 1,
             ),
-            threadgroup=(splits * TILE_ROWS, 1, 1),
+            threadgroup=(TILE_ROWS, 1, 1),
             output_shapes=[(slots, self.output_rows)],
             output_dtypes=[mx.float32],
         )[0]
+
+
+def gate_inputs(x: mx.array, gate: tuple[mx.array, int]) -> mx.array:
+    """Scale ``(tokens, width)`` float32 inputs by a gate as the rotation does.
+
+    Args:
+        x: ``(tokens, width)`` float32 inputs.
+        gate: Gate as in :meth:`BlockRotation.__call__`.
+
+    Returns:
+        ``(tokens, width)`` float32 gated inputs.
+    """
+
+    tokens, width = (int(size) for size in x.shape)
+    gates, start = gate
+    return _gate_kernel()(
+        inputs=[x, gates, _meta(int(gates.shape[1]), start)],
+        template=[("INPUT", _SIGMOID), ("N", width), ("X", x.dtype)],
+        grid=(width, tokens, 1),
+        threadgroup=(min(width, 256), 1, 1),
+        output_shapes=[(tokens, width)],
+        output_dtypes=[mx.float32],
+    )[0]
 
 
 def gated_products(
@@ -566,6 +572,17 @@ def _dense_kernel(corrected: bool) -> Any:
         output_names=["y"],
         source=_DENSE_SOURCE.replace("EXTRA", extra),
         header=metal_header("tiled_matmul.metal"),
+    )
+
+
+@lru_cache(maxsize=1)
+def _gate_kernel() -> Any:
+    return mx.fast.metal_kernel(
+        name="native_rotation_gate_inputs",
+        input_names=["x", "gate", "gate_layout"],
+        output_names=["y"],
+        source=_GATE_SOURCE,
+        header=metal_header("block_rotation.metal"),
     )
 
 

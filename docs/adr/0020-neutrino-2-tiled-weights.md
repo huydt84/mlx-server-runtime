@@ -41,10 +41,18 @@ embedding were flat within 0.01 between 34 and 38.
   format it runs.
 - **One SIMD group owns one 32-row tile** (`tiled_rows`, `tiled_rows_blocked` in
   `kernels/tiled_matmul.metal`). Lane `i` reads row `i`, so decoding needs no
-  gather and no threadgroup table.
+  gather. Sharing a tile's columns between SIMD groups was 0.9 ms per token
+  faster (26.1 against 27.0 ms), but adds partial sums in another order and so
+  changed greedy outputs. It was rejected.
+- **The trellis table has two sections** (`expand_book`). Short steps read the
+  1024-row codebook and rotate in the shader, because its 8 KB cost less than a
+  larger table that saves the rotation. Longer steps read 4096 rotated rows,
+  where the saved instructions matter more.
 - **Steps of at most eight tokens use per-row dot products**, whose arithmetic
   does not depend on the token count. Verified proposals therefore reproduce
-  plain decoding exactly. Longer steps multiply decoded tiles as 8x8 blocks.
+  plain decoding exactly. The low-rank correction is added inside the same launch
+  (`TiledCorrection`) with the summation order of `row_products`, so fusing it
+  changes no output. Longer steps multiply decoded tiles as 8x8 blocks.
 - **Trellis codebooks use the divisor 36** (`TILED_BOOK_SCALE`) for experts, the
   embedding, and the head.
 - **`ArchitectureSpec.config_loader_name`** lets a family read its configuration

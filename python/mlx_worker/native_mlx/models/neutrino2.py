@@ -26,6 +26,7 @@ from ..tiled_matmul import (
     TiledMatrix,
     decode_embedding,
     expand_book,
+    gate_inputs,
     gated_products,
 )
 from .inkling2 import (
@@ -72,8 +73,7 @@ class LowRankCorrection:
         if int(x.shape[0]) <= _FUSED_TOKENS:
             return self.up, gated_products(x, self.down, gate)
         if gate is not None:
-            columns, start = gate
-            x = x / (1.0 + mx.exp(-columns[:, start : start + int(x.shape[1])]))
+            x = gate_inputs(x, gate)
         return self.up, x @ self.down.T
 
 

@@ -278,13 +278,7 @@ struct TiledCorrection {
   }
 };
 
-template <int SPLITS>
-struct TiledPartials {
-  threadgroup float* sums;
-  uint split;
-};
-
-template <int FORMAT, int N, int COUNT, int SPLITS, typename Book, typename Extra>
+template <int FORMAT, int N, int COUNT, typename Book, typename Extra>
 inline void tiled_rows(
     const device uchar* tile,
     const device half* scales,
@@ -294,7 +288,6 @@ inline void tiled_rows(
     device float* y,
     const thread uint* y_offsets,
     uint count,
-    TiledPartials<SPLITS> partials,
     Extra extra,
     uint lane) {
   float acc[COUNT];
@@ -303,9 +296,7 @@ inline void tiled_rows(
     acc[t] = 0.0f;
   }
   ushort carry = 0;
-  constexpr uint CHUNKS = uint(N) / TILED_COLUMNS / uint(SPLITS);
-  const uint first = partials.split * CHUNKS;
-  for (uint chunk = first; chunk < first + CHUNKS; chunk++) {
+  for (uint chunk = 0; chunk < uint(N) / TILED_COLUMNS; chunk++) {
     half4 w[TILED_VECTORS];
     tiled_decode<FORMAT>(tile, chunk, lane, book, carry, w);
     const float scale = float(tiled_chunk_scale<FORMAT>(scales, chunk, lane));
@@ -319,23 +310,6 @@ inline void tiled_rows(
         part += dot(float4(w[i]), float4(source[i]));
       }
       acc[t] += part * scale;
-    }
-  }
-  if (SPLITS > 1) {
-#pragma unroll
-    for (int t = 0; t < COUNT; t++) {
-      partials.sums[(partials.split * uint(COUNT) + uint(t)) * TILED_ROWS + lane] = acc[t];
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    if (partials.split != 0) {
-      return;
-    }
-#pragma unroll
-    for (int t = 0; t < COUNT; t++) {
-#pragma unroll
-      for (int split = 1; split < SPLITS; split++) {
-        acc[t] += partials.sums[(uint(split) * uint(COUNT) + uint(t)) * TILED_ROWS + lane];
-      }
     }
   }
   const float row_scale = tiled_row_scale<FORMAT>(scales, lane);
@@ -434,7 +408,7 @@ inline void tiled_rows_blocked(
   }
 }
 
-template <int FORMAT, int N, int MAX_TOKENS, int SPLITS, typename Book, typename Extra>
+template <int FORMAT, int N, int MAX_TOKENS, typename Book, typename Extra>
 inline void tiled_run(
     const device uchar* tile,
     const device half* scales,
@@ -444,29 +418,26 @@ inline void tiled_run(
     device float* y,
     const thread uint* y_offsets,
     uint count,
-    threadgroup float* scratch,
+    threadgroup half* staged,
     Extra extra,
-    uint split,
     uint lane) {
-  const TiledPartials<SPLITS> partials{scratch, split};
-  threadgroup half* staged = reinterpret_cast<threadgroup half*>(scratch);
   if constexpr (MAX_TOKENS <= 8) {
     if (MAX_TOKENS == 1 || count == 1) {
-      tiled_rows<FORMAT, N, 1, SPLITS>(
-          tile, scales, book, x, x_rows, y, y_offsets, count, partials, extra, lane);
+      tiled_rows<FORMAT, N, 1>(
+          tile, scales, book, x, x_rows, y, y_offsets, count, extra, lane);
     } else if (MAX_TOKENS == 2 || count == 2) {
-      tiled_rows<FORMAT, N, 2, SPLITS>(
-          tile, scales, book, x, x_rows, y, y_offsets, count, partials, extra, lane);
+      tiled_rows<FORMAT, N, 2>(
+          tile, scales, book, x, x_rows, y, y_offsets, count, extra, lane);
     } else if (MAX_TOKENS <= 4 || count <= 4) {
-      tiled_rows<FORMAT, N, 4, SPLITS>(
-          tile, scales, book, x, x_rows, y, y_offsets, count, partials, extra, lane);
+      tiled_rows<FORMAT, N, 4>(
+          tile, scales, book, x, x_rows, y, y_offsets, count, extra, lane);
     } else {
-      tiled_rows<FORMAT, N, 8, SPLITS>(
-          tile, scales, book, x, x_rows, y, y_offsets, count, partials, extra, lane);
+      tiled_rows<FORMAT, N, 8>(
+          tile, scales, book, x, x_rows, y, y_offsets, count, extra, lane);
     }
   } else if (count <= 2) {
-    tiled_rows<FORMAT, N, 2, SPLITS>(
-        tile, scales, book, x, x_rows, y, y_offsets, count, partials, extra, lane);
+    tiled_rows<FORMAT, N, 2>(
+        tile, scales, book, x, x_rows, y, y_offsets, count, extra, lane);
   } else if (count <= 8) {
     tiled_rows_blocked<FORMAT, N, 1>(
         tile, scales, book, x, x_rows, y, y_offsets, count, staged, lane);
@@ -489,13 +460,13 @@ inline uint tiled_member(uint count, uint entry, uint lane) {
 #define MLX_AIR_TILED_CASE(FORMAT)                                              \
   case FORMAT:                                                                  \
     if ((FORMATS & (1 << FORMAT)) != 0) {                                       \
-      tiled_run<FORMAT, N, MAX_TOKENS, SPLITS>(                                         \
-          tile, scales, book, x, x_rows, y, y_offsets, count, scratch, extra, split, \
+      tiled_run<FORMAT, N, MAX_TOKENS>(                                         \
+          tile, scales, book, x, x_rows, y, y_offsets, count, staged, extra, \
           lane);                                                                \
     }                                                                           \
     break;
 
-template <int FORMATS, int N, int MAX_TOKENS, int SPLITS, typename Book, typename Extra>
+template <int FORMATS, int N, int MAX_TOKENS, typename Book, typename Extra>
 inline void tiled_dispatch(
     uint format,
     const device uchar* tile,
@@ -506,9 +477,8 @@ inline void tiled_dispatch(
     device float* y,
     const thread uint* y_offsets,
     uint count,
-    threadgroup float* scratch,
+    threadgroup half* staged,
     Extra extra,
-    uint split,
     uint lane) {
   switch (int(format)) {
     MLX_AIR_TILED_CASE(TILED_LEVELS3)
@@ -526,7 +496,7 @@ inline void tiled_dispatch(
 
 #undef MLX_AIR_TILED_CASE
 
-template <int FORMATS, int N, int MAX_TOKENS, int SPLITS, typename Book, typename Meta, typename Extra>
+template <int FORMATS, int N, int MAX_TOKENS, typename Book, typename Meta, typename Extra>
 inline void tiled_dense(
     const device uchar* codes,
     const device half* scales,
@@ -535,11 +505,10 @@ inline void tiled_dense(
     const device half* x,
     Meta meta,
     device float* y,
-    threadgroup float* scratch,
+    threadgroup half* staged,
     Extra extra,
     uint unit,
     uint index,
-    uint split,
     uint lane) {
   const uint tokens = meta[0];
   const uint total_rows = meta[1];
@@ -558,16 +527,15 @@ inline void tiled_dense(
     x_rows[i] = descriptor[4] * tokens + token;
     y_offsets[i] = token * total_rows + descriptor[3];
   }
-  tiled_dispatch<FORMATS, N, MAX_TOKENS, SPLITS>(
+  tiled_dispatch<FORMATS, N, MAX_TOKENS>(
       descriptor[0], codes + ulong(descriptor[1]) * 64, scales + descriptor[2], book,
-      x, x_rows, y, y_offsets, count, scratch, extra, split, lane);
+      x, x_rows, y, y_offsets, count, staged, extra, lane);
 }
 
 template <
     int FORMATS,
     int N,
     int MAX_TOKENS,
-    int SPLITS,
     int SIDE,
     typename Book,
     typename Experts,
@@ -587,10 +555,9 @@ inline void tiled_expert(
     uint unit_count,
     Meta meta,
     device float* y,
-    threadgroup float* scratch,
+    threadgroup half* staged,
     uint unit,
     uint index,
-    uint split,
     uint lane) {
   const uint slots = meta[0];
   const uint rows = meta[1];
@@ -619,9 +586,9 @@ inline void tiled_expert(
   const uint tile_bytes = format * uint(N) / 32u * TILED_ROWS;
   const device uchar* tile =
       codes + ulong(layout[expert * 4 + 2 + uint(SIDE)]) + ulong(index) * tile_bytes;
-  tiled_dispatch<FORMATS, N, MAX_TOKENS, SPLITS>(
+  tiled_dispatch<FORMATS, N, MAX_TOKENS>(
       format, tile, scales + ulong(expert) * rows + index * TILED_ROWS, book, x, x_rows,
-      y, y_offsets, count, scratch, TiledPlain{}, split, lane);
+      y, y_offsets, count, staged, TiledPlain{}, lane);
 }
 
 inline ushort tiled_byte_window(const device uchar* stream, uint bit, uint bytes) {

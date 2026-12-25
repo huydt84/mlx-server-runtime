@@ -14,6 +14,11 @@ and versions follow [Semantic Versioning](https://semver.org/).
 - Checkpoints without `tokenizer_config.json` load when they have a
   `chat_template.jinja` and an `eos_token_id` in `config.json`.
 
+### Changed
+
+- Inkling-2 family routing runs as two launches spread over the GPU cores and
+  keeps router weights in float16, with identical experts and weights.
+
 ## [0.6.0] - 2026-12-25
 
 ### Added
