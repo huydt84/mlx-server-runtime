@@ -1,4 +1,4 @@
-"""Host-only checks of LookAtMyQuant packed checkpoints."""
+"""Host-only checks of packed Inkling-2 and Neutrino-2 checkpoints."""
 
 from __future__ import annotations
 
@@ -32,6 +32,10 @@ _CODE = "Write a Python function that returns the n-th Fibonacci number."
 _LONG_TOKENS = 1500
 _BUFFER_CACHE_BYTES = 256 << 20
 _MAX_MEAN_KL = 0.01
+_LAYOUT_ERRORS = {
+    "Inkling2LoopForConditionalGeneration": ("INVALID_WEIGHT_ARTIFACTS", "LookAtMyQuant"),
+    "Neutrino2": ("INVALID_MODEL_CONFIG", "neutrino-2-mac.weights"),
+}
 _MIN_ARGMAX_AGREEMENT = 0.9
 
 
@@ -52,7 +56,7 @@ def main() -> None:
     _check_short_steps(artifacts)
     plain = _check_answer(artifacts, args.tokens)
     _check_window_pages(artifacts)
-    _check_layout_rejection(artifacts.architecture.model_path)
+    _check_layout_rejection(artifacts)
     if args.drafter:
         weights_bytes = mx.get_active_memory()
         del artifacts
@@ -164,24 +168,26 @@ def _check_window_pages(artifacts: BootstrapArtifacts) -> None:
     print("window_pages_ok=1")
 
 
-def _check_layout_rejection(model_path: Path) -> None:
-    """Check that the unpacked checkpoint layout fails before loading."""
+def _check_layout_rejection(artifacts: BootstrapArtifacts) -> None:
+    """Check that a checkpoint without its packed weights fails before loading."""
 
+    model_path = artifacts.architecture.model_path
+    code, hint = _LAYOUT_ERRORS[artifacts.architecture.architecture_class]
     with tempfile.TemporaryDirectory() as directory:
         target = Path(directory)
         for name in ("config.json", "tokenizer.json", "tokenizer_config.json"):
-            (target / name).write_bytes((model_path / name).read_bytes())
+            if (model_path / name).exists():
+                (target / name).write_bytes((model_path / name).read_bytes())
         try:
             build_native_artifacts(str(target))
         except NativeBootstrapFailure as exc:
             print(f"other_layout_code={exc.error.code}")
             _require(
-                exc.error.code == "INVALID_WEIGHT_ARTIFACTS"
-                and "LookAtMyQuant" in exc.error.message,
+                exc.error.code == code and hint in exc.error.message,
                 f"unexpected error {exc.error.code}: {exc.error.message}",
             )
         else:
-            raise SystemExit("a checkpoint without a pack manifest was accepted")
+            raise SystemExit("a checkpoint without packed weights was accepted")
     print("other_layout_rejected_ok=1")
 
 

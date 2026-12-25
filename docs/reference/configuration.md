@@ -63,7 +63,7 @@ kv_pool = utilization x Metal recommended working set - weights - activation res
 The activation reserve is the MLX buffer-cache limit
 (`MLX_RUNTIME_NATIVE_MLX_CACHE_LIMIT_BYTES`, 1 GiB by default), the hidden and
 MLP activations of one full prefill step, last-position logits, and 256 MiB of
-slack. For Inkling-2-Mini it is instead measured: 1 GiB, 0.5 MiB per token of a
+slack. For Inkling-2-Mini and Neutrino-2 it is instead measured: 1 GiB, 0.5 MiB per token of a
 full prefill step, and a buffer-cache limit of at most 256 MiB. The worker logs the result at startup, for example
 `native-mlx memory kv_pool=3.41GiB source=memory_utilization utilization=0.5 ...`.
 

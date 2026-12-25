@@ -74,8 +74,26 @@ class ArchitectureSpec:
     """Loader in the model module when weights require custom residency or SSD stores."""
     drafter_module_name: str | None = None
     """Module whose ``load_drafter`` opens the family's drafter checkpoints."""
+    config_loader_name: str | None = None
+    """Loader in the model module when ``config.json`` is not the full config."""
     step_memory: StepMemory | None = None
     """Replaces the estimate of activation memory where it does not fit."""
+
+    def load_config(self, model_path: Path, payload: dict[str, Any]) -> dict[str, Any]:
+        """Return the family's full raw configuration.
+
+        Args:
+            model_path: Local checkpoint directory.
+            payload: Parsed ``config.json``.
+
+        Raises:
+            ValueError: If the checkpoint's own configuration is unreadable.
+        """
+
+        if self.config_loader_name is None:
+            return payload
+        loader = getattr(_load_module(self.module_name), self.config_loader_name)
+        return loader(model_path)
 
     @cached_property
     def resolve(self) -> ArchitectureExecutionPlan:
@@ -169,6 +187,23 @@ def _load_module(module_name: str) -> Any:
 
     return importlib.import_module(module_name, __package__)
 
+
+def _inkling2_cache_geometry(config: Any) -> KVCacheGeometry:
+    return KVCacheGeometry(
+        num_layers=int(config.num_visits),
+        num_kv_heads=int(config.num_key_value_heads),
+        head_dim=int(config.head_dim),
+        dtype=_KV_DTYPES[config.kv_cache_dtype],
+        window_layer_indices=tuple(config.window_visits),
+        window_size=int(config.window_size),
+    )
+
+
+_INKLING2_STEP_MEMORY = StepMemory(
+    base_bytes=1024 * _MIB,
+    bytes_per_token=_MIB // 2,
+    buffer_cache_bytes=256 * _MIB,
+)
 
 _REGISTRY: dict[str, ArchitectureSpec] = {
     "Qwen2ForCausalLM": ArchitectureSpec(
@@ -276,23 +311,29 @@ _REGISTRY: dict[str, ArchitectureSpec] = {
         parse_config_name="parse_inkling2_config",
         weight_adapter_name="Inkling2PackAdapter",
         model_factory_name="build_inkling2_model",
-        cache_geometry_factory=lambda config: KVCacheGeometry(
-            num_layers=int(config.num_visits),
-            num_kv_heads=int(config.num_key_value_heads),
-            head_dim=int(config.head_dim),
-            dtype=_KV_DTYPES[config.kv_cache_dtype],
-            window_layer_indices=tuple(config.window_visits),
-            window_size=int(config.window_size),
-        ),
+        cache_geometry_factory=_inkling2_cache_geometry,
         supports_prefix_cache=False,
         cache_family="windowed",
         weight_index_loader_name="load_packed_weight_index",
         drafter_module_name=".models.inkling2_drafter",
-        step_memory=StepMemory(
-            base_bytes=1024 * _MIB,
-            bytes_per_token=_MIB // 2,
-            buffer_cache_bytes=256 * _MIB,
-        ),
+        step_memory=_INKLING2_STEP_MEMORY,
+    ),
+    "Neutrino2": ArchitectureSpec(
+        architecture_class="Neutrino2",
+        known_good_checkpoint="FermionResearch/Neutrino-2",
+        compatibility_probes=(),
+        module_name=".models.neutrino2",
+        parse_config_name="parse_inkling2_config",
+        weight_adapter_name="Neutrino2WeightAdapter",
+        model_factory_name="build_neutrino2_model",
+        cache_geometry_factory=_inkling2_cache_geometry,
+        supports_prefix_cache=False,
+        cache_family="windowed",
+        weight_index_loader_name="load_neutrino2_weight_index",
+        weight_loader_name="load_neutrino2_weights",
+        drafter_module_name=".models.inkling2_drafter",
+        config_loader_name="load_neutrino2_config",
+        step_memory=_INKLING2_STEP_MEMORY,
     ),
     "Qwen4MoeForConditionalGeneration": ArchitectureSpec(
         architecture_class="Qwen4MoeForConditionalGeneration",

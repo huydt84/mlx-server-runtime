@@ -529,6 +529,16 @@ def detect_native_architecture(model: str) -> NativeArchitecture:
             "unsupported_class",
             model,
         )
+    try:
+        payload = spec.load_config(path, payload)
+    except ValueError as exc:
+        raise _failure(
+            "INVALID_MODEL_CONFIG",
+            str(exc),
+            "artifact_validation",
+            "malformed_checkpoint",
+            str(path),
+        ) from exc
     return NativeArchitecture(model, path, name, payload, spec, spec.resolve)
 
 
@@ -545,6 +555,9 @@ def _load_tokenizer(model_path: Path) -> tuple[Any, Any, tuple[int, ...]]:
                 "malformed_checkpoint",
                 str(gguf_path),
             ) from exc
+    bare = _load_bare_tokenizer(model_path)
+    if bare is not None:
+        return bare
     required = ("tokenizer.json", "tokenizer_config.json")
     missing = [name for name in required if not (model_path / name).exists()]
     if missing:
@@ -581,6 +594,55 @@ def _load_tokenizer(model_path: Path) -> tuple[Any, Any, tuple[int, ...]]:
             value for value in generation_eos_token_ids(model_path) if value not in eos
         ]
     return wrapper, decode_target, tuple(eos)
+
+
+def _load_bare_tokenizer(
+    model_path: Path,
+) -> tuple[Any, Any, tuple[int, ...]] | None:
+    """Load a tokenizer whose settings live outside ``tokenizer_config.json``.
+
+    Returns:
+        The tokenizer as :func:`_load_tokenizer` returns it, or ``None`` unless
+        the checkpoint replaces ``tokenizer_config.json`` with a
+        ``chat_template.jinja`` and an ``eos_token_id`` in ``config.json``.
+    """
+
+    vocabulary = model_path / "tokenizer.json"
+    template = model_path / "chat_template.jinja"
+    if (model_path / "tokenizer_config.json").exists() or not (
+        vocabulary.exists() and template.exists()
+    ):
+        return None
+    try:
+        eos = json.loads((model_path / "config.json").read_text()).get("eos_token_id")
+    except (OSError, ValueError, AttributeError):
+        return None
+    if not isinstance(eos, int):
+        return None
+    try:
+        from mlx_lm.tokenizer_utils import BPEStreamingDetokenizer, TokenizerWrapper
+        from tokenizers import Tokenizer
+        from transformers import PreTrainedTokenizerFast
+
+        backend = Tokenizer.from_file(str(vocabulary))
+        tokenizer = PreTrainedTokenizerFast(
+            tokenizer_object=backend,
+            eos_token=backend.id_to_token(eos),
+            chat_template=template.read_text(encoding="utf-8"),
+            clean_up_tokenization_spaces=False,
+        )
+        wrapper = TokenizerWrapper(
+            tokenizer, BPEStreamingDetokenizer, eos_token_ids=[eos]
+        )
+    except Exception as exc:
+        raise _failure(
+            "TOKENIZER_LOAD_FAILED",
+            str(exc),
+            "prompt_tokenizer_readiness",
+            "malformed_checkpoint",
+            str(model_path),
+        ) from exc
+    return wrapper, tokenizer, (eos,)
 
 
 def resolve_model_path(model: str) -> Path:

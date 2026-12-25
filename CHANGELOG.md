@@ -6,6 +6,14 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- `FermionResearch/Neutrino-2` on native-mlx: its Apple silicon container, tiled
+  level and trellis weights, and speculative decoding with the Inkling-2-Mini
+  drafter.
+- Checkpoints without `tokenizer_config.json` load when they have a
+  `chat_template.jinja` and an `eos_token_id` in `config.json`.
+
 ## [0.6.0] - 2026-12-25
 
 ### Added

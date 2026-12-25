@@ -99,6 +99,10 @@ checkpoint = "shinmegamiboson/Inkling-2-Mini-LookAtMyQuant-5.4GB"
 [models.packed_large]
 checkpoint = "shinmegamiboson/Inkling-2-Mini-LookAtMyQuant-12.8GB"
 
+# Neutrino-2: the Inkling-2-Mini graph with tiled level and trellis weights.
+[models.packed_tiled]
+checkpoint = "FermionResearch/Neutrino-2"
+
 # These configurations pin the KV pool and the prefix-cache entry limit so
 # their results stay comparable across versions; native-mlx's own defaults size
 # both from the memory planner (see mail_native). 2 GiB holds ~14.5k tokens on
@@ -394,6 +398,15 @@ trials = 3
 runtime_configurations = ["packed"]
 diagnostics = []
 coverage = { packed_small = ["cold_prefill_2k_c1", "interactive_stream_c1", "decode_128_c1"] }
+
+# Neutrino-2 with and without the Inkling-2-Mini drafter. The drafter only runs
+# while one request decodes alone.
+[suites.tiled_weights]
+rounds = 2
+trials = 2
+runtime_configurations = ["packed", "packed_drafter"]
+diagnostics = []
+coverage = { packed_tiled = ["decode_128_c1", "interactive_stream_c1", "cold_prefill_2k_c1", "steady_short_c4"] }
 
 # Loyal-6GB (Qwen3.8-27B GGUF TQ1_0 + explicit-post Hadamard) served natively
 # through the overlap scheduler: covers interactive TTFT, 2K prefill, 128-token

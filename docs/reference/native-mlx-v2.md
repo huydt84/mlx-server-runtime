@@ -22,6 +22,7 @@ The registered architecture classes and their known-good checkpoints are:
 | `Lfm2MoeForCausalLM` | `mlx-community/LFM2.5-8B-A1B-MLX-4bit` |
 | `Qwen3_5ForConditionalGeneration` (dense, text only) | `prism-ml/Bonsai-27B-mlx-1bit`, `prism-ml/Ternary-Bonsai-2-27B-mlx-2bit`, `LoyalAI/loyal-6gb` (GGUF) |
 | `Inkling2LoopForConditionalGeneration` (LookAtMyQuant packs, text only) | `shinmegamiboson/Inkling-2-Mini-LookAtMyQuant-5.4GB`, `shinmegamiboson/Inkling-2-Mini-LookAtMyQuant-12.8GB` |
+| `Neutrino2` (Apple silicon container, text only) | `FermionResearch/Neutrino-2` |
 | `Qwen4MoeForConditionalGeneration` (text only, SSD Engram + budgeted MoE residency) | `unsloth/Qwen4-35B-A3B-MLX-4bit` |
 
 A checkpoint without `architectures` is matched by model type only where a
@@ -262,12 +263,43 @@ The bit layouts and decode kernels follow the reference runtime
 [lookatmyquant](https://github.com/ShinMegamiBoson/lookatmyquant) (MIT; its
 license is in `python/mlx_worker/native_mlx/kernels/LICENSE.lookatmyquant`).
 
+## Neutrino-2
+
+`Neutrino2` is Fermion Research's recompression of Inkling-2-Mini to 4.84 GB.
+It runs the same graph, windowed KV cache, chat format, and `inkling2` tool-call
+parser as the packs above; only the stored matrices differ. Download the whole
+repository, because the weights are in `neutrino-2-mac.weights` and not in
+safetensors files:
+
+```bash
+hf download FermionResearch/Neutrino-2
+mlx-air serve --model FermionResearch/Neutrino-2
+```
+
+- **Configuration** comes from the header of the container. The repository's
+  `config.json` names only the architecture and the end-of-turn token. A
+  repository without the container fails startup with `INVALID_MODEL_CONFIG`.
+- **Tokenizer**: the repository has no `tokenizer_config.json`. The worker then
+  builds the tokenizer from `tokenizer.json`, `chat_template.jinja`, and the
+  `eos_token_id` of `config.json`; without all three, startup fails with
+  `MISSING_TOKENIZER_ASSET` as for other models.
+- **Weights** stay packed in memory. `tiled_matmul` decodes 32-row tiles of 3 to
+  5-bit Gaussian levels (attention, frequent tokens) and of 1 to 2-bit trellis
+  codes (experts, rare tokens) while it multiplies
+  ([ADR-0020](../adr/0020-neutrino-2-tiled-weights.md)). Steps of at most 8
+  tokens compute exactly what one-token steps compute.
+- **Speculation** uses the Inkling-2-Mini drafter below. Fermion Research's own
+  draft head (`FermionResearch/Neutrino-2-Draft`) is not supported.
+
+Neutrino-2 is distributed under the Fermion Community License. Powered by
+Neutrino, Fermion Research.
+
 ## Speculative Decoding
 
 `mlx-air serve --drafter MODEL` (or `[worker] drafter`) loads a drafter that
 proposes tokens from the target's hidden states. The target checks the
 proposals in one step. It is supported for
-`Inkling2LoopForConditionalGeneration` with
+`Inkling2LoopForConditionalGeneration` and `Neutrino2` with
 `shinmegamiboson/Inkling-2-Mini-LookAtMyQuant-drafter`; a drafter for any other
 model, or a directory that is not a drafter, fails startup with
 `DRAFTER_UNSUPPORTED`, and the v1 backend rejects the setting. When the drafter
@@ -425,12 +457,12 @@ request totals.
 
 - The only registered production execution backend is currently `native-metal-paged-sdpa`.
 - Only explicitly implemented architecture classes are supported.
-- Hybrid models (LFM2-MoE, Qwen3.5, Qwen4-MoE) and Inkling-2-Mini run without a prefix cache.
+- Hybrid models (LFM2-MoE, Qwen3.5, Qwen4-MoE), Inkling-2-Mini, and Neutrino-2 run without a prefix cache.
 - Inkling-2-Mini rounds its packed inputs to float16 and its message gates to
   bfloat16, like the reference runtime. Expert routing can flip on near-ties,
   so logits depend slightly on step shape and greedy text can differ with
   batching or prompt chunking. Speculation does not change greedy text.
-- Inkling-2-Mini serves text only, and `ModelDiagnostics.forward_token_ids` is
+- Inkling-2-Mini and Neutrino-2 serve text only, and `ModelDiagnostics.forward_token_ids` is
   not available for it.
 - Qwen3.5 mixture-of-experts checkpoints and the Qwen3.5 vision tower are not
   implemented.

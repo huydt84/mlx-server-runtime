@@ -95,7 +95,7 @@ def write_pack(path: Path, seed: int = 0) -> None:
         _write_layer(path, rng, layer)
     _write_buckets(path, rng, "embed", [("lm6", 128), ("rtr4", 128)], VOCAB)
     _write_buckets(path, rng, "head", [("lm8", 128), ("rtr2", OUTPUT - 128)], OUTPUT)
-    mx.save_safetensors(str(path / "steering.safetensors"), _steering(rng))
+    mx.save_safetensors(str(path / "steering.safetensors"), steering_tensors(rng))
 
 
 def write_drafter(path: Path, seed: int = 1) -> None:
@@ -240,32 +240,36 @@ def _write_buckets(
     _json(path / f"{part}_meta.json", meta)
 
 
-def _steering(rng: np.random.Generator) -> dict[str, mx.array]:
+def steering_tensors(
+    rng: np.random.Generator, hidden: int = HIDDEN, head_dim: int = HEAD_DIM
+) -> dict[str, mx.array]:
+    """Return the unquantized tensors of the tiny graph."""
+
     tensors = {
-        "model.final_input.query": _normal(rng, HIDDEN),
-        "model.message_input.query": _normal(rng, len(LOOP), 4, HIDDEN),
-        "model.embed_tokens.embed_norm.weight": mx.ones((HIDDEN,)),
-        "model.norm.weight": mx.ones((HIDDEN,)),
+        "model.final_input.query": _normal(rng, hidden),
+        "model.message_input.query": _normal(rng, len(LOOP), 4, hidden),
+        "model.embed_tokens.embed_norm.weight": mx.ones((hidden,)),
+        "model.norm.weight": mx.ones((hidden,)),
         "model.visual.patch.weight": _normal(rng, 2, 2),
     }
-    kv = KV_HEADS * HEAD_DIM
+    kv = KV_HEADS * head_dim
     for layer in range(LAYERS):
         sliding = layer in WINDOW_LAYERS
         prefix = f"model.layers.{layer}"
         values = {
-            "mlp.gate.weight": _normal(rng, EXPERTS, HIDDEN),
+            "mlp.gate.weight": _normal(rng, EXPERTS, hidden),
             "mlp.gate.e_score_correction_bias": _normal(rng, EXPERTS) * 0.05,
-            "mlp_input.query": _normal(rng, HIDDEN),
-            "post_attention_convolution.conv1d.weight": _normal(rng, HIDDEN, 1, 4),
-            "post_mlp_convolution.conv1d.weight": _normal(rng, HIDDEN, 1, 4),
-            "post_attention_layernorm.weight": mx.ones((HIDDEN,)),
-            "self_attn.q_proj.norm.scale": mx.ones((HEADS, HEAD_DIM)),
+            "mlp_input.query": _normal(rng, hidden),
+            "post_attention_convolution.conv1d.weight": _normal(rng, hidden, 1, 4),
+            "post_mlp_convolution.conv1d.weight": _normal(rng, hidden, 1, 4),
+            "post_attention_layernorm.weight": mx.ones((hidden,)),
+            "self_attn.q_proj.norm.scale": mx.ones((HEADS, head_dim)),
             "self_attn.relative_position_bias.norm.scale": mx.ones((HEADS, REL_DIM)),
             "self_attn.relative_position_bias.proj": _normal(rng, REL_DIM, 32),
-            "self_attn.sink_proj.weight": _normal(rng, HEADS, HIDDEN) * 0.1,
+            "self_attn.sink_proj.weight": _normal(rng, HEADS, hidden) * 0.1,
         }
         if layer:
-            shape = (HIDDEN,) if sliding else (3, HIDDEN)
+            shape = (hidden,) if sliding else (3, hidden)
             values["attention_input.query"] = _normal(rng, *shape)
         for kind in ("k", "v"):
             name = f"self_attn.{kind}_proj.sconv"
@@ -274,20 +278,20 @@ def _steering(rng: np.random.Generator) -> dict[str, mx.array]:
             else:
                 values[f"{name}.static_weight"] = _normal(rng, 4, kv)
                 values[f"{name}.weight_proj.weight"] = (
-                    _normal(rng, KV_HEADS * 4, HIDDEN) * 0.1
+                    _normal(rng, KV_HEADS * 4, hidden) * 0.1
                 )
         if sliding:
             norms = ("input_layernorm",)
         else:
             norms = ("q_input_layernorm", "k_input_layernorm", "v_input_layernorm")
-        values.update({f"{name}.weight": mx.ones((HIDDEN,)) for name in norms})
+        values.update({f"{name}.weight": mx.ones((hidden,)) for name in norms})
         if layer in LOOP:
             for gate in ("q", "k", "v", "mlp"):
                 name = f"{gate}_message_gate"
-                values[f"{name}.down_proj.weight"] = _normal(rng, GATE_RANK, 2 * HIDDEN)
+                values[f"{name}.down_proj.weight"] = _normal(rng, GATE_RANK, 2 * hidden)
                 for half in ("forget", "message"):
                     values[f"{name}.{half}_gate_proj.weight"] = (
-                        _normal(rng, HIDDEN, GATE_RANK) * 0.1
+                        _normal(rng, hidden, GATE_RANK) * 0.1
                     )
         tensors.update({f"{prefix}.{name}": value for name, value in values.items()})
     return tensors

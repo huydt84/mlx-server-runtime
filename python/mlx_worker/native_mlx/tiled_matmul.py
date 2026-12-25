@@ -1,0 +1,549 @@
+"""Matrix products with weights stored as interleaved 32-row tiles.
+
+The kernel sources are ``kernels/tiled_matmul.metal`` and
+``kernels/block_rotation.metal``.
+
+A tile holds 32 rows whose code bytes are interleaved, so one SIMD group reads
+a whole tile with one row per lane and no gather. A tile stores either indices
+into fixed Gaussian Lloyd-Max levels (3 to 5 bits per weight) or tail-biting
+trellis streams that spend 4 to 8 bits on four weights. The kernels decode 64
+columns at a time while they multiply; weights are never expanded.
+
+Steps of at most eight tokens run the same per-row arithmetic for every token
+count, so their results do not depend on how tokens are grouped into steps.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Sequence
+from dataclasses import dataclass
+from functools import lru_cache
+from typing import Any
+
+import mlx.core as mx
+
+from .metal_source import metal_header
+from .packed_matmul import ExpertPlan
+
+LEVELS3, LEVELS4, LEVELS5 = range(3)
+TRELLIS_BITS = (4, 5, 6, 7, 8)
+"""Bits per symbol of four weights; a trellis format's id is its bit count."""
+
+TILE_ROWS = 32
+STREAM_COLUMNS = 576
+"""Columns covered by one tail-biting trellis stream."""
+
+_LEVEL_BITS = {LEVELS3: 3, LEVELS4: 4, LEVELS5: 5}
+_LEVEL_GROUP = {LEVELS3: 128, LEVELS4: 128, LEVELS5: 64}
+_CODE_ALIGNMENT = 64
+_MAX_ROW_TOKENS = 8
+_BLOCKED_TOKENS = 32
+_ROTATION_SIMDGROUPS = 3
+_ROTATION_THREADS = _ROTATION_SIMDGROUPS * 32
+_PLAIN, _SIGMOID, _SOFT = range(3)
+
+_DENSE_SOURCE = """
+    threadgroup half4 staged[MAX_TOKENS > 8 ? 512 : 1];
+    mlx_air::tiled_dense<FORMATS, N, MAX_TOKENS>(
+        reinterpret_cast<const device uchar*>(codes), scales, descriptors,
+        reinterpret_cast<const device char4*>(book), x, meta, y,
+        reinterpret_cast<threadgroup half*>(staged),
+        threadgroup_position_in_grid.x, threadgroup_position_in_grid.y,
+        thread_index_in_simdgroup);
+"""
+
+_EXPERT_SOURCE = """
+    threadgroup half4 staged[MAX_TOKENS > 8 ? 512 : 1];
+    mlx_air::tiled_expert<FORMATS, N, MAX_TOKENS, SIDE>(
+        reinterpret_cast<const device uchar*>(codes), scales, layout,
+        reinterpret_cast<const device char4*>(book), x, experts, order, units,
+        units_shape[0], meta, y, reinterpret_cast<threadgroup half*>(staged),
+        threadgroup_position_in_grid.x, threadgroup_position_in_grid.y,
+        thread_index_in_simdgroup);
+"""
+
+_ROTATE_SOURCE = """
+    constexpr uint WIDTH = A * B;
+    uint tokens = x_shape[1];
+    uint index = threadgroup_position_in_grid.x;
+    uint row = (index / tokens) * tokens + index % tokens;
+    threadgroup float staged[INPUT == mlx_air::ROTATE_PLAIN ? 1 : WIDTH];
+    mlx_air::RotationSource<INPUT, WIDTH, X> source{
+        x + ulong(row) * (INPUT == mlx_air::ROTATE_SOFT ? 2 * WIDTH : WIDTH),
+        gate + ulong(index % tokens) * gate_layout[0] + gate_layout[1],
+        signs, float2(caps[0], caps[1])};
+    mlx_air::rotate_blocks<INPUT, A, B, SIMDGROUPS, RAW>(
+        source, factor, y + ulong(index) * WIDTH, raw + ulong(index) * WIDTH, staged,
+        simdgroup_index_in_threadgroup, thread_index_in_simdgroup);
+"""
+
+
+@dataclass(frozen=True)
+class TiledMatrix:
+    """One tiled matrix of a dense bank.
+
+    Attributes:
+        fmt: ``LEVELS*`` or a member of :data:`TRELLIS_BITS`.
+        rows: Rows, a multiple of 32.
+        codes: ``uint8`` codes.
+        scales: Float16 scales: per tile, column group and row for level
+            formats, per row for trellis formats.
+        input_index: Input the matrix multiplies.
+    """
+
+    fmt: int
+    rows: int
+    codes: mx.array
+    scales: mx.array
+    input_index: int = 0
+
+
+def tile_bytes(fmt: int, input_width: int) -> int:
+    """Return the code bytes of one tile."""
+
+    if fmt in TRELLIS_BITS:
+        return input_width * fmt
+    return input_width * _LEVEL_BITS[fmt] * TILE_ROWS // 8
+
+
+def _scales_per_tile(fmt: int, input_width: int) -> int:
+    if fmt in TRELLIS_BITS:
+        return TILE_ROWS
+    return input_width // _LEVEL_GROUP[fmt] * TILE_ROWS
+
+
+def _check_width(fmt: int, input_width: int) -> None:
+    unit = STREAM_COLUMNS if fmt in TRELLIS_BITS else 128
+    if input_width <= 0 or input_width % unit:
+        raise ValueError(f"tiled width {input_width} must be a multiple of {unit}")
+
+
+def _row_tokens(tokens: int) -> int:
+    return 1 << (tokens - 1).bit_length()
+
+
+class TiledBank:
+    """Tiled matrices that share an input width, multiplied in one launch."""
+
+    def __init__(
+        self,
+        input_width: int,
+        matrices: Sequence[TiledMatrix],
+        book: mx.array,
+    ):
+        """Assemble the bank; output columns follow the order of ``matrices``.
+
+        Args:
+            input_width: Columns of every matrix.
+            matrices: Matrices to concatenate.
+            book: ``(1024, 4)`` int8 trellis codebook.
+
+        Raises:
+            ValueError: If a matrix does not hold whole tiles.
+        """
+
+        self.input_width = input_width
+        self.book = book
+        self.formats = 0
+        self.output_rows = 0
+        codes: list[mx.array] = []
+        scales: list[mx.array] = []
+        descriptors: list[tuple[int, ...]] = []
+        code_offset = scale_offset = 0
+        for matrix in matrices:
+            _check_width(matrix.fmt, input_width)
+            size = tile_bytes(matrix.fmt, input_width)
+            scale_size = _scales_per_tile(matrix.fmt, input_width)
+            tiles = matrix.rows // TILE_ROWS
+            if (
+                matrix.rows % TILE_ROWS
+                or matrix.codes.size != tiles * size
+                or matrix.scales.size != tiles * scale_size
+            ):
+                raise ValueError(
+                    f"tiled matrix of {matrix.rows} rows by {input_width} columns "
+                    "does not hold whole tiles"
+                )
+            descriptors += [
+                (
+                    matrix.fmt,
+                    (code_offset + tile * size) // _CODE_ALIGNMENT,
+                    scale_offset + tile * scale_size,
+                    self.output_rows + tile * TILE_ROWS,
+                    matrix.input_index,
+                )
+                for tile in range(tiles)
+            ]
+            codes.append(matrix.codes.reshape(-1))
+            scales.append(matrix.scales.reshape(-1))
+            code_offset += tiles * size
+            scale_offset += tiles * scale_size
+            self.output_rows += matrix.rows
+            self.formats |= 1 << matrix.fmt
+        self.tiles = len(descriptors)
+        self.codes = mx.concatenate(codes)
+        self.scales = mx.concatenate(scales)
+        self.descriptors = mx.array(descriptors, dtype=mx.uint32).reshape(-1)
+
+    def arrays(self) -> list[mx.array]:
+        """Return the arrays the bank keeps alive."""
+
+        return [self.codes, self.scales, self.descriptors, self.book]
+
+    def __call__(self, x: mx.array) -> mx.array:
+        """Multiply every matrix with its input.
+
+        Args:
+            x: ``(inputs, tokens, input_width)`` float16 rotated inputs.
+
+        Returns:
+            ``(tokens, output_rows)`` float32 products.
+        """
+
+        tokens = int(x.shape[1])
+        max_tokens = (
+            _BLOCKED_TOKENS if tokens > _MAX_ROW_TOKENS else _row_tokens(tokens)
+        )
+        units = math.ceil(tokens / max_tokens)
+        return _dense_kernel()(
+            inputs=[
+                self.codes,
+                self.scales,
+                self.descriptors,
+                self.book,
+                x,
+                _meta(tokens, self.output_rows, self.tiles),
+            ],
+            template=[
+                ("FORMATS", self.formats),
+                ("N", self.input_width),
+                ("MAX_TOKENS", max_tokens),
+            ],
+            grid=(units * TILE_ROWS, self.tiles, 1),
+            threadgroup=(TILE_ROWS, 1, 1),
+            output_shapes=[(tokens, self.output_rows)],
+            output_dtypes=[mx.float32],
+        )[0]
+
+
+class TiledExperts:
+    """One trellis-coded matrix per expert, each with its own bit count."""
+
+    def __init__(
+        self,
+        input_width: int,
+        rows: int,
+        codes: mx.array,
+        scales: mx.array,
+        layout: mx.array,
+        side: int,
+        book: mx.array,
+    ):
+        """Validate one side of a layer's experts.
+
+        Args:
+            input_width: Columns of every expert matrix.
+            rows: Rows of every expert matrix.
+            codes: ``uint8`` codes of all experts.
+            scales: ``(experts, rows)`` float16 scales.
+            layout: ``(experts, 4)`` uint32 bits of both sides, then byte
+                offsets of both sides.
+            side: Side of ``layout`` this matrix belongs to.
+            book: ``(1024, 4)`` int8 trellis codebook.
+
+        Raises:
+            ValueError: If the layout names bytes outside ``codes`` or an
+                unknown bit count.
+        """
+
+        _check_width(TRELLIS_BITS[0], input_width)
+        experts = int(layout.shape[0])
+        if rows % TILE_ROWS or tuple(scales.shape) != (experts, rows):
+            raise ValueError("expert scales do not match the experts")
+        self.formats = 0
+        for record in layout.tolist():
+            bits, offset = record[side], record[2 + side]
+            if bits not in TRELLIS_BITS:
+                raise ValueError(f"unknown expert bit count {bits}")
+            end = offset + rows // TILE_ROWS * tile_bytes(bits, input_width)
+            if end > codes.size or offset % 16:
+                raise ValueError("expert codes lie outside the payload")
+            self.formats |= 1 << bits
+        self.input_width = input_width
+        self.output_rows = rows
+        self.codes = codes
+        self.scales = scales
+        self.layout = layout
+        self.side = side
+        self.book = book
+
+    def arrays(self) -> list[mx.array]:
+        """Return the arrays the experts keep alive."""
+
+        return [self.codes, self.scales, self.layout, self.book]
+
+    def __call__(
+        self, x: mx.array, experts: mx.array, plan: ExpertPlan, *, x_div: int
+    ) -> mx.array:
+        """Multiply each slot's input with that slot's expert.
+
+        Args:
+            x: ``(slots / x_div, input_width)`` float16 rotated inputs.
+            experts: ``(slots,)`` uint32 expert per slot.
+            plan: Grouping of ``experts``.
+            x_div: Consecutive slots that share one input row.
+
+        Returns:
+            ``(slots, output_rows)`` float32 products.
+        """
+
+        slots = int(experts.shape[0])
+        return _expert_kernel()(
+            inputs=[
+                self.codes,
+                self.scales,
+                self.layout,
+                self.book,
+                x,
+                experts,
+                plan.order,
+                plan.units,
+                _meta(slots, self.output_rows, x_div),
+            ],
+            template=[
+                ("FORMATS", self.formats),
+                ("N", self.input_width),
+                ("MAX_TOKENS", plan.max_tokens),
+                ("SIDE", self.side),
+            ],
+            grid=(plan.unit_count * TILE_ROWS, self.output_rows // TILE_ROWS, 1),
+            threadgroup=(TILE_ROWS, 1, 1),
+            output_shapes=[(slots, self.output_rows)],
+            output_dtypes=[mx.float32],
+        )[0]
+
+
+class BlockRotation:
+    """Rotation ``(Q kron H / sqrt(A)) (signs * x)`` of ``B`` blocks of ``A``.
+
+    ``H`` is the Sylvester matrix of size ``A`` and ``Q`` an orthogonal
+    ``(B, B)`` matrix stored with the weights.
+    """
+
+    def __init__(self, signs: mx.array, factor: mx.array):
+        """Validate a rotation.
+
+        Args:
+            signs: ``(A * B,)`` signs.
+            factor: ``(B, B)`` orthogonal matrix.
+
+        Raises:
+            ValueError: If the block length is not a power of two of at least 32.
+        """
+
+        self.blocks = int(factor.shape[0])
+        width = int(signs.size)
+        self.length = width // self.blocks
+        if (
+            self.length * self.blocks != width
+            or self.length < 32
+            or self.length & (self.length - 1)
+        ):
+            raise ValueError(f"cannot rotate width {width} in {self.blocks} blocks")
+        self.signs = signs.astype(mx.float32)
+        self.factor = factor.astype(mx.float32) / math.sqrt(self.length)
+
+    def arrays(self) -> list[mx.array]:
+        """Return the arrays the rotation keeps alive."""
+
+        return [self.signs, self.factor]
+
+    def __call__(
+        self,
+        x: mx.array,
+        *,
+        gate: tuple[mx.array, int] | None = None,
+        soft_caps: mx.array | None = None,
+        keep_input: bool = False,
+    ) -> tuple[mx.array, mx.array | None]:
+        """Rotate inputs, optionally gating them first.
+
+        Args:
+            x: ``(sources, tokens, width)`` float32 inputs; twice the width with
+                ``soft_caps``.
+            gate: ``(tokens, columns)`` float32 array and the first of the
+                columns whose sigmoid scales the input.
+            soft_caps: Caps of a soft gate, as in ``rotation.rotate_packed``.
+            keep_input: Also return the gated input before rotation.
+
+        Returns:
+            ``(sources, tokens, width)`` float16 rotated inputs, and the
+            float32 gated inputs or ``None``.
+        """
+
+        width = self.blocks * self.length
+        sources, tokens = int(x.shape[0]), int(x.shape[1])
+        mode = (
+            _SIGMOID if gate is not None else _SOFT if soft_caps is not None else _PLAIN
+        )
+        gates, start = (x, 0) if gate is None else gate
+        rotated, raw = _rotate_kernel()(
+            inputs=[
+                x,
+                gates,
+                self.signs,
+                self.factor,
+                _meta(0 if gate is None else int(gates.shape[1]), start),
+                _NO_CAPS if soft_caps is None else soft_caps,
+            ],
+            template=[
+                ("INPUT", mode),
+                ("A", self.length),
+                ("B", self.blocks),
+                ("SIMDGROUPS", _ROTATION_SIMDGROUPS),
+                ("RAW", keep_input),
+                ("X", x.dtype),
+            ],
+            grid=(sources * tokens * _ROTATION_THREADS, 1, 1),
+            threadgroup=(_ROTATION_THREADS, 1, 1),
+            output_shapes=[
+                (sources, tokens, width),
+                (sources, tokens, width) if keep_input else (1,),
+            ],
+            output_dtypes=[mx.float16, mx.float32],
+        )
+        return rotated, raw if keep_input else None
+
+    def inverse(self, y: mx.array) -> mx.array:
+        """Return ``(rows, width)`` vectors in the unrotated basis."""
+
+        blocks = y.astype(mx.float32).reshape(-1, self.blocks, self.length)
+        restored = self.factor.T @ blocks @ sylvester(self.length)
+        return restored.reshape(y.shape) * self.signs
+
+
+_NO_CAPS = mx.ones((2,), dtype=mx.float32)
+
+
+@lru_cache(maxsize=8)
+def sylvester(size: int) -> mx.array:
+    """Return the unscaled Sylvester Hadamard matrix of a power-of-two size."""
+
+    matrix = mx.ones((1, 1), dtype=mx.float32)
+    while int(matrix.shape[0]) < size:
+        matrix = mx.concatenate(
+            [
+                mx.concatenate([matrix, matrix], axis=1),
+                mx.concatenate([matrix, -matrix], axis=1),
+            ]
+        )
+    return matrix
+
+
+@lru_cache(maxsize=256)
+def _meta(*values: int) -> mx.array:
+    return mx.array(values, dtype=mx.uint32)
+
+
+@lru_cache(maxsize=1)
+def _dense_kernel() -> Any:
+    return mx.fast.metal_kernel(
+        name="native_tiled_dense",
+        input_names=["codes", "scales", "descriptors", "book", "x", "meta"],
+        output_names=["y"],
+        source=_DENSE_SOURCE,
+        header=metal_header("tiled_matmul.metal"),
+    )
+
+
+@lru_cache(maxsize=1)
+def _expert_kernel() -> Any:
+    return mx.fast.metal_kernel(
+        name="native_tiled_expert",
+        input_names=[
+            "codes",
+            "scales",
+            "layout",
+            "book",
+            "x",
+            "experts",
+            "order",
+            "units",
+            "meta",
+        ],
+        output_names=["y"],
+        source=_EXPERT_SOURCE,
+        header=metal_header("tiled_matmul.metal"),
+    )
+
+
+@lru_cache(maxsize=1)
+def _rotate_kernel() -> Any:
+    return mx.fast.metal_kernel(
+        name="native_rotate_blocks",
+        input_names=["x", "gate", "signs", "factor", "gate_layout", "caps"],
+        output_names=["y", "raw"],
+        source=_ROTATE_SOURCE,
+        header=metal_header("block_rotation.metal"),
+    )
+
+
+_EMBEDDING_INPUTS = (
+    "tokens",
+    "tiers",
+    "rows",
+    "codes4",
+    "scales4",
+    "codes3",
+    "scales3",
+    "streams",
+    "stream_scales",
+    "plain",
+    "book",
+)
+
+_EMBEDDING_SOURCE = """
+    mlx_air::tiled_embedding<N>(
+        tokens, tiers, rows, codes4, scales4, codes3, scales3, streams, stream_scales,
+        plain, reinterpret_cast<const device char4*>(book), y,
+        thread_position_in_grid.y, thread_position_in_grid.x);
+"""
+
+
+@lru_cache(maxsize=1)
+def _embedding_kernel() -> Any:
+    return mx.fast.metal_kernel(
+        name="native_tiled_embedding",
+        input_names=list(_EMBEDDING_INPUTS),
+        output_names=["y"],
+        source=_EMBEDDING_SOURCE,
+        header=metal_header("tiled_matmul.metal"),
+    )
+
+
+def decode_embedding(
+    tokens: mx.array, tables: dict[str, mx.array], width: int
+) -> mx.array:
+    """Decode embedding rows stored in frequency tiers.
+
+    Args:
+        tokens: ``(count,)`` token ids.
+        tables: ``tiers`` and ``rows`` per token, the 4-bit, 3-bit, trellis and
+            plain rows with their scales, and the trellis ``book``.
+        width: Columns of a row.
+
+    Returns:
+        ``(count, width)`` float32 rows in the stored basis.
+    """
+
+    count = int(tokens.shape[0])
+    inputs = {"tokens": tokens.astype(mx.uint32), **tables}
+    return _embedding_kernel()(
+        inputs=[inputs[name] for name in _EMBEDDING_INPUTS],
+        template=[("N", width)],
+        grid=(width // 4, count, 1),
+        threadgroup=(min(width // 4, 64), 1, 1),
+        output_shapes=[(count, width)],
+        output_dtypes=[mx.float32],
+    )[0]

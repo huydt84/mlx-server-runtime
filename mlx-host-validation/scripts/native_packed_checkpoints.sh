@@ -3,7 +3,7 @@
 # native-v2 packed-checkpoint host-only validation for this repository.
 # Run this on an Apple Silicon Mac with Metal available.
 #
-# LookAtMyQuant packs have no mlx_lm reference, so this script checks that the
+# LookAtMyQuant packs and Neutrino-2 have no mlx_lm reference, so this script checks that the
 # native graph agrees with itself across step shapes, answers a question with a
 # known answer, bounds the sliding-window pages, and rejects other layouts. It
 # also requires a speculative run to return the tokens of a plain run.
@@ -38,7 +38,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 PYTHON_DIR="$ROOT/python"
 # shellcheck source=lib/cli.sh
 source "$ROOT/mlx-host-validation/scripts/lib/cli.sh"
-cli_describe "Validate native serving of LookAtMyQuant packed checkpoints: step-shape consistency, window pages, layout rejection, and speculation."
+cli_describe "Validate native serving of packed Inkling-2-Mini and Neutrino-2 checkpoints: step-shape consistency, window pages, layout rejection, and speculation."
 cli_option CHECKPOINT --checkpoint MLX_PACKED_CHECKPOINTS_CHECKPOINT string \
     "shinmegamiboson/Inkling-2-Mini-LookAtMyQuant-5.4GB" "Packed checkpoint: a cached repository or a local directory."
 cli_option DRAFTER --drafter MLX_PACKED_CHECKPOINTS_DRAFTER string \
@@ -50,6 +50,7 @@ cli_option TOKENS --tokens MLX_PACKED_CHECKPOINTS_TOKENS int 64 \
 cli_option SKIP_SYNC --skip-sync MLX_PACKED_CHECKPOINTS_SKIP_SYNC bool 0 \
     "Skip uv sync; reuse the existing Python environment."
 cli_example "bash mlx-host-validation/scripts/native_packed_checkpoints.sh --skip-sync --drafter ''"
+cli_example "bash mlx-host-validation/scripts/native_packed_checkpoints.sh --checkpoint FermionResearch/Neutrino-2"
 cli_parse "$@"
 
 if [[ "$(uname -m)" != "arm64" ]]; then

@@ -16,7 +16,7 @@ The graph follows the reference runtime published with the packs
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from functools import partial
 from typing import Any
@@ -58,6 +58,7 @@ _GATE_DTYPE = mx.bfloat16
 _FUSED_GATE_TOKENS = 32
 _ROW_PRODUCT_TOKENS = 16
 _VISITS_PER_LAUNCH = 12
+_PROJECTIONS = ("q", "k", "v", "rel", "gate")
 _GATES = ("q_message_gate", "k_message_gate", "v_message_gate", "mlp_message_gate")
 
 
@@ -189,7 +190,9 @@ def parse_inkling2_config(payload: dict[str, Any]) -> Inkling2Config:
     return config
 
 
-def _rms_norm(x: mx.array, weight: mx.array | None = None) -> mx.array:
+def rms_norm(x: mx.array, weight: mx.array | None = None) -> mx.array:
+    """Normalize the last axis to unit RMS and scale it by ``weight``."""
+
     return mx.fast.rms_norm(x, weight, 1e-6)
 
 
@@ -200,7 +203,9 @@ def _blend(hidden: mx.array, message: mx.array, forget: mx.array, keep: mx.array
     return (1.0 - forget) * hidden + keep * message
 
 
-def _small_product(x: mx.array, weight: mx.array) -> mx.array:
+def small_product(x: mx.array, weight: mx.array) -> mx.array:
+    """Return ``x @ weight.T``, identical for every short step's token count."""
+
     if int(x.shape[0]) <= _ROW_PRODUCT_TOKENS:
         return row_products(x, weight)
     return x @ weight.T
@@ -226,17 +231,22 @@ class MessageGates:
 
         if int(messages.shape[1]) <= _FUSED_GATE_TOKENS:
             return blend_messages(hidden, messages, self.down, self.up)
-        normed = _rms_norm(hidden)
+        normed = rms_norm(hidden)
         if int(hidden.shape[0]) != int(messages.shape[0]):
             normed = mx.broadcast_to(normed, messages.shape)
-        joined = mx.concatenate([normed, _rms_norm(messages)], axis=-1)
+        joined = mx.concatenate([normed, rms_norm(messages)], axis=-1)
         gate = joined.astype(_GATE_DTYPE) @ self.down
         forget, keep = mx.split(gate @ self.up, 2, axis=-1)
         return _blend(hidden, messages, forget, keep)
 
 
-class _Weights:
-    """Mapped tensors, handed out once so their buffers can be released."""
+class Weights:
+    """Mapped tensors, handed out once so their buffers can be released.
+
+    Subclasses build the modules whose storage depends on the checkpoint format:
+    ``projections``, ``output``, ``expert_sides``, ``router_bias``, ``embedding``,
+    and ``head``.
+    """
 
     def __init__(self, weights: list[tuple[str, mx.array]]):
         self._tensors = dict(weights)
@@ -257,6 +267,40 @@ class _Weights:
 
     def peek(self, name: str) -> mx.array:
         return self._tensors[name]
+
+    def router_bias(self, layer: int) -> mx.array:
+        return self.take(
+            f"model.layers.{layer}.mlp.gate.e_score_correction_bias", mx.float32
+        )
+
+    def projections(self, config: Inkling2Config, layer: int) -> Any:
+        raise NotImplementedError
+
+    def output(self, config: Inkling2Config, layer: int) -> Any:
+        raise NotImplementedError
+
+    def expert_sides(self, config: Inkling2Config, layer: int) -> tuple[Any, Any]:
+        raise NotImplementedError
+
+    def embedding(self, config: Inkling2Config) -> Any:
+        raise NotImplementedError
+
+    def head(self, config: Inkling2Config) -> Any:
+        raise NotImplementedError
+
+
+class PackWeights(Weights):
+    """Tensors of a LookAtMyQuant pack."""
+
+    def __init__(self, weights: list[tuple[str, mx.array]]):
+        super().__init__(weights)
+        tables = {
+            fmt: self.take(f"tables.{fmt}")
+            for fmt in FORMAT_IDS
+            if self.has(f"tables.{fmt}")
+        }
+        self.luts = build_trellis_luts(tables)
+        mx.eval(self.luts)
 
     def formats(self, prefix: str) -> list[str]:
         """Return the formats stored under ``prefix.{format}.codes``."""
@@ -282,6 +326,43 @@ class _Weights:
     def signs(self, name: str) -> mx.array:
         return self.take(name, mx.float32)
 
+    def projections(self, config: Inkling2Config, layer: int) -> Any:
+        heads, kv_heads = config.num_attention_heads, config.num_key_value_heads
+        query_width = heads * config.head_dim
+        kv_width = kv_heads * config.head_dim
+        return PackedProjections(
+            self,
+            [f"layers.{layer}.linear.{name}" for name in _PROJECTIONS],
+            (query_width, kv_width, kv_width, heads * config.rel_dim, query_width),
+            config.hidden_size,
+            self.luts,
+            inputs=(0, 1, 2, 0, 0),
+        )
+
+    def output(self, config: Inkling2Config, layer: int) -> Any:
+        return PackedProjections(
+            self,
+            [f"layers.{layer}.linear.o"],
+            (config.hidden_size,),
+            config.num_attention_heads * config.head_dim,
+            self.luts,
+            inputs=(0,),
+        )
+
+    def expert_sides(self, config: Inkling2Config, layer: int) -> tuple[Any, Any]:
+        prefix = f"layers.{layer}.experts"
+        hidden, width = config.hidden_size, config.intermediate_size
+        return (
+            PackedExperts(self, f"{prefix}.gu", 2 * width, hidden, self.luts),
+            PackedExperts(self, f"{prefix}.dn", hidden, width, self.luts),
+        )
+
+    def embedding(self, config: Inkling2Config) -> Any:
+        return Inkling2Embedding(config, self, self.luts)
+
+    def head(self, config: Inkling2Config) -> Any:
+        return Inkling2Head(config, self, self.luts)
+
 
 class PackedProjections:
     """Packed matrices that share an input width, each with its own rotation.
@@ -293,7 +374,7 @@ class PackedProjections:
 
     def __init__(
         self,
-        weights: _Weights,
+        weights: PackWeights,
         prefixes: Sequence[str],
         widths: Sequence[int],
         input_width: int,
@@ -359,7 +440,7 @@ class PackedExperts:
 
     def __init__(
         self,
-        weights: _Weights,
+        weights: PackWeights,
         prefix: str,
         rows: int,
         input_width: int,
@@ -430,30 +511,14 @@ class PackedExperts:
 class Inkling2Experts:
     """Sigmoid-routed mixture of packed experts."""
 
-    def __init__(
-        self, config: Inkling2Config, weights: _Weights, layer: int, luts: mx.array
-    ):
+    def __init__(self, config: Inkling2Config, weights: Weights, layer: int):
         self.config = config
-        prefix = f"model.layers.{layer}.mlp.gate"
-        self.router = weights.take(f"{prefix}.weight", mx.float32)
-        self.bias = weights.take(f"{prefix}.e_score_correction_bias", mx.float32)
+        self.router = weights.take(f"model.layers.{layer}.mlp.gate.weight", mx.float32)
+        self.bias = weights.router_bias(layer)
         self.soft_caps = mx.array(
             (config.gate_softcap, config.up_softcap), dtype=mx.float32
         )
-        self.gate_up = PackedExperts(
-            weights,
-            f"layers.{layer}.experts.gu",
-            2 * config.intermediate_size,
-            config.hidden_size,
-            luts,
-        )
-        self.down = PackedExperts(
-            weights,
-            f"layers.{layer}.experts.dn",
-            config.hidden_size,
-            config.intermediate_size,
-            luts,
-        )
+        self.gate_up, self.down = weights.expert_sides(config, layer)
 
     def arrays(self) -> list[mx.array]:
         """Return the arrays the experts keep alive."""
@@ -486,18 +551,13 @@ class Inkling2Experts:
 class Inkling2Layer:
     """One physical layer, shared by every pass that visits it."""
 
-    def __init__(
-        self, config: Inkling2Config, weights: _Weights, layer: int, luts: mx.array
-    ):
+    def __init__(self, config: Inkling2Config, weights: Weights, layer: int):
         self.config = config
         self.layer = layer
         self.sliding = layer in config.window_layers
         self.starts_block = layer % config.block_layers == 0
         prefix = f"model.layers.{layer}"
         hidden = config.hidden_size
-        heads, kv_heads = config.num_attention_heads, config.num_key_value_heads
-        query_width = heads * config.head_dim
-        kv_width = kv_heads * config.head_dim
 
         def take(name: str) -> mx.array:
             return weights.take(f"{prefix}.{name}", mx.float32)
@@ -546,20 +606,9 @@ class Inkling2Layer:
                 for name in _GATES
             ]
             self.gates = (MessageGates(gates[:3]), MessageGates(gates[3:]))
-        linear = f"layers.{layer}.linear"
-        names = ("q", "k", "v", "rel", "gate")
-        self.projections = PackedProjections(
-            weights,
-            [f"{linear}.{name}" for name in names],
-            (query_width, kv_width, kv_width, heads * config.rel_dim, query_width),
-            hidden,
-            luts,
-            inputs=(0, 1, 2, 0, 0),
-        )
-        self.output = PackedProjections(
-            weights, [f"{linear}.o"], (hidden,), query_width, luts, inputs=(0,)
-        )
-        self.experts = Inkling2Experts(config, weights, layer, luts)
+        self.projections = weights.projections(config, layer)
+        self.output = weights.output(config, layer)
+        self.experts = Inkling2Experts(config, weights, layer)
         mx.eval(self.arrays())
 
     def arrays(self) -> list[mx.array]:
@@ -615,7 +664,7 @@ class Inkling2Layer:
         if messages is not None:
             assert self.gates is not None
             mixed = self.gates[0](mixed, messages[:3])
-        normed = _rms_norm(mixed) * self.input_norms[:, None, :]
+        normed = rms_norm(mixed) * self.input_norms[:, None, :]
         normed = mx.broadcast_to(normed, (3, *hidden.shape))
         attention = self._attend(normed, context, None if self.sliding else log_scale)
         if self.starts_block:
@@ -630,7 +679,7 @@ class Inkling2Layer:
         if messages is not None:
             assert self.gates is not None
             mlp_input = self.gates[1](mlp_input, messages[3:])
-        mlp = self.experts(_rms_norm(mlp_input[0], self.mlp_norm))
+        mlp = self.experts(rms_norm(mlp_input[0], self.mlp_norm))
         return self._convolve(mlp, context, _MLP_CONV, self.mlp_conv, residual)
 
     def _attend(
@@ -660,7 +709,7 @@ class Inkling2Layer:
             kv,
             rel=rel,
             rel_proj=self.rel_proj,
-            sinks=_small_product(normed[0], self.sink),
+            sinks=small_product(normed[0], self.sink),
             scale=head_dim**-0.5,
         )
         return self.output(attention[None], gate=(projected, gate_start))
@@ -680,8 +729,8 @@ class Inkling2Layer:
         if self.dynamic is not None:
             dynamic = mx.concatenate(
                 [
-                    _small_product(normed[1], self.dynamic[0]),
-                    _small_product(normed[2], self.dynamic[1]),
+                    small_product(normed[1], self.dynamic[0]),
+                    small_product(normed[2], self.dynamic[1]),
                 ],
                 axis=-1,
             )
@@ -733,7 +782,7 @@ def _lag_first(weight: mx.array) -> mx.array:
 class Inkling2Embedding:
     """Token embedding stored as packed frequency buckets."""
 
-    def __init__(self, config: Inkling2Config, weights: _Weights, luts: mx.array):
+    def __init__(self, config: Inkling2Config, weights: PackWeights, luts: mx.array):
         prefixes, rows = _bucket_layout(weights, "embed")
         signs = []
         matrices = []
@@ -767,13 +816,13 @@ class Inkling2Embedding:
         rows = self.position[tokens]
         bucket = (rows[:, None] >= self.ends[None]).sum(axis=-1)
         decoded = self.bank.rows(rows.astype(mx.uint32))
-        return _rms_norm(rotate_out(decoded, self.signs[bucket]), self.norm)
+        return rms_norm(rotate_out(decoded, self.signs[bucket]), self.norm)
 
 
 class Inkling2Head:
     """Output projection stored as packed frequency buckets."""
 
-    def __init__(self, config: Inkling2Config, weights: _Weights, luts: mx.array):
+    def __init__(self, config: Inkling2Config, weights: PackWeights, luts: mx.array):
         prefixes, rows = _bucket_layout(weights, "head")
         self.projections = PackedProjections(
             weights,
@@ -799,7 +848,14 @@ class Inkling2Head:
             A head that names the best of those tokens.
         """
 
-        return TokenShortlist(self, buckets, bits)
+        return TokenShortlist(self._rows(buckets), self.order, bits)
+
+    def _rows(self, buckets: int) -> Iterator[mx.array]:
+        projections = self.projections
+        for bucket, (start, end) in enumerate(projections.ranges[:buckets]):
+            for first in range(start, end, 4096):
+                rows = mx.arange(first, min(end, first + 4096), dtype=mx.uint32)
+                yield rotate_out(projections.bank.rows(rows), projections.signs[bucket])
 
     def __call__(self, hidden: mx.array) -> mx.array:
         ordered = self.projections(hidden[None])
@@ -814,22 +870,24 @@ class TokenShortlist:
     whole packed head. Verification always uses the packed head.
     """
 
-    def __init__(self, head: Inkling2Head, buckets: int, bits: int):
-        projections = head.projections
+    def __init__(self, rows: Iterable[mx.array], order: mx.array, bits: int):
+        """Requantize output rows.
+
+        Args:
+            rows: Chunks of output rows, most frequent tokens first.
+            order: Token of each row; may name further rows.
+            bits: Bits of the requantized rows.
+        """
+
         self.mode = {"group_size": 64, "bits": bits}
         parts = []
-        for bucket, (start, end) in enumerate(projections.ranges[:buckets]):
-            for first in range(start, end, 4096):
-                rows = mx.arange(first, min(end, first + 4096), dtype=mx.uint32)
-                decoded = rotate_out(
-                    projections.bank.rows(rows), projections.signs[bucket]
-                )
-                parts.append(mx.quantize(decoded.astype(mx.float16), **self.mode))
-                mx.eval(*parts[-1])
+        for chunk in rows:
+            parts.append(mx.quantize(chunk.astype(mx.float16), **self.mode))
+            mx.eval(*parts[-1])
         self.weight, self.scales, self.biases = (
             mx.concatenate(list(arrays)) for arrays in zip(*parts, strict=True)
         )
-        self.order = head.order[: int(self.weight.shape[0])]
+        self.order = order[: int(self.weight.shape[0])]
         mx.eval(self.weight, self.scales, self.biases, self.order)
 
     def __call__(self, hidden: mx.array) -> tuple[mx.array, mx.array]:
@@ -850,7 +908,7 @@ class TokenShortlist:
         return self.order[mx.argmax(scores, axis=-1)], confidence
 
 
-def _bucket_layout(weights: _Weights, part: str) -> tuple[list[str], list[int]]:
+def _bucket_layout(weights: PackWeights, part: str) -> tuple[list[str], list[int]]:
     prefixes: list[str] = []
     rows: list[int] = []
     while formats := weights.formats(f"{part}.{len(prefixes)}"):
@@ -869,23 +927,15 @@ def _inverse(order: mx.array) -> mx.array:
 class Inkling2LoopForConditionalGeneration:
     """Looped Inkling-2 text graph over packed weights."""
 
-    def __init__(self, config: Inkling2Config, weights: list[tuple[str, mx.array]]):
-        source = _Weights(weights)
-        tables = {
-            fmt: source.take(f"tables.{fmt}")
-            for fmt in FORMAT_IDS
-            if source.has(f"tables.{fmt}")
-        }
+    def __init__(self, config: Inkling2Config, source: Weights):
         self.config = config
         self.num_layers = config.num_visits
-        self.luts = build_trellis_luts(tables)
-        mx.eval(self.luts)
-        self.embedding = Inkling2Embedding(config, source, self.luts)
+        self.embedding = source.embedding(config)
         self.layers = [
-            Inkling2Layer(config, source, layer, self.luts)
+            Inkling2Layer(config, source, layer)
             for layer in range(config.num_hidden_layers)
         ]
-        self.head = Inkling2Head(config, source, self.luts)
+        self.head = source.head(config)
         self.message_queries = source.take("model.message_input.query", mx.float32)
         self.final_query = source.take("model.final_input.query", mx.float32)[None]
         self.final_norm = source.take("model.norm.weight", mx.float32)
@@ -1011,7 +1061,7 @@ class Inkling2LoopForConditionalGeneration:
             if forward_batch.device_idle and visit % _VISITS_PER_LAUNCH == 3:
                 mx.async_eval(hidden)
         hidden = mix_states(self.final_query, [*blocks, hidden])[0]
-        hidden = _rms_norm(hidden, self.final_norm)
+        hidden = rms_norm(hidden, self.final_norm)
         if config.num_visits in taps:
             captured[config.num_visits] = hidden
         return hidden, captured
@@ -1045,7 +1095,7 @@ def build_inkling2_model(
 ) -> Inkling2LoopForConditionalGeneration:
     """Construct the packed graph, consuming ``weights``."""
 
-    return Inkling2LoopForConditionalGeneration(config, weights)
+    return Inkling2LoopForConditionalGeneration(config, PackWeights(weights))
 
 
 __all__ = [

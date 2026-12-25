@@ -281,6 +281,8 @@ def test_models_directory_has_registered_architecture_modules() -> None:
         "inkling2_checkpoint.py",
         "inkling2_drafter.py",
         "lfm2.py",
+        "neutrino2.py",
+        "neutrino2_checkpoint.py",
         "qwen2.py",
         "qwen3.py",
         "qwen3_5.py",
