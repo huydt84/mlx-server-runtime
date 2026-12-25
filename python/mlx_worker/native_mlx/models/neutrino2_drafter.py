@@ -7,7 +7,7 @@ also starts from the target's last state, and later ones from the head's own
 previous state. Tokens are scored with the target's own output rows.
 
 The repository stores the head in a container of the layout described in
-:mod:`.fermion_container`. ``docs/adr/0021-neutrino-2-draft-head.md`` records how
+:mod:`.fermion_container`. ``docs/adr/0022-neutrino-2-draft-head.md`` records how
 the graph was recovered from it.
 """
 

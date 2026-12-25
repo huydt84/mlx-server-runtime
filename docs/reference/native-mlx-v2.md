@@ -325,7 +325,7 @@ mlx-air serve --model FermionResearch/Neutrino-2 --drafter FermionResearch/Neutr
 
 The draft head keeps its matrices packed and scores tokens with the target's own
 output rows, so it adds about 130 MiB
-([ADR-0021](../adr/0021-neutrino-2-draft-head.md)). It proposes only the target's
+([ADR-0022](../adr/0022-neutrino-2-draft-head.md)). It proposes only the target's
 32,826 most frequent tokens; the target still produces every token.
 
 - A proposed token is kept only when it equals the target's own draw for that
