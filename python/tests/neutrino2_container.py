@@ -49,7 +49,7 @@ def write_checkpoint(path: Path, seed: int = 0) -> None:
 
 
 def write_container(
-    path: Path, arrays: dict[str, np.ndarray], **overrides: Any
+    path: Path, arrays: dict[str, np.ndarray], magic: bytes = MAGIC, **overrides: Any
 ) -> None:
     """Write arrays with a header, whose fields ``overrides`` may replace."""
 
@@ -77,7 +77,7 @@ def write_container(
         entry["offset"] += base
     encoded = json.dumps(header).encode()
     with path.open("wb") as handle:
-        handle.write(MAGIC + len(encoded).to_bytes(8, "little") + encoded)
+        handle.write(magic + len(encoded).to_bytes(8, "little") + encoded)
         for entry, array in zip(entries, arrays.values(), strict=True):
             handle.seek(entry["offset"])
             handle.write(array.tobytes())

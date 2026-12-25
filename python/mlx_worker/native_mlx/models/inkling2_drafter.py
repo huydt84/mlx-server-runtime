@@ -13,7 +13,7 @@ The graph follows the reference runtime published with the packs
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -22,6 +22,7 @@ import mlx.core as mx
 
 from ..activations import swiglu
 from ..metal_source import metal_header
+from .draft_context import DraftContext, LayerContext
 from .inkling2 import (
     Inkling2Config,
     Inkling2LoopForConditionalGeneration,
@@ -32,7 +33,6 @@ _FORMAT = "inkling2-dspark-4bit-v1"
 _SHORTLIST_BUCKETS = 5
 _SHORTLIST_TOKENS = 32768
 _SHORTLIST_BITS = 4
-_GROW_TOKENS = 256
 _QMM8_BATCH = 8
 _QMM8_ROWS_PER_TG = 128
 _QMM8_THREADS = 128
@@ -212,38 +212,6 @@ class _Matrix:
         ).astype(mx.float32)
 
 
-@dataclass
-class _LayerContext:
-    """Keys and values of one drafter layer for one request."""
-
-    keys: mx.array | None = None
-    values: mx.array | None = None
-    used: int = 0
-
-
-@dataclass
-class DraftContext:
-    """Target states one request's drafter has read.
-
-    Attributes:
-        length: Committed target tokens read so far.
-        summary: State the recurrent head starts from.
-        layers: Per-layer keys and values.
-    """
-
-    length: int = 0
-    summary: mx.array | None = None
-    layers: list[_LayerContext] = field(default_factory=list)
-
-    def arrays(self) -> list[mx.array]:
-        """Return the arrays holding this context."""
-
-        values = [self.summary]
-        for layer in self.layers:
-            values += [layer.keys, layer.values]
-        return [value for value in values if value is not None]
-
-
 class _DrafterLayer:
     def __init__(
         self,
@@ -295,7 +263,7 @@ class Inkling2Drafter:
         self.local_layers = frozenset(int(i) for i in config["local_layer_ids"])
         self.window = int(config["sliding_window_size"])
         self.block_size = int(config["block_size"])
-        self.max_draft_tokens = self.block_size - 1
+        self.max_draft_tokens = self.launch_tokens = self.block_size - 1
         self.taps = tuple(int(visit) for visit in config["target_layer_ids"])
         if self.hidden_size != target.config.hidden_size:
             raise ValueError("drafter and target hidden sizes differ")
@@ -352,7 +320,7 @@ class Inkling2Drafter:
     def new_context(self) -> DraftContext:
         """Return the context of a request with no committed tokens."""
 
-        return DraftContext(layers=[_LayerContext() for _ in self.layers])
+        return DraftContext(layers=[LayerContext() for _ in self.layers])
 
     def read(self, context: DraftContext, taps: mx.array) -> None:
         """Append committed target states to a request's context.
@@ -380,12 +348,12 @@ class Inkling2Drafter:
             )
             keys = self._rope(keys.transpose(0, 2, 1, 3), context.length)
             values = kv[:, :, self.kv_heads :].transpose(0, 2, 1, 3)
-            self._append(
-                state,
+            state.append(
                 keys.astype(mx.float16),
                 values.astype(mx.float16),
                 context.length,
-                local=index in self.local_layers,
+                window=self.window if index in self.local_layers else None,
+                spare=self.block_size,
             )
         context.length += tokens
         context.summary = mx.fast.rms_norm(
@@ -396,7 +364,7 @@ class Inkling2Drafter:
 
     def propose(
         self, context: DraftContext, token: mx.array, count: int
-    ) -> tuple[mx.array, mx.array]:
+    ) -> tuple[list[mx.array], list[mx.array]]:
         """Propose the tokens that follow ``token``.
 
         Args:
@@ -405,8 +373,8 @@ class Inkling2Drafter:
             count: Tokens to propose, below the block size.
 
         Returns:
-            ``(count,)`` int32 proposed tokens and the float32 probability of
-            each among the shortlisted tokens.
+            ``count`` ``(1,)`` int32 proposed tokens and the float32 probability
+            of each among the shortlisted tokens.
         """
 
         hidden = self._block(context, token)
@@ -430,7 +398,7 @@ class Inkling2Drafter:
             previous, confidence = self.shortlist(hidden[step] + delta)
             proposed.append(previous)
             confidences.append(confidence)
-        return mx.concatenate(proposed), mx.concatenate(confidences)
+        return proposed, confidences
 
     def _block(self, context: DraftContext, token: mx.array) -> mx.array:
         """Return the hidden states of one proposed block."""
@@ -450,14 +418,13 @@ class Inkling2Drafter:
             queries = self._rope(queries.transpose(0, 2, 1, 3), context.length)
             keys = self._rope(keys.transpose(0, 2, 1, 3), context.length)
             values = kv[:, :, self.kv_heads :].transpose(0, 2, 1, 3)
-            used, end = state.used, state.used + size
-            assert state.keys is not None and state.values is not None
-            state.keys[:, :, used:end] = keys.astype(mx.float16)
-            state.values[:, :, used:end] = values.astype(mx.float16)
+            keys, values = state.staged().add(
+                keys.astype(mx.float16), values.astype(mx.float16)
+            )
             attention = mx.fast.scaled_dot_product_attention(
                 queries.astype(mx.float16),
-                state.keys[:, :, :end],
-                state.values[:, :, :end],
+                keys,
+                values,
                 scale=self.head_dim**-0.5,
             )
             attention = attention.transpose(0, 2, 1, 3).reshape(size, query_dim)
@@ -469,50 +436,6 @@ class Inkling2Drafter:
             )
             hidden = hidden + layer.down(swiglu(gate, up))
         return mx.fast.rms_norm(hidden.astype(mx.float32), self.final_norm, self.eps)
-
-    def _append(
-        self,
-        state: _LayerContext,
-        keys: mx.array,
-        values: mx.array,
-        length: int,
-        *,
-        local: bool,
-    ) -> None:
-        """Append keys and values, overwriting the oldest of a local layer.
-
-        Positions are already encoded in the keys, so a local layer keeps its
-        window as a ring.
-        """
-
-        tokens = int(keys.shape[2])
-        if local and tokens > self.window:
-            keys, values = keys[:, :, -self.window :], values[:, :, -self.window :]
-            length += tokens - self.window
-            tokens = self.window
-        limit = self.window if local else length + tokens
-        self._reserve(state, min(limit, length + tokens) + self.block_size)
-        start = length % limit if local else length
-        first = min(tokens, limit - start)
-        for name, value in (("keys", keys), ("values", values)):
-            buffer = getattr(state, name)
-            buffer[:, :, start : start + first] = value[:, :, :first]
-            if first < tokens:
-                buffer[:, :, : tokens - first] = value[:, :, first:]
-        state.used = min(limit, length + tokens)
-
-    def _reserve(self, state: _LayerContext, tokens: int) -> None:
-        held = 0 if state.keys is None else int(state.keys.shape[2])
-        if tokens <= held:
-            return
-        capacity = -(-tokens // _GROW_TOKENS) * _GROW_TOKENS
-        shape = (1, self.kv_heads, capacity - held, self.head_dim)
-        for name in ("keys", "values"):
-            buffer = getattr(state, name)
-            grown = mx.zeros(shape, dtype=mx.float16)
-            if buffer is not None:
-                grown = mx.concatenate([buffer, grown], axis=2)
-            setattr(state, name, grown)
 
     def _rope(self, x: mx.array, offset: int) -> mx.array:
         return mx.fast.rope(

@@ -29,6 +29,7 @@ what it costs. Code comments are banned in this repository (see
 | [0018](0018-speech-models-as-standalone-instances.md) | Speech models as standalone instances, model kind reported by the worker, and in-memory audio | Accepted |
 | [0019](0019-supertonic-3-text-to-speech.md) | Supertonic 3 for text-to-speech, with numbers written out and per-language pacing | Accepted |
 | [0020](0020-neutrino-2-tiled-weights.md) | Tiled level and trellis weights for Neutrino-2 | Accepted |
+| [0021](0021-neutrino-2-draft-head.md) | Graph and serving of the Neutrino-2 draft head | Accepted |
 
 The [2026-11-22 comment audit](comment-audit-2026-11-22.md) lists every comment
 that ADRs 0002–0010 replaced.

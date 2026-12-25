@@ -118,7 +118,7 @@ class _Cache:
 
 class _Drafter:
     taps = (0,)
-    max_draft_tokens = 4
+    max_draft_tokens = launch_tokens = 4
 
     def new_context(self) -> _Context:
         return _Context()
@@ -128,10 +128,11 @@ class _Drafter:
 
     def propose(
         self, context: Any, token: mx.array, count: int
-    ) -> tuple[mx.array, mx.array]:
+    ) -> tuple[list[mx.array], list[mx.array]]:
         del context, token
-        tokens = mx.arange(10, 10 + count)
-        return tokens, mx.array([_SURE, _SURE, _UNSURE, _SURE])[:count]
+        likely = [_SURE, _SURE, _UNSURE, _SURE][:count]
+        tokens = [mx.array([10 + index]) for index in range(count)]
+        return tokens, [mx.array([value]) for value in likely]
 
 
 def test_contexts_follow_the_tokens_of_their_request() -> None:
@@ -173,6 +174,43 @@ def test_proposals_are_cut_at_the_first_unlikely_one() -> None:
     assert confidences == pytest.approx((_SURE, _SURE))
 
 
+def test_groups_after_an_unlikely_proposal_are_not_computed() -> None:
+    class _GroupedDrafter(_Drafter):
+        max_draft_tokens, launch_tokens = 7, 2
+
+        def propose(
+            self, context: Any, token: mx.array, count: int
+        ) -> tuple[list[mx.array], list[mx.array]]:
+            likely = [_SURE] * 3 + [_UNSURE] + [None] * 3
+            tokens = [mx.array([index]) for index in range(count)]
+            return tokens, [
+                _Unread() if value is None else mx.array([value])
+                for value in likely[:count]
+            ]
+
+    class _Unread:
+        def item(self) -> float:
+            raise AssertionError("computed a proposal that cannot be verified")
+
+    speculator = Speculator.from_drafter(_GroupedDrafter())
+    cache: Any = _Cache(_Context(length=4))
+
+    tokens, confidences = speculator.propose(cache, mx.array([3]), 7)
+
+    assert tokens.tolist() == [0, 1, 2]
+    assert len(confidences) == 3
+
+
+def test_a_request_without_likely_proposals_verifies_none() -> None:
+    speculator = Speculator.from_drafter(_Drafter())
+    speculator.controller.trim = lambda values: 0  # type: ignore[method-assign]
+    cache: Any = _Cache(_Context(length=4))
+
+    tokens, confidences = speculator.propose(cache, mx.array([3]), 4)
+
+    assert (tokens.shape, tokens.dtype, confidences) == ((0,), mx.int32, ())
+
+
 def test_initial_outlier_for_unseen_length_is_capped_by_prior() -> None:
     controller = _settled(2, verified=2, plain_ms=30.0, step_ms=48.0)
 
@@ -189,7 +227,7 @@ def test_prefetch_reuses_proposal_and_invalidates_on_mismatch() -> None:
     class _CountingDrafter(_Drafter):
         def propose(
             self, context: Any, token: mx.array, count: int
-        ) -> tuple[mx.array, mx.array]:
+        ) -> tuple[list[mx.array], list[mx.array]]:
             nonlocal calls
             calls += 1
             return super().propose(context, token, count)

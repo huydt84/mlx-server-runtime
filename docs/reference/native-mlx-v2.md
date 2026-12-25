@@ -288,8 +288,8 @@ mlx-air serve --model FermionResearch/Neutrino-2
   codes (experts, rare tokens) while it multiplies
   ([ADR-0020](../adr/0020-neutrino-2-tiled-weights.md)). Steps of at most 8
   tokens compute exactly what one-token steps compute.
-- **Speculation** uses the Inkling-2-Mini drafter below. Fermion Research's own
-  draft head (`FermionResearch/Neutrino-2-Draft`) is not supported.
+- **Speculation** uses Fermion Research's draft head or the Inkling-2-Mini drafter
+  ([below](#speculative-decoding)).
 
 On long prompts, a larger `MLX_RUNTIME_TEXT_PREFILL_CHUNK_SIZE` decodes each
 expert less often. A 2,048-token prompt took 5,672 ms with the default of 256,
@@ -305,13 +305,28 @@ Neutrino, Fermion Research.
 
 `mlx-air serve --drafter MODEL` (or `[worker] drafter`) loads a drafter that
 proposes tokens from the target's hidden states. The target checks the
-proposals in one step. It is supported for
-`Inkling2LoopForConditionalGeneration` and `Neutrino2` with
-`shinmegamiboson/Inkling-2-Mini-LookAtMyQuant-drafter`; a drafter for any other
-model, or a directory that is not a drafter, fails startup with
-`DRAFTER_UNSUPPORTED`, and the v1 backend rejects the setting. When the drafter
-repository holds a file distilled for the served pack, that file is loaded;
-otherwise the stock file is.
+proposals in one step. The drafter's own files decide how it is loaded:
+
+| Drafter | Targets | Loaded file |
+| --- | --- | --- |
+| `shinmegamiboson/Inkling-2-Mini-LookAtMyQuant-drafter` | `Inkling2LoopForConditionalGeneration`, `Neutrino2` | The file distilled for the served pack if there is one, otherwise the stock file |
+| `FermionResearch/Neutrino-2-Draft` | `Neutrino2` | The Apple silicon container with the highest `-vN` suffix |
+
+A drafter for any other model, a directory that is not a drafter, or a draft head
+with another graph or matrix layout fails startup with `DRAFTER_UNSUPPORTED`, and
+the v1 backend rejects the setting.
+
+The server file of the draft head is not used, so the download can skip it:
+
+```bash
+hf download FermionResearch/Neutrino-2-Draft --exclude "*server*"
+mlx-air serve --model FermionResearch/Neutrino-2 --drafter FermionResearch/Neutrino-2-Draft
+```
+
+The draft head keeps its matrices packed and scores tokens with the target's own
+output rows, so it adds about 130 MiB
+([ADR-0021](../adr/0021-neutrino-2-draft-head.md)). It proposes only the target's
+32,826 most frequent tokens; the target still produces every token.
 
 - A proposed token is kept only when it equals the target's own draw for that
   position, for greedy and sampled requests alike. The drafter never changes
@@ -322,7 +337,11 @@ otherwise the stock file is.
   the leading proposals that yield the most tokens per second, given how often
   proposals of that probability were kept and what steps of each length cost.
   It can verify none, and a request stops drafting while plain steps are
-  faster.
+  faster. The Neutrino-2 draft head proposes one token after another, so it
+  computes three at a time and stops after a group that ends in a token not worth
+  verifying.
+- A step proposes at most seven tokens, because steps of at most eight tokens
+  compute exactly what one-token steps compute.
 - A drafted step needs the previous step's token before it can be built, so it
   starts one scheduler tick later than a plain overlapped step. The previous
   token is sent first; the first token is not delayed.

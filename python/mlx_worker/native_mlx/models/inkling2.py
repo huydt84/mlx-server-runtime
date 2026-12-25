@@ -189,6 +189,17 @@ def parse_inkling2_config(payload: dict[str, Any]) -> Inkling2Config:
     return config
 
 
+def visit_output(visit: int) -> int:
+    """Return the tap that names the state leaving a visit.
+
+    A non-negative tap names the state entering a visit. The two differ after
+    the last visit of a loop pass, because the next pass starts from the loop's
+    own entry state.
+    """
+
+    return -visit - 1
+
+
 def rms_norm(x: mx.array, weight: mx.array | None = None) -> mx.array:
     """Normalize the last axis to unit RMS and scale it by ``weight``."""
 
@@ -996,7 +1007,8 @@ class Inkling2LoopForConditionalGeneration:
         Args:
             input_ids: ``(rows, tokens)`` token ids, padded at the end.
             forward_batch: Step metadata.
-            taps: Visits whose input state a drafter reads.
+            taps: Visits whose input state a drafter reads, or
+                :func:`visit_output` of visits whose output state it reads.
 
         Returns:
             Logits as :meth:`__call__` returns them, and the
@@ -1021,7 +1033,8 @@ class Inkling2LoopForConditionalGeneration:
             input_ids: ``(rows, tokens)`` token ids, padded at the end.
             forward_batch: Step metadata.
             taps: Visits whose input state to return; the number of visits
-                names the final normalized state.
+                names the final normalized state and :func:`visit_output` a
+                visit's output state.
 
         Returns:
             ``(total tokens, hidden)`` normalized output states of every row's
@@ -1061,6 +1074,8 @@ class Inkling2LoopForConditionalGeneration:
             if layer.starts_block:
                 blocks = [*blocks, hidden]
             hidden = output
+            if visit_output(visit) in taps:
+                captured[visit_output(visit)] = hidden
             if forward_batch.device_idle and visit % _VISITS_PER_LAUNCH == 3:
                 mx.async_eval(hidden)
         hidden = mix_states(self.final_query, [*blocks, hidden])[0]

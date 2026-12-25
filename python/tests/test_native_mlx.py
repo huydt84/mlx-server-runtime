@@ -276,6 +276,8 @@ def test_models_directory_has_registered_architecture_modules() -> None:
     models = Path(__file__).parents[1] / "mlx_worker/native_mlx/models"
     assert sorted(path.name for path in models.glob("*.py")) == [
         "__init__.py",
+        "draft_context.py",
+        "fermion_container.py",
         "gemma3.py",
         "inkling2.py",
         "inkling2_checkpoint.py",
@@ -283,6 +285,7 @@ def test_models_directory_has_registered_architecture_modules() -> None:
         "lfm2.py",
         "neutrino2.py",
         "neutrino2_checkpoint.py",
+        "neutrino2_drafter.py",
         "qwen2.py",
         "qwen3.py",
         "qwen3_5.py",

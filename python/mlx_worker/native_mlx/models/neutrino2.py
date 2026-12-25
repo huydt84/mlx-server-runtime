@@ -11,6 +11,7 @@ low-rank correction in the unrotated basis.
 from __future__ import annotations
 
 from collections.abc import Iterator
+from dataclasses import dataclass
 from typing import Any
 
 import mlx.core as mx
@@ -261,6 +262,21 @@ class Neutrino2Head:
         logits = ordered[:, self.position]
         return mx.tanh(logits / self.softcap) * self.softcap
 
+    def frequent_tokens(self) -> FrequentTokens:
+        """Return the output rows of the 4-bit and unpacked tiers."""
+
+        order = mx.argsort(self.position)
+        tokens = mx.concatenate(
+            [order[: self.frequent.rows], order[-int(self.plain.shape[0]) :]]
+        )
+        return FrequentTokens(
+            self.rotation,
+            self.bank.first_matrix(self.frequent),
+            self.plain,
+            tokens.astype(mx.int32),
+            self.softcap,
+        )
+
     def shortlist(self, buckets: int, bits: int) -> TokenShortlist:
         """Return a compact head over the rows of the 4-bit tier.
 
@@ -286,6 +302,32 @@ class Neutrino2Head:
         ).T
         for first in range(0, self.frequent.rows, _SHORTLIST_CHUNK):
             yield self.rotation.inverse(rows[first : first + _SHORTLIST_CHUNK])
+
+
+@dataclass(frozen=True)
+class FrequentTokens:
+    """The target's own output rows of its most frequent tokens.
+
+    Attributes:
+        rotation: Input rotation of the packed rows.
+        bank: Packed rows, shared with the full head.
+        plain: Unpacked rows, which follow the packed ones.
+        tokens: Token of each row.
+        softcap: Bound of the logits.
+    """
+
+    rotation: BlockRotation
+    bank: TiledBank
+    plain: mx.array
+    tokens: mx.array
+    softcap: float
+
+    def __call__(self, hidden: mx.array) -> mx.array:
+        """Return ``(rows, tokens)`` logits of ``(rows, hidden)`` states."""
+
+        packed = self.bank(self.rotation(hidden[None]))
+        logits = mx.concatenate([packed, small_product(hidden, self.plain)], axis=-1)
+        return mx.tanh(logits / self.softcap) * self.softcap
 
 
 class Neutrino2Weights(Weights):

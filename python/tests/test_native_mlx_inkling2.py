@@ -241,7 +241,7 @@ class _ScriptedDrafter:
     """Propose tokens from a script indexed by committed length."""
 
     taps = (1, 4)
-    max_draft_tokens = 3
+    max_draft_tokens = launch_tokens = 3
 
     def __init__(self, script: dict[int, int]):
         self.script = script
@@ -257,10 +257,10 @@ class _ScriptedDrafter:
 
     def propose(
         self, context: Any, token: mx.array, count: int
-    ) -> tuple[mx.array, mx.array]:
+    ) -> tuple[list[mx.array], list[mx.array]]:
         first = context.length + 1
-        tokens = mx.array([self.script[first + index] for index in range(count)])
-        return tokens, mx.arange(count, 0, -1) / 10
+        tokens = [mx.array([self.script[first + index]]) for index in range(count)]
+        return tokens, [mx.array([(count - index) / 10]) for index in range(count)]
 
 
 class _ScriptedContext:
@@ -453,11 +453,12 @@ def test_packed_drafter_reads_and_proposes(model: Any, drafter_path: Path) -> No
 
     assert whole.length == chunked.length == 40
     proposed, confidences = drafter.propose(whole, token, 3)
-    assert proposed.shape == confidences.shape == (3,)
-    assert all(0 <= int(value) < inkling2_pack.VOCAB for value in proposed.tolist())
-    assert all(0.0 < value <= 1.0 for value in confidences.tolist())
-    assert drafter.propose(whole, token, 2)[0].tolist() == proposed.tolist()[:2]
-    assert drafter.propose(chunked, token, 3)[0].tolist() == proposed.tolist()
+    tokens = [value.item() for value in proposed]
+    assert len(tokens) == len(confidences) == 3
+    assert all(0 <= value < inkling2_pack.VOCAB for value in tokens)
+    assert all(0.0 < value.item() <= 1.0 for value in confidences)
+    assert [v.item() for v in drafter.propose(whole, token, 2)[0]] == tokens[:2]
+    assert [v.item() for v in drafter.propose(chunked, token, 3)[0]] == tokens
     assert 0.0 < checkpoint.kv_share < 1.0
     assert checkpoint.nbytes > 0
 

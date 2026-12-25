@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
+from copy import copy
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any
@@ -31,13 +32,15 @@ TRELLIS_BITS = (4, 5, 6, 7, 8)
 """Bits per symbol of four weights; a trellis format's id is its bit count."""
 
 TILE_ROWS = 32
+MAX_ROW_TOKENS = 8
+"""Most tokens of a step whose results do not depend on the token count."""
+
 STREAM_COLUMNS = 576
 """Columns covered by one tail-biting trellis stream."""
 
 _LEVEL_BITS = {LEVELS3: 3, LEVELS4: 4, LEVELS5: 5}
 _LEVEL_GROUP = {LEVELS3: 128, LEVELS4: 128, LEVELS5: 64}
 _CODE_ALIGNMENT = 64
-_MAX_ROW_TOKENS = 8
 _BLOCKED_TOKENS = 32
 _PRODUCT_ROWS = 4
 _ROTATION_SIMDGROUPS = 3
@@ -229,6 +232,21 @@ class TiledBank:
         self.scales = mx.concatenate(scales)
         self.descriptors = mx.array(descriptors, dtype=mx.uint32).reshape(-1)
 
+    def first_matrix(self, matrix: TiledMatrix) -> TiledBank:
+        """Return a bank of only ``matrix``, sharing this bank's arrays.
+
+        Args:
+            matrix: The first matrix this bank was built from.
+        """
+
+        first = copy(self)
+        first.formats = 1 << matrix.fmt
+        first.output_rows = matrix.rows
+        first.tiles = matrix.rows // TILE_ROWS
+        fields = int(self.descriptors.size) // self.tiles
+        first.descriptors = self.descriptors[: first.tiles * fields]
+        return first
+
     def arrays(self) -> list[mx.array]:
         """Return the arrays the bank keeps alive."""
 
@@ -250,13 +268,11 @@ class TiledBank:
         """
 
         tokens = int(x.shape[1])
-        max_tokens = (
-            _BLOCKED_TOKENS if tokens > _MAX_ROW_TOKENS else _row_tokens(tokens)
-        )
+        max_tokens = _BLOCKED_TOKENS if tokens > MAX_ROW_TOKENS else _row_tokens(tokens)
         units = math.ceil(tokens / max_tokens)
         if correction is not None and int(correction[0].shape[1]) % TILE_ROWS:
             raise ValueError(f"correction rank must be a multiple of {TILE_ROWS}")
-        fused = correction is not None and max_tokens <= _MAX_ROW_TOKENS
+        fused = correction is not None and max_tokens <= MAX_ROW_TOKENS
         inputs = [
             self.codes,
             self.scales,

@@ -331,7 +331,7 @@ _REGISTRY: dict[str, ArchitectureSpec] = {
         cache_family="windowed",
         weight_index_loader_name="load_neutrino2_weight_index",
         weight_loader_name="load_neutrino2_weights",
-        drafter_module_name=".models.inkling2_drafter",
+        drafter_module_name=".models.neutrino2_drafter",
         config_loader_name="load_neutrino2_config",
         step_memory=_INKLING2_STEP_MEMORY,
     ),

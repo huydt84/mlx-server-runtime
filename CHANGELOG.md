@@ -11,6 +11,8 @@ and versions follow [Semantic Versioning](https://semver.org/).
 - `FermionResearch/Neutrino-2` on native-mlx: its Apple silicon container, tiled
   level and trellis weights, and speculative decoding with the Inkling-2-Mini
   drafter.
+- `--drafter FermionResearch/Neutrino-2-Draft`: Fermion Research's draft head for
+  Neutrino-2, chosen by the drafter repository's own format.
 - Checkpoints without `tokenizer_config.json` load when they have a
   `chat_template.jinja` and an `eos_token_id` in `config.json`.
 

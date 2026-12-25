@@ -136,6 +136,11 @@ environment = { MLX_RUNTIME_CONTINUOUS_BATCHING = "1", MLX_RUNTIME_NATIVE_EXECUT
 backend = "native-mlx"
 environment = { MLX_RUNTIME_CONTINUOUS_BATCHING = "1", MLX_RUNTIME_NATIVE_EXECUTION_MODE = "overlap", MLX_RUNTIME_KV_CACHE_BYTES = "805306368", MLX_RUNTIME_DRAFTER = "shinmegamiboson/Inkling-2-Mini-LookAtMyQuant-drafter" }
 
+# Fermion Research's own draft head, which only fits Neutrino-2.
+[runtime_configurations.packed_draft_head]
+backend = "native-mlx"
+environment = { MLX_RUNTIME_CONTINUOUS_BATCHING = "1", MLX_RUNTIME_NATIVE_EXECUTION_MODE = "overlap", MLX_RUNTIME_KV_CACHE_BYTES = "805306368", MLX_RUNTIME_DRAFTER = "FermionResearch/Neutrino-2-Draft" }
+
 # The v1 backend with every worker default, as `mlx-air serve --backend v1`
 # runs it, including its prompt cache and serial request handling.
 [runtime_configurations.mail_v1]
@@ -399,12 +404,12 @@ runtime_configurations = ["packed"]
 diagnostics = []
 coverage = { packed_small = ["cold_prefill_2k_c1", "interactive_stream_c1", "decode_128_c1"] }
 
-# Neutrino-2 with and without the Inkling-2-Mini drafter. The drafter only runs
-# while one request decodes alone.
+# Neutrino-2 without a drafter, with the Inkling-2-Mini drafter, and with its own
+# draft head. Drafters only run while one request decodes alone.
 [suites.tiled_weights]
 rounds = 2
 trials = 2
-runtime_configurations = ["packed", "packed_drafter"]
+runtime_configurations = ["packed", "packed_drafter", "packed_draft_head"]
 diagnostics = []
 coverage = { packed_tiled = ["decode_128_c1", "interactive_stream_c1", "cold_prefill_2k_c1", "steady_short_c4"] }
 

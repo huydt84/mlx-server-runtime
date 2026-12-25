@@ -29,6 +29,11 @@ from mlx_worker.native_mlx.scheduler import NativeContinuousScheduler
 
 _QUESTION = "What is the capital of France? Answer in one word."
 _CODE = "Write a Python function that returns the n-th Fibonacci number."
+_SPECULATION_PROMPTS = (
+    _CODE,
+    "Return a JSON array of five books with title, author, year and genre.",
+    "Write a short story about a lighthouse keeper.",
+)
 _LONG_TOKENS = 1500
 _BUFFER_CACHE_BYTES = 256 << 20
 _MAX_MEAN_KL = 0.01
@@ -137,15 +142,22 @@ def _forward(artifacts: BootstrapArtifacts, chunks: list[tuple[int, ...]]) -> mx
     return mx.concatenate(outputs)
 
 
-def _check_answer(artifacts: BootstrapArtifacts, tokens: int) -> list[int]:
-    """Check a known answer and return the code prompt's plain tokens."""
+def _check_answer(artifacts: BootstrapArtifacts, tokens: int) -> list[list[int]]:
+    """Check a known answer and return the speculation prompts' plain tokens."""
 
     answer = _generate(artifacts, _prompt(artifacts, _QUESTION), max(tokens, 160))
     text = artifacts.tokenizer.decode(answer)
     print(f"answer_tokens={len(answer)}")
     _require("Paris" in text, f"unexpected answer {text!r}")
     print("answer_ok=1")
-    return _generate(artifacts, _prompt(artifacts, _CODE), tokens)
+    return _generate_all(artifacts, tokens)
+
+
+def _generate_all(artifacts: BootstrapArtifacts, tokens: int) -> list[list[int]]:
+    return [
+        _generate(artifacts, _prompt(artifacts, text), tokens)
+        for text in _SPECULATION_PROMPTS
+    ]
 
 
 def _check_window_pages(artifacts: BootstrapArtifacts) -> None:
@@ -192,7 +204,7 @@ def _check_layout_rejection(artifacts: BootstrapArtifacts) -> None:
 
 
 def _check_speculation(
-    artifacts: BootstrapArtifacts, plain: list[int], tokens: int
+    artifacts: BootstrapArtifacts, plain: list[list[int]], tokens: int
 ) -> None:
     """Check that a speculative run returns the plain tokens."""
 
@@ -210,10 +222,11 @@ def _check_speculation(
         record(confidences, accepted, elapsed_ms)
 
     controller.record = counting
-    speculative = _generate(artifacts, _prompt(artifacts, _CODE), tokens)
+    speculative = _generate_all(artifacts, tokens)
     print(f"speculative_steps={steps}")
     print(f"verified_tokens={verified}")
     print(f"kept_tokens={kept}")
+    print(f"tokens_per_speculative_step={1 + kept / max(1, steps):.2f}")
     _require(verified > 0, "no step verified proposed tokens")
     _require(speculative == plain, "speculation changed the tokens")
     print("speculation_ok=1")

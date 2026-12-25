@@ -50,7 +50,7 @@ cli_option TOKENS --tokens MLX_PACKED_CHECKPOINTS_TOKENS int 64 \
 cli_option SKIP_SYNC --skip-sync MLX_PACKED_CHECKPOINTS_SKIP_SYNC bool 0 \
     "Skip uv sync; reuse the existing Python environment."
 cli_example "bash mlx-host-validation/scripts/native_packed_checkpoints.sh --skip-sync --drafter ''"
-cli_example "bash mlx-host-validation/scripts/native_packed_checkpoints.sh --checkpoint FermionResearch/Neutrino-2"
+cli_example "bash mlx-host-validation/scripts/native_packed_checkpoints.sh --checkpoint FermionResearch/Neutrino-2 --drafter FermionResearch/Neutrino-2-Draft"
 cli_parse "$@"
 
 if [[ "$(uname -m)" != "arm64" ]]; then

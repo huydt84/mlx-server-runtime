@@ -32,6 +32,9 @@ class Drafter(Protocol):
     max_draft_tokens: int
     """Most tokens one proposal holds."""
 
+    launch_tokens: int
+    """Proposed tokens that are cheapest to compute together."""
+
     def new_context(self) -> Any:
         """Return the context of a request with no committed tokens."""
 
@@ -40,10 +43,10 @@ class Drafter(Protocol):
 
     def propose(
         self, context: Any, token: mx.array, count: int
-    ) -> tuple[mx.array, mx.array]:
-        """Return ``(count,)`` tokens proposed to follow ``token``.
+    ) -> tuple[list[mx.array], list[mx.array]]:
+        """Return ``count`` ``(1,)`` tokens proposed to follow ``token``.
 
-        The second array holds the drafter's probability of each token.
+        The second list holds the drafter's probability of each token.
         """
 
 
@@ -325,7 +328,8 @@ class Speculator:
             return False
         token = mx.array([token_id], dtype=mx.int32)
         tokens, confidences = self.drafter.propose(context, token, count)
-        mx.async_eval(*extra_arrays, tokens, confidences)
+        launch = self.drafter.launch_tokens
+        mx.async_eval(*extra_arrays, tokens[:launch], confidences[:launch])
         owner.draft_prefetch = (
             int(token_id),
             context.length,
@@ -348,8 +352,9 @@ class Speculator:
     ) -> tuple[mx.array, tuple[float, ...]]:
         """Propose tokens and keep those worth verifying.
 
-        The proposals are read back, so a step verifies only tokens that are
-        likely enough.
+        The proposals are read back in groups of the drafter's
+        ``launch_tokens``. A group that ends in a token not worth verifying is
+        the last one computed.
 
         Args:
             cache: Request whose context holds every committed token before
@@ -365,8 +370,8 @@ class Speculator:
         prefetch = getattr(owner, "draft_prefetch", None)
         owner.draft_prefetch = None
         context = owner.draft_context
-        tokens: mx.array | None = None
-        confidences: mx.array | None = None
+        tokens: list[mx.array] | None = None
+        confidences: list[mx.array] | None = None
         if prefetch is not None and context is not None:
             p_tok, p_len, p_count, p_tokens, p_confs = prefetch
             if (
@@ -377,7 +382,13 @@ class Speculator:
                 tokens, confidences = p_tokens[:count], p_confs[:count]
         if tokens is None or confidences is None:
             tokens, confidences = self.drafter.propose(context, token, count)
-        mx.eval(tokens, confidences)
-        values = [float(value) for value in confidences.tolist()]
-        kept = self.controller.trim(values)
-        return tokens[:kept].astype(mx.int32), tuple(values[:kept])
+        values: list[float] = []
+        kept = 0
+        launch = self.drafter.launch_tokens
+        while kept == len(values) < count:
+            group = slice(len(values), len(values) + launch)
+            mx.eval(tokens[group], confidences[group])
+            values += [float(value.item()) for value in confidences[group]]
+            kept = self.controller.trim(values)
+        verified = [mx.zeros((0,), dtype=mx.int32), *tokens[:kept]]
+        return mx.concatenate(verified).astype(mx.int32), tuple(values[:kept])

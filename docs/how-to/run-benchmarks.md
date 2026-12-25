@@ -24,7 +24,7 @@ Suites, focuses, workloads, and models are defined in
 | `mail_assistant` | 2 × 2 | A local mail assistant's traffic on Qwen3-8B: `mail_v1` (the v1 backend with every worker default, as `mlx-air serve --backend v1` runs it) against `mail_native` (native-mlx with its defaults, the default backend). |
 | `packed_prefill` | 2 × 3 | Long-prompt prefill on the 5.4 GB Inkling-2-Mini pack (`cold_prefill_2k_c1`), with `interactive_stream_c1` and `decode_128_c1` to check short steps, on the `packed` configuration. |
 | `speculation` | 2 × 2 | Inkling-2-Mini's 5.4 GB and 12.8 GB packs (`packed_small`, `packed_large`): native-mlx `overlap` without (`packed`) and with (`packed_drafter`) the drafter. |
-| `tiled_weights` | 2 × 2 | `FermionResearch/Neutrino-2` (`packed_tiled`) with (`packed_drafter`) and without (`packed`) the drafter: 128-token decode, interactive TTFT, 2K cold prefill, and 4-request concurrent decode. |
+| `tiled_weights` | 2 × 2 | `FermionResearch/Neutrino-2` (`packed_tiled`) without a drafter (`packed`), with the Inkling-2-Mini drafter (`packed_drafter`), and with its own draft head (`packed_draft_head`): 128-token decode, interactive TTFT, 2K cold prefill, and 4-request concurrent decode. |
 | `loyal_gguf` | 1 × 2 | `LoyalAI/loyal-6gb` GGUF ternary checkpoint (`hybrid_loyal_gguf`) on native-mlx `overlap`: interactive TTFT, 128-token decode TPOT, 4-request concurrent decode, and 2K cold prefill. |
 
 The `smoke`, `optimization`, `release`, and `exhaustive` suites run the native
