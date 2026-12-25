@@ -6,6 +6,7 @@ import mlx.core as mx
 import numpy as np
 import pytest
 
+from mlx_worker.native_mlx.inkling2_kernels import row_products
 from mlx_worker.native_mlx.packed_matmul import plan_experts, single_token_plan
 from mlx_worker.native_mlx.tiled_matmul import (
     LEVELS3,
@@ -17,6 +18,7 @@ from mlx_worker.native_mlx.tiled_matmul import (
     TiledMatrix,
     decode_embedding,
     expand_book,
+    gated_products,
 )
 
 from .tiled_weights import (
@@ -133,6 +135,46 @@ def test_experts_multiply_their_own_slots(tokens: int, side: int) -> None:
     np.testing.assert_allclose(y, expected, atol=4e-3 * np.abs(expected).max())
 
 
+@pytest.mark.parametrize("tokens", (1, 3, 8, 20))
+def test_bank_adds_a_low_rank_correction_of_the_gated_input(tokens: int) -> None:
+    rng = np.random.default_rng(7)
+    rank, rows = 32, 96
+    bank, dense = _bank(rng)
+    x = _inputs(rng, 2, tokens, _WIDTH)
+    raw = rng.normal(size=(tokens, _WIDTH)).astype(np.float32)
+    columns = rng.normal(size=(tokens, _WIDTH + 5)).astype(np.float32)
+    up = (rng.normal(size=(rows, rank)) * 0.1).astype(np.float16)
+    down = (rng.normal(size=(rank, _WIDTH)) * 0.1).astype(np.float16)
+
+    low = gated_products(mx.array(raw), mx.array(down), (mx.array(columns), 5))
+    y = np.array(bank(mx.array(x), (mx.array(up), low)))
+
+    gated = raw / (1.0 + np.exp(-columns[:, 5:]))
+    expected = np.concatenate(
+        [x[source].astype(np.float64) @ weights.T for source, weights in dense], axis=1
+    )
+    expected[:, :rows] += gated @ down.T.astype(np.float64) @ up.T
+    np.testing.assert_allclose(y, expected, atol=4e-3 * np.abs(expected).max())
+
+
+def test_fused_correction_equals_separate_row_products_bit_for_bit() -> None:
+    rng = np.random.default_rng(9)
+    bank, _ = _bank(rng)
+    x = mx.array(_inputs(rng, 2, 5, _WIDTH))
+    raw = mx.array(rng.normal(size=(5, _WIDTH)).astype(np.float32))
+    up = mx.array(rng.normal(size=(96, 32)).astype(np.float16))
+    down = mx.array(rng.normal(size=(32, _WIDTH)).astype(np.float16))
+
+    low = gated_products(raw, down)
+    fused = bank(x, (up, low))
+
+    assert mx.array_equal(low, row_products(raw, down)).item()
+    separate = bank(x).at[:, :96].add(row_products(low, up))
+    assert mx.array_equal(fused, separate).item()
+    with pytest.raises(ValueError, match="rank"):
+        bank(x, (up[:, :16], low[:, :16]))
+
+
 def test_malformed_tiles_are_rejected() -> None:
     rng = np.random.default_rng(3)
     codes, scales, _ = level_matrix(rng, 32, _WIDTH, 4)
@@ -160,9 +202,8 @@ def test_rotation_matches_its_matrix(width: int, blocks: int) -> None:
     rotation = BlockRotation(mx.array(signs), mx.array(factor))
     x = rng.normal(size=(2, 5, width)).astype(np.float32)
 
-    plain, raw = rotation(mx.array(x))
+    plain = rotation(mx.array(x))
 
-    assert raw is None
     np.testing.assert_allclose(np.array(plain), rotate(x, signs, factor), atol=5e-3)
     np.testing.assert_allclose(
         np.array(rotation.inverse(mx.array(rotate(x[0], signs, factor)))),
@@ -179,16 +220,15 @@ def test_rotation_gates_its_input() -> None:
     x = rng.normal(size=(1, 3, width)).astype(np.float32)
     columns = rng.normal(size=(3, width + 7)).astype(np.float32)
 
-    rotated, raw = rotation(mx.array(x), gate=(mx.array(columns), 7), keep_input=True)
+    rotated = rotation(mx.array(x), gate=(mx.array(columns), 7))
 
     gated = x / (1.0 + np.exp(-columns[:, 7:]))
-    np.testing.assert_allclose(np.array(raw), gated, atol=1e-5)
     np.testing.assert_allclose(
         np.array(rotated), rotate(gated, signs, factor), atol=5e-3
     )
 
     pair = rng.normal(size=(1, 3, 2 * width)).astype(np.float32)
-    soft, _ = rotation(mx.array(pair), soft_caps=mx.array([4.0, 25.0]))
+    soft = rotation(mx.array(pair), soft_caps=mx.array([4.0, 25.0]))
 
     gate, up = pair[..., :width], pair[..., width:]
     product = 4.0 * np.tanh(gate / 4.0) / (1.0 + np.exp(-gate))

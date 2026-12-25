@@ -12,6 +12,7 @@ constexpr constant uint TILED_VECTORS = TILED_COLUMNS / 4;
 constexpr constant uint TILED_STREAM_CHUNKS = 9;
 constexpr constant uint TILED_DESCRIPTOR = 5;
 constexpr constant uint TILED_BLOCK = 8;
+constexpr constant uint TILED_BOOK_ROWS = 1024;
 constexpr constant float TILED_BOOK_SCALE = 1.0f / 36.0f;
 
 enum TiledFormat : int {
@@ -53,13 +54,36 @@ inline ushort tiled_mix(ushort x) {
   return x;
 }
 
+inline half4 tiled_flip(half4 value, ushort h) {
+  const ushort4 flips = ushort4(h) & ushort4(0x400, 0x800, 0x1000, 0x2000);
+  return select(value, -value, bool4(flips));
+}
+
 template <typename Book>
 inline half4 tiled_codeword(ushort window, Book book) {
-  const uint h = tiled_mix(window);
-  const half4 value = book[rotate(ushort(h), ushort(2)) & 4095];
-  const uint2 flips =
-      uint2((h & 0x0C00u) * 0x100020u, (h & 0x3000u) * 0x40008u) & 0x80008000u;
-  return as_type<half4>(as_type<uint2>(value) ^ flips);
+  const ushort h = tiled_mix(window);
+  half4 value = book[h & (TILED_BOOK_ROWS - 1)];
+  value = (h & 0x4000) ? value.yzwx : value;
+  value = (h & 0x8000) ? value.zwxy : value;
+  return tiled_flip(value, h);
+}
+
+struct TiledTurnedBook {
+  const device half4* rows;
+};
+
+inline half4 tiled_codeword(ushort window, TiledTurnedBook book) {
+  const ushort h = tiled_mix(window);
+  return tiled_flip(book.rows[TILED_BOOK_ROWS + (rotate(h, ushort(2)) & 4095)], h);
+}
+
+template <int MAX_TOKENS>
+inline auto tiled_step_book(const device half4* rows) {
+  if constexpr (MAX_TOKENS > 8) {
+    return TiledTurnedBook{rows};
+  } else {
+    return rows;
+  }
 }
 
 template <int BITS>
@@ -220,13 +244,47 @@ inline float tiled_row_scale(const device half* scales, uint lane) {
   return TiledTraits<FORMAT>::is_trellis ? float(scales[lane]) * TILED_BOOK_SCALE : 1.0f;
 }
 
+struct TiledPlain {
+  float operator()(uint, uint) const { return 0.0f; }
+};
+
+template <typename U>
+struct TiledCorrection {
+  const device U* up;
+  const device float* low;
+  uint rank;
+  uint rows;
+  uint output_rows;
+
+  float operator()(uint offset, uint lane) const {
+    const uint first = offset % output_rows;
+    if (first >= rows) {
+      return 0.0f;
+    }
+    const uint span = rank / 32;
+    const device float* values = low + (offset / output_rows) * rank;
+    float mine = 0.0f;
+#pragma unroll
+    for (uint r = 0; r < TILED_ROWS; r++) {
+      const device U* factors = up + min(first + r, rows - 1) * rank;
+      float part = 0.0f;
+      for (uint i = lane * span; i < (lane + 1) * span; i++) {
+        part += values[i] * float(factors[i]);
+      }
+      const float total = simd_sum(part);
+      mine = r == lane ? total : mine;
+    }
+    return first + lane < rows ? mine : 0.0f;
+  }
+};
+
 template <int SPLITS>
 struct TiledPartials {
   threadgroup float* sums;
   uint split;
 };
 
-template <int FORMAT, int N, int COUNT, int SPLITS, typename Book>
+template <int FORMAT, int N, int COUNT, int SPLITS, typename Book, typename Extra>
 inline void tiled_rows(
     const device uchar* tile,
     const device half* scales,
@@ -237,6 +295,7 @@ inline void tiled_rows(
     const thread uint* y_offsets,
     uint count,
     TiledPartials<SPLITS> partials,
+    Extra extra,
     uint lane) {
   float acc[COUNT];
 #pragma unroll
@@ -283,7 +342,9 @@ inline void tiled_rows(
 #pragma unroll
   for (int t = 0; t < COUNT; t++) {
     if (uint(t) < count) {
-      y[y_offsets[t] + lane] = acc[t] * row_scale;
+#pragma METAL fp contract(off)
+      const float product = acc[t] * row_scale;
+      y[y_offsets[t] + lane] = product + extra(y_offsets[t], lane);
     }
   }
 }
@@ -373,7 +434,7 @@ inline void tiled_rows_blocked(
   }
 }
 
-template <int FORMAT, int N, int MAX_TOKENS, int SPLITS, typename Book>
+template <int FORMAT, int N, int MAX_TOKENS, int SPLITS, typename Book, typename Extra>
 inline void tiled_run(
     const device uchar* tile,
     const device half* scales,
@@ -384,6 +445,7 @@ inline void tiled_run(
     const thread uint* y_offsets,
     uint count,
     threadgroup float* scratch,
+    Extra extra,
     uint split,
     uint lane) {
   const TiledPartials<SPLITS> partials{scratch, split};
@@ -391,20 +453,20 @@ inline void tiled_run(
   if constexpr (MAX_TOKENS <= 8) {
     if (MAX_TOKENS == 1 || count == 1) {
       tiled_rows<FORMAT, N, 1, SPLITS>(
-          tile, scales, book, x, x_rows, y, y_offsets, count, partials, lane);
+          tile, scales, book, x, x_rows, y, y_offsets, count, partials, extra, lane);
     } else if (MAX_TOKENS == 2 || count == 2) {
       tiled_rows<FORMAT, N, 2, SPLITS>(
-          tile, scales, book, x, x_rows, y, y_offsets, count, partials, lane);
+          tile, scales, book, x, x_rows, y, y_offsets, count, partials, extra, lane);
     } else if (MAX_TOKENS <= 4 || count <= 4) {
       tiled_rows<FORMAT, N, 4, SPLITS>(
-          tile, scales, book, x, x_rows, y, y_offsets, count, partials, lane);
+          tile, scales, book, x, x_rows, y, y_offsets, count, partials, extra, lane);
     } else {
       tiled_rows<FORMAT, N, 8, SPLITS>(
-          tile, scales, book, x, x_rows, y, y_offsets, count, partials, lane);
+          tile, scales, book, x, x_rows, y, y_offsets, count, partials, extra, lane);
     }
   } else if (count <= 2) {
     tiled_rows<FORMAT, N, 2, SPLITS>(
-        tile, scales, book, x, x_rows, y, y_offsets, count, partials, lane);
+        tile, scales, book, x, x_rows, y, y_offsets, count, partials, extra, lane);
   } else if (count <= 8) {
     tiled_rows_blocked<FORMAT, N, 1>(
         tile, scales, book, x, x_rows, y, y_offsets, count, staged, lane);
@@ -428,12 +490,12 @@ inline uint tiled_member(uint count, uint entry, uint lane) {
   case FORMAT:                                                                  \
     if ((FORMATS & (1 << FORMAT)) != 0) {                                       \
       tiled_run<FORMAT, N, MAX_TOKENS, SPLITS>(                                         \
-          tile, scales, book, x, x_rows, y, y_offsets, count, scratch, split,     \
+          tile, scales, book, x, x_rows, y, y_offsets, count, scratch, extra, split, \
           lane);                                                                \
     }                                                                           \
     break;
 
-template <int FORMATS, int N, int MAX_TOKENS, int SPLITS, typename Book>
+template <int FORMATS, int N, int MAX_TOKENS, int SPLITS, typename Book, typename Extra>
 inline void tiled_dispatch(
     uint format,
     const device uchar* tile,
@@ -445,6 +507,7 @@ inline void tiled_dispatch(
     const thread uint* y_offsets,
     uint count,
     threadgroup float* scratch,
+    Extra extra,
     uint split,
     uint lane) {
   switch (int(format)) {
@@ -463,7 +526,7 @@ inline void tiled_dispatch(
 
 #undef MLX_AIR_TILED_CASE
 
-template <int FORMATS, int N, int MAX_TOKENS, int SPLITS, typename Book, typename Meta>
+template <int FORMATS, int N, int MAX_TOKENS, int SPLITS, typename Book, typename Meta, typename Extra>
 inline void tiled_dense(
     const device uchar* codes,
     const device half* scales,
@@ -473,6 +536,7 @@ inline void tiled_dense(
     Meta meta,
     device float* y,
     threadgroup float* scratch,
+    Extra extra,
     uint unit,
     uint index,
     uint split,
@@ -496,7 +560,7 @@ inline void tiled_dense(
   }
   tiled_dispatch<FORMATS, N, MAX_TOKENS, SPLITS>(
       descriptor[0], codes + ulong(descriptor[1]) * 64, scales + descriptor[2], book,
-      x, x_rows, y, y_offsets, count, scratch, split, lane);
+      x, x_rows, y, y_offsets, count, scratch, extra, split, lane);
 }
 
 template <
@@ -557,7 +621,7 @@ inline void tiled_expert(
       codes + ulong(layout[expert * 4 + 2 + uint(SIDE)]) + ulong(index) * tile_bytes;
   tiled_dispatch<FORMATS, N, MAX_TOKENS, SPLITS>(
       format, tile, scales + ulong(expert) * rows + index * TILED_ROWS, book, x, x_rows,
-      y, y_offsets, count, scratch, split, lane);
+      y, y_offsets, count, scratch, TiledPlain{}, split, lane);
 }
 
 inline ushort tiled_byte_window(const device uchar* stream, uint bit, uint bytes) {

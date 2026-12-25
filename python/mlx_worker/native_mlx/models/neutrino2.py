@@ -26,6 +26,7 @@ from ..tiled_matmul import (
     TiledMatrix,
     decode_embedding,
     expand_book,
+    gated_products,
 )
 from .inkling2 import (
     Inkling2Config,
@@ -48,6 +49,7 @@ _SIDES = ("gu", "dn")
 _HEAD_TRELLIS_BITS = 8
 _SHORTLIST_CHUNK = 4096
 _PLAIN_TIER = 3
+_FUSED_TOKENS = 16
 
 
 class LowRankCorrection:
@@ -62,8 +64,17 @@ class LowRankCorrection:
 
         return [self.up, self.down]
 
-    def __call__(self, x: mx.array) -> mx.array:
-        return small_product(small_product(x, self.down), self.up)
+    def __call__(
+        self, x: mx.array, gate: tuple[mx.array, int] | None = None
+    ) -> tuple[mx.array, mx.array]:
+        """Return ``A`` and ``B x`` for :class:`TiledBank` to multiply and add."""
+
+        if int(x.shape[0]) <= _FUSED_TOKENS:
+            return self.up, gated_products(x, self.down, gate)
+        if gate is not None:
+            columns, start = gate
+            x = x / (1.0 + mx.exp(-columns[:, start : start + int(x.shape[1])]))
+        return self.up, x @ self.down.T
 
 
 class Neutrino2Projections:
@@ -104,12 +115,8 @@ class Neutrino2Projections:
     def __call__(self, x: mx.array) -> mx.array:
         """Return the products of ``(3, tokens, hidden)`` normalized inputs."""
 
-        rotated, _ = self.rotation(x[: self.sources])
-        projected = self.bank(rotated)
-        if self.correction is None:
-            return projected
-        start, end = self.ranges[0]
-        return projected.at[:, start:end].add(self.correction(x[0]))
+        correction = self.correction(x[0]) if self.correction else None
+        return self.bank(self.rotation(x[: self.sources]), correction)
 
 
 class Neutrino2Output:
@@ -135,13 +142,8 @@ class Neutrino2Output:
     def __call__(self, x: mx.array, gate: tuple[mx.array, int]) -> mx.array:
         """Return the product of the sigmoid-gated ``(1, tokens, width)`` input."""
 
-        rotated, gated = self.rotation(
-            x, gate=gate, keep_input=self.correction is not None
-        )
-        y = self.bank(rotated)
-        if self.correction is None or gated is None:
-            return y
-        return y + self.correction(gated[0])
+        correction = self.correction(x[0], gate) if self.correction else None
+        return self.bank(self.rotation(x, gate=gate), correction)
 
 
 class Neutrino2ExpertSide:
@@ -187,8 +189,8 @@ class Neutrino2ExpertSide:
         See ``inkling2.PackedExperts.__call__`` for the arguments.
         """
 
-        rotated, _ = self.rotation(x[None], soft_caps=soft_caps)
-        return self.experts(rotated[0], experts, plan, x_div=x_div)
+        rotated = self.rotation(x[None], soft_caps=soft_caps)[0]
+        return self.experts(rotated, experts, plan, x_div=x_div)
 
 
 class Neutrino2Embedding:
@@ -252,7 +254,7 @@ class Neutrino2Head:
         mx.eval(self.rotation.arrays(), self.bank.arrays(), self.plain, self.position)
 
     def __call__(self, hidden: mx.array) -> mx.array:
-        rotated, _ = self.rotation(hidden[None])
+        rotated = self.rotation(hidden[None])
         ordered = mx.concatenate(
             [self.bank(rotated), small_product(hidden, self.plain)], axis=-1
         )

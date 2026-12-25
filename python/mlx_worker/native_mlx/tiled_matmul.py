@@ -40,6 +40,7 @@ _CODE_ALIGNMENT = 64
 _MAX_ROW_TOKENS = 8
 _MAX_SPLITS = 4
 _BLOCKED_TOKENS = 32
+_PRODUCT_ROWS = 4
 _ROTATION_SIMDGROUPS = 3
 _ROTATION_THREADS = _ROTATION_SIMDGROUPS * 32
 _PLAIN, _SIGMOID, _SOFT = range(3)
@@ -49,8 +50,9 @@ _DENSE_SOURCE = """
         MAX_TOKENS > 8 ? 1024 : SPLITS > 1 ? SPLITS * MAX_TOKENS * 32 : 1];
     mlx_air::tiled_dense<FORMATS, N, MAX_TOKENS, SPLITS>(
         reinterpret_cast<const device uchar*>(codes), scales, descriptors,
-        reinterpret_cast<const device half4*>(book), x, meta, y,
-        scratch,
+        mlx_air::tiled_step_book<MAX_TOKENS>(
+            reinterpret_cast<const device half4*>(book)), x, meta, y,
+        scratch, EXTRA,
         threadgroup_position_in_grid.x, threadgroup_position_in_grid.y,
         simdgroup_index_in_threadgroup,
         thread_index_in_simdgroup);
@@ -61,10 +63,26 @@ _EXPERT_SOURCE = """
         MAX_TOKENS > 8 ? 1024 : SPLITS > 1 ? SPLITS * MAX_TOKENS * 32 : 1];
     mlx_air::tiled_expert<FORMATS, N, MAX_TOKENS, SPLITS, SIDE>(
         reinterpret_cast<const device uchar*>(codes), scales, layout,
-        reinterpret_cast<const device half4*>(book), x, experts, order, units,
+        mlx_air::tiled_step_book<MAX_TOKENS>(
+            reinterpret_cast<const device half4*>(book)), x, experts, order, units,
         units_shape[0], meta, y, scratch,
         threadgroup_position_in_grid.x, threadgroup_position_in_grid.y,
         simdgroup_index_in_threadgroup,
+        thread_index_in_simdgroup);
+"""
+
+_PLAIN_EXTRA = "mlx_air::TiledPlain{}"
+_CORRECTION_EXTRA = """mlx_air::TiledCorrection<U>{
+            up, low, uint(up_shape[1]), uint(up_shape[0]), meta[1]}"""
+
+_INPUT_PRODUCTS_SOURCE = """
+    uint token = threadgroup_position_in_grid.y;
+    mlx_air::RotationSource<INPUT, N, X> source{
+        x + ulong(token) * N,
+        gate + ulong(token) * gate_layout[0] + gate_layout[1], x, float2(1.0f)};
+    mlx_air::rotation_input_products<N, GROUP>(
+        source, weight, y + token * weight_shape[0],
+        threadgroup_position_in_grid.x * GROUP, weight_shape[0],
         thread_index_in_simdgroup);
 """
 
@@ -78,8 +96,8 @@ _ROTATE_SOURCE = """
         x + ulong(row) * (INPUT == mlx_air::ROTATE_SOFT ? 2 * WIDTH : WIDTH),
         gate + ulong(index % tokens) * gate_layout[0] + gate_layout[1],
         signs, float2(caps[0], caps[1])};
-    mlx_air::rotate_blocks<INPUT, A, B, SIMDGROUPS, RAW>(
-        source, factor, y + ulong(index) * WIDTH, raw + ulong(index) * WIDTH, staged,
+    mlx_air::rotate_blocks<INPUT, A, B, SIMDGROUPS>(
+        source, factor, y + ulong(index) * WIDTH, staged,
         simdgroup_index_in_threadgroup, thread_index_in_simdgroup);
 """
 
@@ -145,13 +163,14 @@ def expand_book(book: mx.array) -> mx.array:
         book: ``(1024, 4)`` int8 codebook.
 
     Returns:
-        ``(4096, 4)`` float16 table whose row ``4 * i + r`` is row ``i`` rotated
-        left by ``r`` columns.
+        ``(5120, 4)`` float16 table: the codebook, which short steps read, then
+        4096 rows where row ``4 * i + r`` is row ``i`` rotated left by ``r``
+        columns, which longer steps read.
     """
 
     rows = book.astype(mx.float16)
-    turned = [mx.roll(rows, -turn, axis=1) for turn in range(4)]
-    return mx.contiguous(mx.stack(turned, axis=1).reshape(-1, 4))
+    turned = mx.stack([mx.roll(rows, -turn, axis=1) for turn in range(4)], axis=1)
+    return mx.contiguous(mx.concatenate([rows, turned.reshape(-1, 4)]))
 
 
 def _row_tokens(tokens: int) -> int:
@@ -227,11 +246,16 @@ class TiledBank:
 
         return [self.codes, self.scales, self.descriptors, self.book]
 
-    def __call__(self, x: mx.array) -> mx.array:
+    def __call__(
+        self, x: mx.array, correction: tuple[mx.array, mx.array] | None = None
+    ) -> mx.array:
         """Multiply every matrix with its input.
 
         Args:
             x: ``(inputs, tokens, input_width)`` float16 rotated inputs.
+            correction: ``(rows, rank)`` matrix and ``(tokens, rank)`` float32
+                vectors whose product is added to the first ``rows`` columns;
+                the rank must be a multiple of 32.
 
         Returns:
             ``(tokens, output_rows)`` float32 products.
@@ -243,26 +267,38 @@ class TiledBank:
         )
         units = math.ceil(tokens / max_tokens)
         splits = self.splits if max_tokens <= _MAX_ROW_TOKENS else 1
-        return _dense_kernel()(
-            inputs=[
-                self.codes,
-                self.scales,
-                self.descriptors,
-                self.book,
-                x,
-                _meta(tokens, self.output_rows, self.tiles),
-            ],
-            template=[
-                ("FORMATS", self.formats),
-                ("N", self.input_width),
-                ("MAX_TOKENS", max_tokens),
-                ("SPLITS", splits),
-            ],
+        if correction is not None and int(correction[0].shape[1]) % TILE_ROWS:
+            raise ValueError(f"correction rank must be a multiple of {TILE_ROWS}")
+        fused = correction is not None and max_tokens <= _MAX_ROW_TOKENS
+        inputs = [
+            self.codes,
+            self.scales,
+            self.descriptors,
+            self.book,
+            x,
+            _meta(tokens, self.output_rows, self.tiles),
+        ]
+        template: list[tuple[str, Any]] = [
+            ("FORMATS", self.formats),
+            ("N", self.input_width),
+            ("MAX_TOKENS", max_tokens),
+            ("SPLITS", splits),
+        ]
+        if fused:
+            inputs += correction
+            template.append(("U", correction[0].dtype))
+        y = _dense_kernel(fused)(
+            inputs=inputs,
+            template=template,
             grid=(units * splits * TILE_ROWS, self.tiles, 1),
             threadgroup=(splits * TILE_ROWS, 1, 1),
             output_shapes=[(tokens, self.output_rows)],
             output_dtypes=[mx.float32],
         )[0]
+        if correction is None or fused:
+            return y
+        up, low = correction
+        return y.at[:, : int(up.shape[0])].add(low @ up.T)
 
 
 class TiledExperts:
@@ -369,6 +405,43 @@ class TiledExperts:
         )[0]
 
 
+def gated_products(
+    x: mx.array, weight: mx.array, gate: tuple[mx.array, int] | None = None
+) -> mx.array:
+    """Return ``x @ weight.T``, with ``x`` scaled by a sigmoid gate if given.
+
+    Args:
+        x: ``(tokens, width)`` float32 inputs; the width must be a multiple of 32.
+        weight: ``(rows, width)`` float16 or float32 weights.
+        gate: Gate as in :meth:`BlockRotation.__call__`.
+
+    Returns:
+        ``(tokens, rows)`` float32 products that do not depend on other tokens.
+    """
+
+    tokens, width = (int(size) for size in x.shape)
+    rows = int(weight.shape[0])
+    gates, start = (x, 0) if gate is None else gate
+    return _input_products_kernel()(
+        inputs=[
+            x,
+            gates,
+            _meta(0 if gate is None else int(gates.shape[1]), start),
+            weight,
+        ],
+        template=[
+            ("INPUT", _PLAIN if gate is None else _SIGMOID),
+            ("N", width),
+            ("GROUP", _PRODUCT_ROWS),
+            ("X", x.dtype),
+        ],
+        grid=(math.ceil(rows / _PRODUCT_ROWS) * 32, tokens, 1),
+        threadgroup=(32, 1, 1),
+        output_shapes=[(tokens, rows)],
+        output_dtypes=[mx.float32],
+    )[0]
+
+
 class BlockRotation:
     """Rotation ``(Q kron H / sqrt(A)) (signs * x)`` of ``B`` blocks of ``A``.
 
@@ -410,8 +483,7 @@ class BlockRotation:
         *,
         gate: tuple[mx.array, int] | None = None,
         soft_caps: mx.array | None = None,
-        keep_input: bool = False,
-    ) -> tuple[mx.array, mx.array | None]:
+    ) -> mx.array:
         """Rotate inputs, optionally gating them first.
 
         Args:
@@ -420,11 +492,9 @@ class BlockRotation:
             gate: ``(tokens, columns)`` float32 array and the first of the
                 columns whose sigmoid scales the input.
             soft_caps: Caps of a soft gate, as in ``rotation.rotate_packed``.
-            keep_input: Also return the gated input before rotation.
 
         Returns:
-            ``(sources, tokens, width)`` float16 rotated inputs, and the
-            float32 gated inputs or ``None``.
+            ``(sources, tokens, width)`` float16 rotated inputs.
         """
 
         width = self.blocks * self.length
@@ -433,7 +503,7 @@ class BlockRotation:
             _SIGMOID if gate is not None else _SOFT if soft_caps is not None else _PLAIN
         )
         gates, start = (x, 0) if gate is None else gate
-        rotated, raw = _rotate_kernel()(
+        return _rotate_kernel()(
             inputs=[
                 x,
                 gates,
@@ -447,18 +517,13 @@ class BlockRotation:
                 ("A", self.length),
                 ("B", self.blocks),
                 ("SIMDGROUPS", _ROTATION_SIMDGROUPS),
-                ("RAW", keep_input),
                 ("X", x.dtype),
             ],
             grid=(sources * tokens * _ROTATION_THREADS, 1, 1),
             threadgroup=(_ROTATION_THREADS, 1, 1),
-            output_shapes=[
-                (sources, tokens, width),
-                (sources, tokens, width) if keep_input else (1,),
-            ],
-            output_dtypes=[mx.float16, mx.float32],
-        )
-        return rotated, raw if keep_input else None
+            output_shapes=[(sources, tokens, width)],
+            output_dtypes=[mx.float16],
+        )[0]
 
     def inverse(self, y: mx.array) -> mx.array:
         """Return ``(rows, width)`` vectors in the unrotated basis."""
@@ -491,14 +556,27 @@ def _meta(*values: int) -> mx.array:
     return mx.array(values, dtype=mx.uint32)
 
 
-@lru_cache(maxsize=1)
-def _dense_kernel() -> Any:
+@lru_cache(maxsize=2)
+def _dense_kernel(corrected: bool) -> Any:
+    names = ["codes", "scales", "descriptors", "book", "x", "meta"]
+    extra = _CORRECTION_EXTRA if corrected else _PLAIN_EXTRA
     return mx.fast.metal_kernel(
-        name="native_tiled_dense",
-        input_names=["codes", "scales", "descriptors", "book", "x", "meta"],
+        name="native_tiled_dense" + ("_corrected" if corrected else ""),
+        input_names=[*names, "up", "low"] if corrected else names,
         output_names=["y"],
-        source=_DENSE_SOURCE,
+        source=_DENSE_SOURCE.replace("EXTRA", extra),
         header=metal_header("tiled_matmul.metal"),
+    )
+
+
+@lru_cache(maxsize=1)
+def _input_products_kernel() -> Any:
+    return mx.fast.metal_kernel(
+        name="native_rotation_input_products",
+        input_names=["x", "gate", "gate_layout", "weight"],
+        output_names=["y"],
+        source=_INPUT_PRODUCTS_SOURCE,
+        header=metal_header("block_rotation.metal"),
     )
 
 
@@ -528,7 +606,7 @@ def _rotate_kernel() -> Any:
     return mx.fast.metal_kernel(
         name="native_rotate_blocks",
         input_names=["x", "gate", "signs", "factor", "gate_layout", "caps"],
-        output_names=["y", "raw"],
+        output_names=["y"],
         source=_ROTATE_SOURCE,
         header=metal_header("block_rotation.metal"),
     )
@@ -575,7 +653,8 @@ def decode_embedding(
     Args:
         tokens: ``(count,)`` token ids.
         tables: ``tiers`` and ``rows`` per token, the 4-bit, 3-bit, trellis and
-            plain rows with their scales, and the ``book`` from :func:`expand_book`.
+            plain rows with their scales, and the ``book`` from
+                :func:`expand_book`.
         width: Columns of a row.
 
     Returns:

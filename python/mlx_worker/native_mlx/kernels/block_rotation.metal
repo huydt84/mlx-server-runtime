@@ -32,12 +32,11 @@ struct BlockRotationTarget {
   }
 };
 
-template <int INPUT, int A, int B, int SIMDGROUPS, bool RAW, typename X, typename Y>
+template <int INPUT, int A, int B, int SIMDGROUPS, typename X, typename Y>
 inline void rotate_blocks(
     const thread RotationSource<INPUT, A * B, X>& source,
     const device float* factor,
     device Y* y,
-    device float* raw,
     threadgroup float* staged,
     uint simd,
     uint lane) {
@@ -47,16 +46,38 @@ inline void rotate_blocks(
         BlockRotationTarget<A, B, Y>{y}, simd, lane);
   } else {
     for (uint i = simd * 32 + lane; i < uint(A * B); i += SIMDGROUPS * 32) {
-      const float value = source.raw(i);
-      staged[i] = value * source.signs[i];
-      if (RAW) {
-        raw[i] = value;
-      }
+      staged[i] = source(i);
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     rotate_vector<A, B, SIMDGROUPS>(
         BlockRotationStaged<A, B>{staged}, factor, BlockRotationTarget<A, B, Y>{y}, simd,
         lane);
+  }
+}
+
+template <int N, int GROUP, typename Source, typename W>
+inline void rotation_input_products(
+    const thread Source& source,
+    const device W* weight,
+    device float* y,
+    uint first,
+    uint rows,
+    uint lane) {
+  constexpr uint SPAN = uint(N) / 32;
+  float acc[GROUP] = {0.0f};
+  for (uint i = lane * SPAN; i < (lane + 1) * SPAN; i++) {
+    const float value = source.raw(i);
+#pragma unroll
+    for (uint r = 0; r < uint(GROUP); r++) {
+      acc[r] += value * float(weight[min(first + r, rows - 1) * uint(N) + i]);
+    }
+  }
+#pragma unroll
+  for (uint r = 0; r < uint(GROUP); r++) {
+    const float total = simd_sum(acc[r]);
+    if (lane == 0 && first + r < rows) {
+      y[first + r] = total;
+    }
   }
 }
 
