@@ -18,6 +18,9 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 - Inkling-2 family routing runs as two launches spread over the GPU cores and
   keeps router weights in float16, with identical experts and weights.
+- Neutrino-2 decodes in 27.12 ms per token instead of 32.39 ms on an M4 Pro, with
+  identical single-stream outputs, through a smaller trellis table and a fused
+  low-rank correction.
 
 ## [0.6.0] - 2026-12-25
 

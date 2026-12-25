@@ -212,10 +212,21 @@ Why a 4,096-character Supertonic 3 request took 6.72 s end-to-end (`4.22 s` MLX 
 
 ---
 
+**Dec 25, 2026 · 6 min read**
+
+### [Serving Neutrino-2 on Apple M4 Pro: Smaller Tables, Split Routing, and Two Optimizations That Changed the Output](2026-12-25-neutrino-2-tiled-trellis-kernels.md)
+
+Why a 4.84 GB trellis-coded MoE first decoded slower than a larger pack, how an
+8 KB codebook, routing split over GPU cores, and a fused low-rank correction cut
+decode from 32.39 to 27.12 ms per token, and why a faster kernel was rejected
+after it changed greedy outputs.
+
+---
+
 ## Reading paths
 
 - **New to LLM inference:** 2, 5, 3, 6, 8, 11, 18.
-- **Apple Silicon and MLX specifics:** 3, 4, 6, 9, 13, 14, 15, 16, 17, 18, 19.
+- **Apple Silicon and MLX specifics:** 3, 4, 6, 9, 13, 14, 15, 16, 17, 18, 19, 20.
 - **Running or operating MLX Air:** 1, 10, 11, 18.
 
 ## Writing a post
