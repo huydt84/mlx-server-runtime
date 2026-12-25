@@ -44,11 +44,24 @@ banks together took 262.6 µs, 160.5 µs without hashing, rotation, and signs, a
 
 ## Runtime Improvements
 
-No scheduler, gateway, or IPC code changed. One setting matters for long
-prompts, and we left its default alone. A 2,048-token prompt in a direct
-scheduler run took 5,672 ms with chunks of 256 tokens, 5,035 ms with 512, and
-4,707 ms with 1,024 (lower is better), because each expert is decoded once per
-chunk. A 1,024-token chunk also holds up other streams for about 2.4 s.
+### Prompts borrow the idle part of a step
+
+Each expert is decoded once per prefill step, so larger chunks spread that cost
+over more tokens. A 2,048-token prompt in a direct scheduler run took 5,672 ms
+with chunks of 256 tokens, 5,035 ms with 512, and 4,707 ms with 1,024 (lower is
+better). A larger default would also pause every decoding stream for a whole
+chunk, about 2.4 s at 1,024 tokens instead of 0.7 s.
+
+The memory plan already reserves a step of four prompts times 256 tokens, and a
+lone prompt used a quarter of it. While no request decodes, the selected prompts
+now split that full step ([ADR-0021](../adr/0021-idle-prefill-budget.md)): one
+reads 1,024 tokens, two read 512 each, four read 256. Once a request decodes,
+chunks return to 256.
+
+- **Decoding streams are not paused longer.** With a 2,048-token prompt arriving
+  beside a stream, its longest gap was 0.80 s before and after.
+- **New arrivals can wait longer.** A request that arrives while a lone prompt is
+  read waits for its current chunk.
 
 ## Cache / Kernel Improvements
 
@@ -117,6 +130,8 @@ previous commit instead of the baseline.
 
 ## Results
 
+### Kernels
+
 Mean over four trials. Lower latency is better.
 
 | Configuration | Workload, metric | Baseline `2544729` | Candidate `24f968a` | Change |
@@ -139,11 +154,43 @@ varied by 5.4% and 5.2%, above the 5% limit. Its outputs also depend on how
 requests are batched: 16 of 32 prompts gave more than one output within the
 baseline itself, so parity cannot be judged there.
 
-Raw results: [baseline](../../benchmarks/results/tiled-weights-2544729/report.md),
-[candidate](../../benchmarks/results/tiled-weights-24f968a/report.md).
+### Shared prefill step
+
+This is a separate comparison: baseline `98803db`, candidate `5a82e61`, both on
+AC power with no other GPU job. The 5.4 GB Inkling-2-Mini pack ran the
+`packed_prefill` suite, six trials per row. TTFT on `cold_prefill_2k_c1`, about
+3,750 tokens (lower is better):
+
+| Model, configuration | Baseline | Candidate | Change | Equal outputs |
+|---|---:|---:|---|---:|
+| Neutrino-2, `packed` | 9,663 ms | 8,582 ms | 11.2% lower, better | 4 of 16 |
+| Neutrino-2, `packed_drafter` | 9,850 ms | 8,618 ms | 12.5% lower, better | 4 of 16 |
+| Inkling-2-Mini 5.4 GB, `packed` | 8,015 ms | 7,408 ms | 7.6% lower, better | 24 of 24 |
+
+**This change does not keep Neutrino-2's long-prompt text.** Chunk boundaries
+change rounding, and expert routing can flip on near-ties. Mean negative
+log-likelihood over three 1,024-token texts was 1.3206 nats with 256-token
+chunks, 1.3203 with 128, and 1.3193 with 1,024, so we accepted a different text
+of equal quality. The kernel changes above were held to exact parity because
+there a difference could have hidden a bug.
+
+Prompts shorter than one chunk are unaffected: all 140 outputs of the decode and
+interactive workloads were equal. Their primary metrics moved by at most 3.0%,
+except decode with the drafter, 24.90 to 23.47 ms per token. No code on that path
+changed and its baseline varied by 4.2%, so we claim nothing from it. The same
+holds for `steady_short_c4`, whose baseline varied by 6.1% to 7.2%, above the 5%
+limit.
+
+Raw results, kernels: [baseline](../../benchmarks/results/tiled-weights-2544729/report.md),
+[candidate](../../benchmarks/results/tiled-weights-24f968a/report.md). Shared
+step, Neutrino-2: [baseline](../../benchmarks/results/tiled-weights-98803db/report.md),
+[candidate](../../benchmarks/results/tiled-weights-5a82e61/report.md); 5.4 GB pack:
+[baseline](../../benchmarks/results/packed-prefill-98803db/report.md),
+[candidate](../../benchmarks/results/packed-prefill-5a82e61/report.md).
 
 ```bash
 mlx-air bench run --suite tiled_weights
+mlx-air bench run --suite packed_prefill
 bash mlx-host-validation/scripts/native_packed_checkpoints.sh --checkpoint FermionResearch/Neutrino-2
 ```
 
@@ -152,8 +199,8 @@ Inkling-2-Mini pack, which shares the routing change.
 
 ## Next Steps
 
-1. **Prefill.** Larger chunks are the biggest measured gain left. Using them only
-   while no other stream is decoding would avoid the stall.
+1. **Prefill.** A 2,048-token chunk took 4,573 ms against 4,707 ms, so the next
+   gain has to come from the expert kernel rather than from larger chunks.
 2. **Expert banks.** They are still the largest part of a short step.
 3. **Concurrency.** `steady_short_c4` needs more trials before it can support a
    claim.

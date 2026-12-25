@@ -1,0 +1,27 @@
+[server]
+host = "127.0.0.1"
+port = 50466
+
+[worker]
+python = "/private/tmp/claude-501/s/424900480811/scratchpad/dist/home_chunk0/Library/Application Support/mlx-air/environments/benchmark/0.6.0/92ea3c3b9ab9d07c435ad7e5b55731872ee41491bb4af5d646cfcfc7141fb04b/bin/python3"
+module = "mlx_worker.main"
+backend = "native-mlx"
+model = "FermionResearch/Neutrino-2"
+ipc_path = "/tmp/mlx-air-501/benchmark-66917-6f0a88a9e3a8.sock"
+
+[generation]
+temperature = 0.0
+top_p = 1.0
+max_tokens = 128
+
+[limits]
+max_pending_requests = 8
+max_active_requests = 4
+max_prompt_tokens = 4352
+max_completion_tokens = 128
+max_total_tokens_per_request = 4480
+request_timeout_seconds = 300
+
+[telemetry]
+enable_prometheus = true
+metrics_path = "/metrics"

@@ -83,6 +83,14 @@ are pending, steps alternate: one step decodes every running request, the next
 prefills one chunk for one request (or up to the prompt concurrency when no
 request is decoding).
 
+Inkling-2-Mini and Neutrino-2 read faster in larger chunks. While no request is
+decoding, their prompts share a full step of prompt concurrency times chunk size
+tokens: with the defaults, one prompt reads 1,024 tokens per step and two read
+512 each ([ADR-0021](../adr/0021-idle-prefill-budget.md)). Streams that are
+already decoding are not paused for longer, but a request that arrives while a
+lone long prompt is read waits for its current chunk, up to about 2.4 s for
+Neutrino-2 on an M4 Pro.
+
 ## Configuration
 
 Select the native backend explicitly:
@@ -111,7 +119,7 @@ Useful native-v2 environment variables:
 | `MLX_RUNTIME_NATIVE_METAL_CAPTURE` | `0`, `1` | Requests optional heavy Metal capture preflight; requires process-start `MTL_CAPTURE_ENABLED=1` |
 | `MLX_RUNTIME_TOOL_CALL_PARSER` | `auto`, `none`, `json_tools`, `qwen3_coder`, `pythonic`, `inkling2` | Tool-call format of the model; set from `[worker] tool_call_parser` / `--tool-call-parser` |
 | `MLX_RUNTIME_TEXT_PROMPT_CONCURRENCY` | positive integer | Text prompt/prefill admission width |
-| `MLX_RUNTIME_TEXT_PREFILL_CHUNK_SIZE` | positive integer | Chunked-prefill token budget |
+| `MLX_RUNTIME_TEXT_PREFILL_CHUNK_SIZE` | positive integer | Prompt tokens one request reads per step |
 | `MLX_RUNTIME_MEMORY_UTILIZATION` | float in (0, 1] | Share of the Metal recommended working set for weights, activations, and the KV pool; the pool gets the remainder after the weights load. Set from `[memory] utilization` / `--memory-utilization` |
 | `MLX_RUNTIME_KV_CACHE_BYTES` | positive integer | Absolute KV page-pool size; overrides the utilization. Set from `[memory] kv_cache_bytes` / `--kv-cache-memory` |
 | `MLX_RUNTIME_TEXT_CACHE_BUDGET_BYTES` | positive integer | Legacy name for `MLX_RUNTIME_KV_CACHE_BYTES`, used when that is unset. The pool is allocated at startup and shared by in-flight requests and the prefix cache; new requests wait until their prompt plus `max_tokens` fits |
@@ -290,13 +298,6 @@ mlx-air serve --model FermionResearch/Neutrino-2
   tokens compute exactly what one-token steps compute.
 - **Speculation** uses the Inkling-2-Mini drafter below. Fermion Research's own
   draft head (`FermionResearch/Neutrino-2-Draft`) is not supported.
-
-On long prompts, a larger `MLX_RUNTIME_TEXT_PREFILL_CHUNK_SIZE` decodes each
-expert less often. A 2,048-token prompt took 5,672 ms with the default of 256,
-5,035 ms with 512, and 4,707 ms with 1,024 on an M4 Pro (one direct scheduler
-measurement, lower is better). Each chunk delays the other active streams for
-its whole duration, about 2.4 s at 1,024, and the activation reserve grows by
-0.5 MiB per token of a full prefill step.
 
 Neutrino-2 is distributed under the Fermion Community License. Powered by
 Neutrino, Fermion Research.
