@@ -1350,6 +1350,7 @@ def _scheduler(
     *,
     prefill_batch_size: int = 4,
     prefill_step_size: int = 256,
+    idle_prefill_tokens: int | None = None,
     prioritize_decode: bool = True,
     scheduling_policy: str = "fcfs",
 ) -> tuple[NativeContinuousScheduler, _FakeCacheCoordinator]:
@@ -1360,6 +1361,7 @@ def _scheduler(
             cache_coordinator,  # type: ignore[arg-type]
             prefill_batch_size=prefill_batch_size,
             prefill_step_size=prefill_step_size,
+            idle_prefill_tokens=idle_prefill_tokens,
             prioritize_decode=prioritize_decode,
             scheduling_policy=scheduling_policy,
         ),
@@ -1545,6 +1547,62 @@ def test_scheduler_owns_chunking_and_emits_typed_token_events() -> None:
     ]
     assert not any(event.kind == "token" for event in first + second)
     assert any(event.kind == "token" and event.token_id == 9 for event in third)
+
+
+def _chunk_sizes(executor: _FakeExecutor) -> list[list[int]]:
+    return [
+        [len(request.token_ids) for request in batch.requests]
+        for batch in executor.batches
+    ]
+
+
+def test_scheduler_gives_a_lone_prompt_the_idle_prefill_budget() -> None:
+    executor = _FakeExecutor()
+    scheduler, _ = _scheduler(executor, prefill_step_size=2, idle_prefill_tokens=8)
+    scheduler.submit(_schedulable("only", tuple(range(1, 12))))
+
+    scheduler.tick()
+    scheduler.tick()
+
+    assert _chunk_sizes(executor) == [[8], [3]]
+
+
+def test_scheduler_splits_the_idle_prefill_budget_between_prompts() -> None:
+    executor = _FakeExecutor()
+    scheduler, _ = _scheduler(executor, prefill_step_size=2, idle_prefill_tokens=8)
+    for name in ("first", "second"):
+        scheduler.submit(_schedulable(name, tuple(range(1, 7))))
+
+    scheduler.tick()
+    scheduler.tick()
+
+    assert _chunk_sizes(executor) == [[4, 4], [2, 2]]
+
+
+def test_scheduler_keeps_small_chunks_while_a_request_decodes() -> None:
+    executor = _FakeExecutor()
+    scheduler, _ = _scheduler(executor, prefill_step_size=2, idle_prefill_tokens=8)
+    scheduler.submit(_schedulable("running", (1,), max_tokens=8))
+    scheduler.tick()
+    scheduler.submit(_schedulable("long", tuple(range(1, 20))))
+
+    for _ in range(4):
+        scheduler.tick()
+    scheduler.finish("running")
+    scheduler.tick()
+
+    assert _chunk_sizes(executor) == [[1], [1], [2], [1], [2], [8]]
+
+
+def test_scheduler_never_shrinks_chunks_below_the_step_size() -> None:
+    executor = _FakeExecutor()
+    scheduler, _ = _scheduler(executor, prefill_step_size=4, idle_prefill_tokens=8)
+    for index in range(4):
+        scheduler.submit(_schedulable(f"request-{index}", (1, 2, 3, 4, 5)))
+
+    scheduler.tick()
+
+    assert _chunk_sizes(executor) == [[4, 4, 4, 4]]
 
 
 def _batch_shapes(executor: _FakeExecutor) -> list[list[tuple[str, str]]]:

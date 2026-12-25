@@ -299,6 +299,11 @@ def create_native_worker(
             "text_prefill_chunk_size",
             getattr(config, "prefill_chunk_size", 256),
         ),
+        idle_prefill_tokens=(
+            memory.prefill_tokens
+            if artifacts.architecture.spec.shares_idle_prefill
+            else None
+        ),
         scheduling_policy=getattr(config, "native_scheduling_policy", "fcfs"),
         execution_mode=getattr(config, "native_execution_mode", "overlap"),
         terminal_token_ids=artifacts.eos_token_ids,

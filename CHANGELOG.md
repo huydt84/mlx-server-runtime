@@ -25,6 +25,13 @@ and versions follow [Semantic Versioning](https://semver.org/).
 - Neutrino-2 decodes in 27.12 ms per token instead of 32.39 ms on an M4 Pro, with
   identical single-stream outputs, through a smaller trellis table and a fused
   low-rank correction.
+- While no request is decoding, Inkling-2-Mini and Neutrino-2 prompts share the
+  full prefill step instead of reading one chunk each. Time to first token of a
+  prompt of about 3,750 tokens fell from 9.66 to 8.58 s on Neutrino-2 and from
+  8.01 to 7.41 s on the 5.4 GB Inkling-2-Mini pack (M4 Pro). Greedy text can
+  differ from earlier versions on prompts longer than one chunk, a request
+  arriving during such a step waits longer, and the smallest KV budget of these
+  models grows by 120 MiB.
 
 ## [0.6.0] - 2026-12-25
 

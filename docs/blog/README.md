@@ -218,8 +218,9 @@ Why a 4,096-character Supertonic 3 request took 6.72 s end-to-end (`4.22 s` MLX 
 
 Why a 4.84 GB trellis-coded MoE first decoded slower than a larger pack, how an
 8 KB codebook, routing split over GPU cores, and a fused low-rank correction cut
-decode from 32.39 to 27.12 ms per token, and why a faster kernel was rejected
-after it changed greedy outputs.
+decode from 32.39 to 27.12 ms per token, why a faster kernel was rejected after
+it changed greedy outputs, and how lone prompts borrow the idle part of a
+prefill step.
 
 ---
 

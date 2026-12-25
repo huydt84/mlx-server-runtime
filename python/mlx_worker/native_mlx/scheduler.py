@@ -222,6 +222,7 @@ class NativeContinuousScheduler:
         *,
         prefill_batch_size: int = 4,
         prefill_step_size: int = 256,
+        idle_prefill_tokens: int | None = None,
         prioritize_decode: bool = True,
         scheduling_policy: str = "fcfs",
         execution_mode: str = "serial",
@@ -236,6 +237,7 @@ class NativeContinuousScheduler:
         self._cache_coordinator = cache_coordinator
         self._prefill_batch_size = int(prefill_batch_size)
         self._prefill_step_size = int(prefill_step_size)
+        self._idle_prefill_tokens = int(idle_prefill_tokens or 0)
         self._prioritize_decode = bool(prioritize_decode)
         self._policy = _policy_from_name(scheduling_policy)
         if execution_mode not in {"serial", "overlap"}:
@@ -763,14 +765,19 @@ class NativeContinuousScheduler:
         decode_waiting: bool,
         timings: dict[str, int],
     ) -> list[_SelectedWork]:
-        """Admit and select the next prefill chunks."""
+        """Admit and select the next prefill chunks.
+
+        A chunk delays every decoding request for its whole duration, so chunks
+        only exceed ``prefill_step_size`` while no request decodes. The selected
+        prompts then share ``idle_prefill_tokens``.
+        """
 
         prefill_limit = (
             1
             if decode_waiting and self._prioritize_decode
             else self._prefill_batch_size
         )
-        selected: list[_SelectedWork] = []
+        admitted: list[_ScheduledState] = []
         prefill_states = self._policy.order(
             prefill_states,
             scheduler_round=self._scheduler_round,
@@ -826,24 +833,28 @@ class NativeContinuousScheduler:
                 state.prompt_cursor = state.reused_prompt_tokens
                 state.running_started_at = time.perf_counter()
                 self._running[request_id] = state
-            start = state.prompt_cursor
-            end = min(len(state.work.prompt_token_ids), start + self._prefill_step_size)
-            tokens = state.work.prompt_token_ids[start:end]
-            selected.append(
-                _SelectedWork(
-                    state=state,
-                    request=ExecutionRequest(
-                        request_id=request_id,
-                        phase="prefill",
-                        token_ids=tokens,
-                        positions=tuple(range(start, end)),
-                        cache_handle=state.cache_handle,
-                        sampling=state.work.sampling,
-                    ),
-                )
-            )
+            admitted.append(state)
         self._last_step_prefilled = True
-        return selected
+        chunk = self._prefill_step_size
+        if admitted and not decode_waiting:
+            chunk = max(chunk, self._idle_prefill_tokens // len(admitted))
+        return [self._prefill_work(state, chunk) for state in admitted]
+
+    @staticmethod
+    def _prefill_work(state: _ScheduledState, chunk: int) -> _SelectedWork:
+        start = state.prompt_cursor
+        end = min(len(state.work.prompt_token_ids), start + chunk)
+        return _SelectedWork(
+            state=state,
+            request=ExecutionRequest(
+                request_id=state.work.request_id,
+                phase="prefill",
+                token_ids=state.work.prompt_token_ids[start:end],
+                positions=tuple(range(start, end)),
+                cache_handle=state.cache_handle,
+                sampling=state.work.sampling,
+            ),
+        )
 
     def _kv_available_pages(self) -> tuple[int, int] | None:
         """Return free KV pages not promised to running requests.
