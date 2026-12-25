@@ -16,7 +16,6 @@ from mlx_worker.native_mlx.inkling2_kernels import (
     blend_messages,
     mix_states,
     route_experts,
-    route_tokens,
     row_products,
     scaled_clip,
 )
@@ -226,28 +225,20 @@ def test_row_products_do_not_depend_on_the_step_size(rows: int) -> None:
         np.testing.assert_array_equal(np.array(alone[0]), out[token])
 
 
-def test_route_tokens_matches_row_products_and_route_experts_bit_for_bit() -> None:
+def test_row_products_accept_half_precision_weights() -> None:
     rng = np.random.default_rng(11)
-    x = rng.normal(size=(6, 128)).astype(np.float32)
-    weight = rng.normal(size=(64, 128)).astype(np.float32)
-    bias = rng.normal(size=(64,)).astype(np.float32) * 0.2
+    x = mx.array(rng.normal(size=(3, 96)).astype(np.float32))
+    weight = mx.array(rng.normal(size=(24, 96)).astype(np.float16))
 
-    chosen, weights = route_tokens(
-        mx.array(x), mx.array(weight), mx.array(bias), top=8, scale=2.5
-    )
-    ref_chosen, ref_weights = route_experts(
-        row_products(mx.array(x), mx.array(weight)), mx.array(bias), top=8, scale=2.5
-    )
+    out = row_products(x, weight)
 
-    np.testing.assert_array_equal(np.array(chosen), np.array(ref_chosen))
-    np.testing.assert_array_equal(np.array(weights), np.array(ref_weights))
-    for token in range(6):
-        c1, w1 = route_tokens(
-            mx.array(x[token : token + 1]),
-            mx.array(weight),
-            mx.array(bias),
-            top=8,
-            scale=2.5,
-        )
-        np.testing.assert_array_equal(np.array(c1[0]), np.array(chosen[token]))
-        np.testing.assert_array_equal(np.array(w1[0]), np.array(weights[token]))
+    assert mx.array_equal(out, row_products(x, weight.astype(mx.float32))).item()
+
+
+def test_route_experts_breaks_ties_by_the_lowest_expert() -> None:
+    logits = np.zeros((2, 40), dtype=np.float32)
+    logits[1, [35, 3]] = 1.0
+
+    chosen, _ = route_experts(mx.array(logits), mx.zeros((40,)), top=4, scale=1.0)
+
+    np.testing.assert_array_equal(np.array(chosen), [[0, 1, 2, 3], [3, 35, 0, 1]])

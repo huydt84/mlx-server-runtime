@@ -28,7 +28,6 @@ from ..inkling2_kernels import (
     blend_messages,
     mix_states,
     route_experts,
-    route_tokens,
     row_products,
     scaled_clip,
 )
@@ -258,6 +257,12 @@ class Weights:
         except KeyError as exc:
             raise ValueError(f"Inkling-2 checkpoint is missing {name!r}") from exc
         return tensor if dtype is None else tensor.astype(dtype)
+
+    def take_float(self, name: str) -> mx.array:
+        """Take a small matrix in float16 if it is stored so, else in float32."""
+
+        tensor = self.take(name)
+        return tensor if tensor.dtype == mx.float16 else tensor.astype(mx.float32)
 
     def maybe(self, name: str, dtype: Any = None) -> mx.array | None:
         return self.take(name, dtype) if name in self._tensors else None
@@ -513,7 +518,7 @@ class Inkling2Experts:
 
     def __init__(self, config: Inkling2Config, weights: Weights, layer: int):
         self.config = config
-        self.router = weights.take(f"model.layers.{layer}.mlp.gate.weight", mx.float32)
+        self.router = weights.take_float(f"model.layers.{layer}.mlp.gate.weight")
         self.bias = weights.router_bias(layer)
         self.soft_caps = mx.array(
             (config.gate_softcap, config.up_softcap), dtype=mx.float32
@@ -529,14 +534,12 @@ class Inkling2Experts:
         config = self.config
         tokens, hidden = (int(size) for size in x.shape)
         top = config.num_experts_per_tok
-        if tokens <= _ROW_PRODUCT_TOKENS:
-            chosen, weights = route_tokens(
-                x, self.router, self.bias, top=top, scale=config.route_scale
-            )
-        else:
-            chosen, weights = route_experts(
-                x @ self.router.T, self.bias, top=top, scale=config.route_scale
-            )
+        chosen, weights = route_experts(
+            small_product(x, self.router),
+            self.bias,
+            top=top,
+            scale=config.route_scale,
+        )
         experts = chosen.reshape(-1)
         plan = (
             single_token_plan(top)

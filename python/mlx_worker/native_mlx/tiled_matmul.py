@@ -38,28 +38,33 @@ _LEVEL_BITS = {LEVELS3: 3, LEVELS4: 4, LEVELS5: 5}
 _LEVEL_GROUP = {LEVELS3: 128, LEVELS4: 128, LEVELS5: 64}
 _CODE_ALIGNMENT = 64
 _MAX_ROW_TOKENS = 8
+_MAX_SPLITS = 4
 _BLOCKED_TOKENS = 32
 _ROTATION_SIMDGROUPS = 3
 _ROTATION_THREADS = _ROTATION_SIMDGROUPS * 32
 _PLAIN, _SIGMOID, _SOFT = range(3)
 
 _DENSE_SOURCE = """
-    threadgroup half4 staged[MAX_TOKENS > 8 ? 512 : 1];
-    mlx_air::tiled_dense<FORMATS, N, MAX_TOKENS>(
+    threadgroup float scratch[
+        MAX_TOKENS > 8 ? 1024 : SPLITS > 1 ? SPLITS * MAX_TOKENS * 32 : 1];
+    mlx_air::tiled_dense<FORMATS, N, MAX_TOKENS, SPLITS>(
         reinterpret_cast<const device uchar*>(codes), scales, descriptors,
-        reinterpret_cast<const device char4*>(book), x, meta, y,
-        reinterpret_cast<threadgroup half*>(staged),
+        reinterpret_cast<const device half4*>(book), x, meta, y,
+        scratch,
         threadgroup_position_in_grid.x, threadgroup_position_in_grid.y,
+        simdgroup_index_in_threadgroup,
         thread_index_in_simdgroup);
 """
 
 _EXPERT_SOURCE = """
-    threadgroup half4 staged[MAX_TOKENS > 8 ? 512 : 1];
-    mlx_air::tiled_expert<FORMATS, N, MAX_TOKENS, SIDE>(
+    threadgroup float scratch[
+        MAX_TOKENS > 8 ? 1024 : SPLITS > 1 ? SPLITS * MAX_TOKENS * 32 : 1];
+    mlx_air::tiled_expert<FORMATS, N, MAX_TOKENS, SPLITS, SIDE>(
         reinterpret_cast<const device uchar*>(codes), scales, layout,
-        reinterpret_cast<const device char4*>(book), x, experts, order, units,
-        units_shape[0], meta, y, reinterpret_cast<threadgroup half*>(staged),
+        reinterpret_cast<const device half4*>(book), x, experts, order, units,
+        units_shape[0], meta, y, scratch,
         threadgroup_position_in_grid.x, threadgroup_position_in_grid.y,
+        simdgroup_index_in_threadgroup,
         thread_index_in_simdgroup);
 """
 
@@ -119,6 +124,36 @@ def _check_width(fmt: int, input_width: int) -> None:
         raise ValueError(f"tiled width {input_width} must be a multiple of {unit}")
 
 
+def _column_splits(formats: int, input_width: int) -> int:
+    """Return how many SIMD groups share one tile's columns in short steps.
+
+    Every part must hold whole trellis streams or whole scale groups.
+    """
+
+    trellis = formats >> TRELLIS_BITS[0]
+    unit = STREAM_COLUMNS if trellis else _LEVEL_GROUP[LEVELS3]
+    splits = _MAX_SPLITS
+    while input_width % (splits * unit):
+        splits //= 2
+    return splits
+
+
+def expand_book(book: mx.array) -> mx.array:
+    """Return the kernels' trellis table for a stored codebook.
+
+    Args:
+        book: ``(1024, 4)`` int8 codebook.
+
+    Returns:
+        ``(4096, 4)`` float16 table whose row ``4 * i + r`` is row ``i`` rotated
+        left by ``r`` columns.
+    """
+
+    rows = book.astype(mx.float16)
+    turned = [mx.roll(rows, -turn, axis=1) for turn in range(4)]
+    return mx.contiguous(mx.stack(turned, axis=1).reshape(-1, 4))
+
+
 def _row_tokens(tokens: int) -> int:
     return 1 << (tokens - 1).bit_length()
 
@@ -137,7 +172,7 @@ class TiledBank:
         Args:
             input_width: Columns of every matrix.
             matrices: Matrices to concatenate.
-            book: ``(1024, 4)`` int8 trellis codebook.
+            book: Trellis table from :func:`expand_book`.
 
         Raises:
             ValueError: If a matrix does not hold whole tiles.
@@ -182,6 +217,7 @@ class TiledBank:
             self.output_rows += matrix.rows
             self.formats |= 1 << matrix.fmt
         self.tiles = len(descriptors)
+        self.splits = _column_splits(self.formats, input_width)
         self.codes = mx.concatenate(codes)
         self.scales = mx.concatenate(scales)
         self.descriptors = mx.array(descriptors, dtype=mx.uint32).reshape(-1)
@@ -206,6 +242,7 @@ class TiledBank:
             _BLOCKED_TOKENS if tokens > _MAX_ROW_TOKENS else _row_tokens(tokens)
         )
         units = math.ceil(tokens / max_tokens)
+        splits = self.splits if max_tokens <= _MAX_ROW_TOKENS else 1
         return _dense_kernel()(
             inputs=[
                 self.codes,
@@ -219,9 +256,10 @@ class TiledBank:
                 ("FORMATS", self.formats),
                 ("N", self.input_width),
                 ("MAX_TOKENS", max_tokens),
+                ("SPLITS", splits),
             ],
-            grid=(units * TILE_ROWS, self.tiles, 1),
-            threadgroup=(TILE_ROWS, 1, 1),
+            grid=(units * splits * TILE_ROWS, self.tiles, 1),
+            threadgroup=(splits * TILE_ROWS, 1, 1),
             output_shapes=[(tokens, self.output_rows)],
             output_dtypes=[mx.float32],
         )[0]
@@ -250,7 +288,7 @@ class TiledExperts:
             layout: ``(experts, 4)`` uint32 bits of both sides, then byte
                 offsets of both sides.
             side: Side of ``layout`` this matrix belongs to.
-            book: ``(1024, 4)`` int8 trellis codebook.
+            book: Trellis table from :func:`expand_book`.
 
         Raises:
             ValueError: If the layout names bytes outside ``codes`` or an
@@ -270,6 +308,7 @@ class TiledExperts:
             if end > codes.size or offset % 16:
                 raise ValueError("expert codes lie outside the payload")
             self.formats |= 1 << bits
+        self.splits = _column_splits(self.formats, input_width)
         self.input_width = input_width
         self.output_rows = rows
         self.codes = codes
@@ -299,6 +338,7 @@ class TiledExperts:
         """
 
         slots = int(experts.shape[0])
+        splits = self.splits if plan.max_tokens <= _MAX_ROW_TOKENS else 1
         return _expert_kernel()(
             inputs=[
                 self.codes,
@@ -315,10 +355,15 @@ class TiledExperts:
                 ("FORMATS", self.formats),
                 ("N", self.input_width),
                 ("MAX_TOKENS", plan.max_tokens),
+                ("SPLITS", splits),
                 ("SIDE", self.side),
             ],
-            grid=(plan.unit_count * TILE_ROWS, self.output_rows // TILE_ROWS, 1),
-            threadgroup=(TILE_ROWS, 1, 1),
+            grid=(
+                plan.unit_count * splits * TILE_ROWS,
+                self.output_rows // TILE_ROWS,
+                1,
+            ),
+            threadgroup=(splits * TILE_ROWS, 1, 1),
             output_shapes=[(slots, self.output_rows)],
             output_dtypes=[mx.float32],
         )[0]
@@ -506,7 +551,7 @@ _EMBEDDING_INPUTS = (
 _EMBEDDING_SOURCE = """
     mlx_air::tiled_embedding<N>(
         tokens, tiers, rows, codes4, scales4, codes3, scales3, streams, stream_scales,
-        plain, reinterpret_cast<const device char4*>(book), y,
+        plain, reinterpret_cast<const device half4*>(book), y,
         thread_position_in_grid.y, thread_position_in_grid.x);
 """
 
@@ -530,7 +575,7 @@ def decode_embedding(
     Args:
         tokens: ``(count,)`` token ids.
         tables: ``tiers`` and ``rows`` per token, the 4-bit, 3-bit, trellis and
-            plain rows with their scales, and the trellis ``book``.
+            plain rows with their scales, and the ``book`` from :func:`expand_book`.
         width: Columns of a row.
 
     Returns:

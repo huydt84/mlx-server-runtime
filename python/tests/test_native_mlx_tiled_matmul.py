@@ -16,6 +16,7 @@ from mlx_worker.native_mlx.tiled_matmul import (
     TiledExperts,
     TiledMatrix,
     decode_embedding,
+    expand_book,
 )
 
 from .tiled_weights import (
@@ -61,7 +62,7 @@ def _bank(rng: np.random.Generator) -> tuple[TiledBank, list[tuple[int, np.ndarr
         scales = rng.uniform(0.01, 0.03, size=32).astype(np.float16)
         matrices.append(TiledMatrix(bits, 32, mx.array(codes), mx.array(scales), 1))
         dense.append((1, weights * scales[:, None]))
-    return TiledBank(_WIDTH, matrices, mx.array(book)), dense
+    return TiledBank(_WIDTH, matrices, expand_book(mx.array(book))), dense
 
 
 @pytest.mark.parametrize("tokens", _TOKENS)
@@ -114,7 +115,7 @@ def test_experts_multiply_their_own_slots(tokens: int, side: int) -> None:
         mx.array(scales),
         mx.array(layout),
         side,
-        mx.array(book),
+        expand_book(mx.array(book)),
     )
     chosen = np.stack([rng.permutation(count)[:top] for _ in range(tokens)])
     slots = mx.array(chosen.reshape(-1).astype(np.uint32))
@@ -135,7 +136,7 @@ def test_experts_multiply_their_own_slots(tokens: int, side: int) -> None:
 def test_malformed_tiles_are_rejected() -> None:
     rng = np.random.default_rng(3)
     codes, scales, _ = level_matrix(rng, 32, _WIDTH, 4)
-    book = mx.array(random_book(rng))
+    book = expand_book(mx.array(random_book(rng)))
     with pytest.raises(ValueError, match="whole tiles"):
         TiledBank(
             _WIDTH, [TiledMatrix(LEVELS4, 64, mx.array(codes), mx.array(scales))], book
@@ -217,7 +218,7 @@ def test_embedding_decodes_every_tier() -> None:
         "streams": pack_streams(bits),
         "stream_scales": stream_scales,
         "plain": plain,
-        "book": book,
+        "book": expand_book(mx.array(book)),
     }
     order = rng.permutation(4 * rows)
 

@@ -150,36 +150,42 @@ inline void inkling2_route(
     float scale,
     device uint* chosen,
     device float* weights,
-    uint token) {
-  float best[TOP];
-  uint index[TOP];
-  for (int k = 0; k < TOP; k++) {
-    best[k] = -INFINITY;
-    index[k] = 0;
-  }
-  for (uint e = 0; e < EXPERTS; e++) {
-    const float score =
-        1.0f / (1.0f + exp(-logits[token * EXPERTS + e])) + bias[e];
-    if (score > best[TOP - 1]) {
-      int k = TOP - 1;
-      while (k > 0 && score > best[k - 1]) {
-        best[k] = best[k - 1];
-        index[k] = index[k - 1];
-        k--;
-      }
-      best[k] = score;
-      index[k] = e;
-    }
+    uint token,
+    uint lane) {
+  constexpr uint HELD = (uint(EXPERTS) + 31) / 32;
+  float scores[HELD];
+#pragma unroll
+  for (uint i = 0; i < HELD; i++) {
+    const uint e = i * 32 + lane;
+    scores[i] = e < uint(EXPERTS)
+        ? 1.0f / (1.0f + exp(-logits[token * EXPERTS + e])) + bias[e]
+        : -INFINITY;
   }
   float total = 0.0f;
   float value[TOP];
+  uint index[TOP];
+#pragma unroll
   for (int k = 0; k < TOP; k++) {
+    uint held = 0;
+#pragma unroll
+    for (uint i = 1; i < HELD; i++) {
+      held = scores[i] > scores[held] ? i : held;
+    }
+    const float best = simd_max(scores[held]);
+    const uint candidate = scores[held] == best ? held * 32 + lane : UINT_MAX;
+    index[k] = simd_min(candidate);
+    if (index[k] == candidate) {
+      scores[held] = -INFINITY;
+    }
     value[k] = 1.0f / (1.0f + exp(-logits[token * EXPERTS + index[k]]));
     total += value[k];
   }
+#pragma unroll
   for (int k = 0; k < TOP; k++) {
-    chosen[token * TOP + k] = index[k];
-    weights[token * TOP + k] = value[k] / (total + 1e-20f) * scale;
+    if (lane == uint(k) % 32) {
+      chosen[token * TOP + k] = index[k];
+      weights[token * TOP + k] = value[k] / (total + 1e-20f) * scale;
+    }
   }
 }
 
@@ -254,10 +260,10 @@ inline void inkling2_gate_up(
   }
 }
 
-template <int WIDTH, int GROUP>
+template <int WIDTH, int GROUP, typename W>
 inline void inkling2_row_products(
     const device float* x,
-    const device float* weight,
+    const device W* weight,
     device float* y,
     uint first,
     uint rows,
@@ -271,71 +277,12 @@ inline void inkling2_row_products(
     const float value = x[i];
 #pragma unroll
     for (uint r = 0; r < GROUP; r++) {
-      acc[r] += value * weight[min(first + r, rows - 1) * WIDTH + i];
+      acc[r] += value * float(weight[min(first + r, rows - 1) * WIDTH + i]);
     }
   }
   acc = simd_sum(acc);
   if (lane < GROUP && first + lane < rows) {
     y[first + lane] = acc[lane];
-  }
-}
-
-template <int WIDTH, int EXPERTS, int TOP, int SIMDGROUPS, typename Bias>
-inline void inkling2_route_tokens(
-    const device float* x,
-    const device float* weight,
-    Bias bias,
-    float scale,
-    device uint* chosen,
-    device float* weights,
-    threadgroup float* logits,
-    uint token,
-    uint simd,
-    uint lane) {
-  constexpr uint SPAN = WIDTH / 32;
-  const device float* xt = x + ulong(token) * WIDTH;
-  for (uint e = simd; e < uint(EXPERTS); e += uint(SIMDGROUPS)) {
-    const device float* row = weight + ulong(e) * WIDTH;
-    float acc = 0.0f;
-    for (uint i = lane * SPAN; i < (lane + 1u) * SPAN; i++) {
-      acc += xt[i] * row[i];
-    }
-    acc = simd_sum(acc);
-    if (lane == 0u) {
-      logits[e] = acc;
-    }
-  }
-  threadgroup_barrier(mem_flags::mem_threadgroup);
-  if (simd == 0u && lane == 0u) {
-    float best[TOP];
-    uint index[TOP];
-    for (int k = 0; k < TOP; k++) {
-      best[k] = -INFINITY;
-      index[k] = 0;
-    }
-    for (uint e = 0; e < uint(EXPERTS); e++) {
-      const float score = 1.0f / (1.0f + exp(-logits[e])) + bias[e];
-      if (score > best[TOP - 1]) {
-        int k = TOP - 1;
-        while (k > 0 && score > best[k - 1]) {
-          best[k] = best[k - 1];
-          index[k] = index[k - 1];
-          k--;
-        }
-        best[k] = score;
-        index[k] = e;
-      }
-    }
-    float total = 0.0f;
-    float value[TOP];
-    for (int k = 0; k < TOP; k++) {
-      value[k] = 1.0f / (1.0f + exp(-logits[index[k]]));
-      total += value[k];
-    }
-    for (int k = 0; k < TOP; k++) {
-      chosen[token * TOP + k] = index[k];
-      weights[token * TOP + k] = value[k] / (total + 1e-20f) * scale;
-    }
   }
 }
 

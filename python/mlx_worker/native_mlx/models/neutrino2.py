@@ -25,6 +25,7 @@ from ..tiled_matmul import (
     TiledExperts,
     TiledMatrix,
     decode_embedding,
+    expand_book,
 )
 from .inkling2 import (
     Inkling2Config,
@@ -53,8 +54,8 @@ class LowRankCorrection:
     """Correction ``A (B x)`` added to a packed product."""
 
     def __init__(self, up: mx.array, down: mx.array):
-        self.up = up.astype(mx.float32)
-        self.down = down.astype(mx.float32)
+        self.up = up
+        self.down = down
 
     def arrays(self) -> list[mx.array]:
         """Return the arrays the correction keeps alive."""
@@ -245,7 +246,7 @@ class Neutrino2Head:
             ],
             weights.vocab_book,
         )
-        self.plain = weights.take("head.t0_w", mx.float32)
+        self.plain = weights.take_float("head.t0_w")
         self.position = weights.take("head.inv_perm").astype(mx.int32)
         self.softcap = config.final_softcap
         mx.eval(self.rotation.arrays(), self.bank.arrays(), self.plain, self.position)
@@ -290,8 +291,8 @@ class Neutrino2Weights(Weights):
 
     def __init__(self, weights: list[tuple[str, mx.array]]):
         super().__init__(weights)
-        self.expert_book = self.take("exp_lut_i8")
-        self.vocab_book = self.take("vocab_lut_i8")
+        self.expert_book = expand_book(self.take("exp_lut_i8"))
+        self.vocab_book = expand_book(self.take("vocab_lut_i8"))
         self._router_bias = self.take("router_bias", mx.float32)
 
     def rotation(self, signs: str, factor: str) -> BlockRotation:
@@ -301,7 +302,7 @@ class Neutrino2Weights(Weights):
         if not self.has(f"{prefix}.eora_A"):
             return None
         return LowRankCorrection(
-            self.take(f"{prefix}.eora_A"), self.take(f"{prefix}.eora_B")
+            self.take_float(f"{prefix}.eora_A"), self.take_float(f"{prefix}.eora_B")
         )
 
     def level_matrix(
