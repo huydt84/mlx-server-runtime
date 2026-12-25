@@ -248,9 +248,9 @@ def build_native_artifacts(
             native_model = GraphProfiledModel(native_model)
         geometry = plan.cache_geometry(config)
         if memory is not None:
+            rows = 1 if architecture.spec.shares_idle_prefill else memory.prefill_rows
             geometry = replace(
-                geometry,
-                max_append_tokens=max(1, memory.prefill_tokens // memory.prefill_rows),
+                geometry, max_append_tokens=max(1, memory.prefill_tokens // rows)
             )
         speculator = None
         if drafter_checkpoint is not None and drafter_model is not None:

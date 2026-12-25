@@ -78,6 +78,8 @@ class ArchitectureSpec:
     """Loader in the model module when ``config.json`` is not the full config."""
     step_memory: StepMemory | None = None
     """Replaces the estimate of activation memory where it does not fit."""
+    shares_idle_prefill: bool = False
+    """Whether prompts split a full prefill step while no request decodes."""
 
     def load_config(self, model_path: Path, payload: dict[str, Any]) -> dict[str, Any]:
         """Return the family's full raw configuration.
@@ -317,6 +319,7 @@ _REGISTRY: dict[str, ArchitectureSpec] = {
         weight_index_loader_name="load_packed_weight_index",
         drafter_module_name=".models.inkling2_drafter",
         step_memory=_INKLING2_STEP_MEMORY,
+        shares_idle_prefill=True,
     ),
     "Neutrino2": ArchitectureSpec(
         architecture_class="Neutrino2",
@@ -334,6 +337,7 @@ _REGISTRY: dict[str, ArchitectureSpec] = {
         drafter_module_name=".models.inkling2_drafter",
         config_loader_name="load_neutrino2_config",
         step_memory=_INKLING2_STEP_MEMORY,
+        shares_idle_prefill=True,
     ),
     "Qwen4MoeForConditionalGeneration": ArchitectureSpec(
         architecture_class="Qwen4MoeForConditionalGeneration",
