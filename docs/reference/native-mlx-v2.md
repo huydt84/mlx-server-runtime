@@ -291,6 +291,13 @@ mlx-air serve --model FermionResearch/Neutrino-2
 - **Speculation** uses the Inkling-2-Mini drafter below. Fermion Research's own
   draft head (`FermionResearch/Neutrino-2-Draft`) is not supported.
 
+On long prompts, a larger `MLX_RUNTIME_TEXT_PREFILL_CHUNK_SIZE` decodes each
+expert less often. A 2,048-token prompt took 5,672 ms with the default of 256,
+5,035 ms with 512, and 4,707 ms with 1,024 on an M4 Pro (one direct scheduler
+measurement, lower is better). Each chunk delays the other active streams for
+its whole duration, about 2.4 s at 1,024, and the activation reserve grows by
+0.5 MiB per token of a full prefill step.
+
 Neutrino-2 is distributed under the Fermion Community License. Powered by
 Neutrino, Fermion Research.
 
