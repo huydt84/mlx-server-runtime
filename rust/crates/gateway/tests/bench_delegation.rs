@@ -108,6 +108,11 @@ impl StagedCli {
         )
         .unwrap();
         fs::write(
+            root.join("python/mlx_benchmark/host_guard.py"),
+            include_str!("../../../../python/mlx_benchmark/host_guard.py"),
+        )
+        .unwrap();
+        fs::write(
             root.join("python/mlx_benchmark/loadgen.py"),
             include_str!("../../../../python/mlx_benchmark/loadgen.py"),
         )
@@ -163,7 +168,10 @@ impl StagedCli {
 
     fn command(&self) -> Command {
         let mut command = Command::new(&self.executable);
-        command.env("HOME", &self.home).env("PATH", self.path());
+        command
+            .env("HOME", &self.home)
+            .env("PATH", self.path())
+            .env("MLX_AIR_BENCH_HOST_GUARD", "0");
         command
     }
 
@@ -1087,6 +1095,78 @@ fn resumed_run_measures_only_the_missing_trials() {
     let finished = run(&["--resume"], None);
     assert_eq!(finished.status.code(), Some(50));
     assert!(stderr(&finished).contains("already succeeded"));
+}
+
+#[test]
+fn host_contention_stops_immediately_and_resumes_once_clear() {
+    let staged = StagedCli::new("host-contention");
+    let output_directory = staged.base.join("host-contention-artifacts");
+    let pid_file = staged.base.join("host-contention-pids");
+
+    let blocked = staged
+        .command()
+        .env("FAKE_GATEWAY_PID_FILE", &pid_file)
+        .env("MLX_AIR_BENCH_HOST_GUARD", "1")
+        .env("MLX_AIR_BENCH_MAX_LOAD_RATIO", "0.00001")
+        .env("MLX_AIR_BENCH_HOST_PREFLIGHT_SECONDS", "0")
+        .args([
+            "bench",
+            "run",
+            "--suite",
+            "smoke",
+            "--output-dir",
+            output_directory.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+
+    assert_eq!(blocked.status.code(), Some(50));
+    assert!(stderr(&blocked).contains("host contention detected"));
+    assert!(stderr(&blocked).contains("--resume"));
+    assert!(!pid_file.exists());
+    let failed = read_results(&output_directory);
+    assert_eq!(failed["status"], "failed");
+    assert_eq!(failed["failure_stage"], "host_contention");
+    assert_eq!(failed["error"]["kind"], "host_contention");
+    assert_eq!(failed["processes"].as_array().unwrap().len(), 0);
+    assert_eq!(
+        failed["host_contention_events"].as_array().unwrap().len(),
+        1
+    );
+
+    let resumed = staged
+        .command()
+        .env("FAKE_GATEWAY_PID_FILE", &pid_file)
+        .env("MLX_AIR_BENCH_HOST_GUARD", "1")
+        .env("MLX_AIR_BENCH_MAX_LOAD_RATIO", "10000")
+        .env("MLX_AIR_BENCH_MIN_FREE_MEMORY_PERCENT", "0")
+        .env("MLX_AIR_BENCH_MAX_SWAP_IO_MIB", "1000000")
+        .env("MLX_AIR_BENCH_MAX_SWAP_USED_DELTA_MIB", "1000000")
+        .env("MLX_AIR_BENCH_MAX_SWAP_RATE_MIB_S", "1000000")
+        .env("MLX_AIR_BENCH_MIN_CPU_SPEED_LIMIT_PERCENT", "1")
+        .env("MLX_AIR_BENCH_HOST_PREFLIGHT_SECONDS", "0")
+        .args([
+            "bench",
+            "run",
+            "--suite",
+            "smoke",
+            "--output-dir",
+            output_directory.to_str().unwrap(),
+            "--resume",
+        ])
+        .output()
+        .unwrap();
+
+    assert!(resumed.status.success(), "stderr: {}", stderr(&resumed));
+    let results = read_results(&output_directory);
+    assert_eq!(results["status"], "succeeded");
+    assert_eq!(results["trials"].as_array().unwrap().len(), 3);
+    assert_eq!(results["resumptions"][0]["kept_trials"], 0);
+    assert_eq!(
+        results["host_contention_events"].as_array().unwrap().len(),
+        1
+    );
+    assert_processes_reaped(&pid_file);
 }
 
 #[test]

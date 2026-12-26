@@ -105,19 +105,39 @@ invocation directory, or under `--output-dir`. `results.json` holds the
 configuration, raw request samples, summaries, environment, and runtime
 counters. `report.md` is the readable summary.
 
+## Host Contention Guard
+
+`mlx-air bench run` monitors host health before starting servers, before and
+after every warmup and trial, and live every two seconds while a trial is in
+flight. If competing host load threatens measurement validity — CPU 1-minute
+load average above `0.75 × CPU count`, system-wide free memory below 20%,
+active swap I/O above 64 MiB per trial (or 16 MiB/s), swap usage growing by
+more than 128 MiB during a trial, or macOS thermal throttling
+(`CPU_Speed_Limit < 100`) — the run aborts immediately at
+`failure_stage = "host_contention"`, stops the server, preserves all earlier
+clean trials in `results.json`, and prints the exact `--resume` command.
+
+Pass `--no-host-guard` (or `MLX_AIR_BENCH_HOST_GUARD=0`) to disable the guard.
+Individual limits can be tuned with `MLX_AIR_BENCH_MAX_LOAD_RATIO`,
+`MLX_AIR_BENCH_MIN_FREE_MEMORY_PERCENT`, `MLX_AIR_BENCH_MAX_SWAP_IO_MIB`,
+`MLX_AIR_BENCH_MAX_SWAP_USED_DELTA_MIB`, `MLX_AIR_BENCH_MAX_SWAP_RATE_MIB_S`,
+`MLX_AIR_BENCH_MIN_CPU_SPEED_LIMIT_PERCENT`, `MLX_AIR_BENCH_HOST_POLL_SECONDS`,
+and `MLX_AIR_BENCH_HOST_PREFLIGHT_SECONDS`.
+
 ## Resume an Unfinished Run
 
-Results are saved after every trial. Continue a failed or interrupted run with the
-same selection and its output directory:
+Results are saved after every trial. Continue a failed, host-contended, or
+interrupted run with the same selection and its output directory:
 
 ```bash
 mlx-air bench run --suite long_context --output-dir results/long-context --resume
 ```
 
-Valid trials are kept and only the missing ones run, after a new warmup. A trial
-with failed requests is measured again. The command refuses to resume when the
-configuration, the MLX Air distribution, or the host differs, because one result
-must not mix them. `results.json` lists each continuation under `resumptions`.
+Valid trials are kept and only the missing ones run, after a new warmup. Any
+trial with failed requests or host contention is dropped and measured again. The
+command refuses to resume when the configuration, the MLX Air distribution, or
+the host differs, because one result must not mix them. `results.json` lists
+each continuation under `resumptions`.
 
 ## Profiling and Diagnostics
 

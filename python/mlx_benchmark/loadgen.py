@@ -8,6 +8,7 @@ import json
 import ssl
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import suppress
 from functools import partial
 from typing import Any
 from urllib.parse import urlsplit
@@ -242,6 +243,9 @@ async def execute_workloads(
     ) = None,
     initial_request_order: int = 0,
     is_measured: Callable[[dict[str, Any], int], bool] | None = None,
+    trial_watchdog: (
+        Callable[[dict[str, Any], int, dict[str, Any]], Awaitable[None]] | None
+    ) = None,
 ) -> list[dict[str, Any]]:
     """Execute every selected workload with one persistent connection pool.
 
@@ -252,6 +256,8 @@ async def execute_workloads(
         on_trial: Optional synchronous callback after each completed trial.
         is_measured: Whether an earlier part of a resumed run already holds a
             workload's trial, which is then skipped.
+        trial_watchdog: Optional async monitor canceled when a trial finishes;
+            any exception it raises aborts the in-flight trial immediately.
 
     Returns:
         Completed trial records in deterministic workload/trial order.
@@ -276,7 +282,7 @@ async def execute_workloads(
                     if before_trial is not None
                     else {}
                 )
-                trial, request_order = await _execute_trial(
+                trial_coro = _execute_trial(
                     pool,
                     configuration,
                     workload,
@@ -284,6 +290,13 @@ async def execute_workloads(
                     trial_index,
                     request_order,
                 )
+                if trial_watchdog is None:
+                    trial, request_order = await trial_coro
+                else:
+                    trial, request_order = await _run_with_watchdog(
+                        trial_coro,
+                        trial_watchdog(workload, trial_index, context),
+                    )
                 if after_trial is not None:
                     await after_trial(trial, context)
                 trials.append(trial)
@@ -294,6 +307,28 @@ async def execute_workloads(
     return trials
 
 
+async def _run_with_watchdog(
+    work: Awaitable[Any],
+    watchdog: Awaitable[None],
+) -> Any:
+    work_task = asyncio.create_task(work)
+    watch_task = asyncio.create_task(watchdog)
+    done, pending = await asyncio.wait(
+        {work_task, watch_task},
+        return_when=asyncio.FIRST_COMPLETED,
+    )
+    for task in pending:
+        task.cancel()
+    for task in pending:
+        with suppress(asyncio.CancelledError):
+            await task
+    if watch_task in done:
+        watch_error = watch_task.exception()
+        if watch_error is not None:
+            raise watch_error
+    return work_task.result()
+
+
 async def execute_setup_prompts(
     base_url: str,
     configuration: dict[str, Any],
@@ -302,6 +337,7 @@ async def execute_setup_prompts(
     output_tokens: int,
     concurrency: int,
     endpoint: str = "chat",
+    watchdog: Callable[[], Awaitable[None]] | None = None,
 ) -> list[dict[str, Any]]:
     """Execute non-measured warmup or prefix-priming prompts."""
 
@@ -361,8 +397,13 @@ async def execute_setup_prompts(
                 "cached_tokens": response["cached_tokens"],
             }
 
-    try:
+    async def run_all() -> list[dict[str, Any]]:
         return list(await asyncio.gather(*(execute(prompt) for prompt in prompts)))
+
+    try:
+        if watchdog is None:
+            return await run_all()
+        return await _run_with_watchdog(run_all(), watchdog())
     finally:
         await pool.close()
 

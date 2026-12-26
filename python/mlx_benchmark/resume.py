@@ -107,6 +107,7 @@ def load_unfinished_run(
         analysis=None,
         trials=kept,
         validation_failures=[],
+        host_guard=fresh.get("host_guard"),
     )
     return saved
 

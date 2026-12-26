@@ -14,6 +14,11 @@ and versions follow [Semantic Versioning](https://semver.org/).
   benchmark suite covers both.
 - `mlx-air bench run --resume` continues a failed or interrupted run in its output
   directory and measures only the missing trials.
+- `mlx-air bench run` monitors host CPU load, free memory, active swap I/O, and
+  macOS thermal throttling before, during (live 2 s polling), and after each
+  warmup and trial; on contention it stops immediately, preserves all prior
+  clean trials in `results.json`, and prints the exact `--resume` command
+  (`--no-host-guard` or `MLX_AIR_BENCH_HOST_GUARD=0` disables the check).
 - `MLX_RUNTIME_NATIVE_KV_BITS=4` and `MLX_RUNTIME_NATIVE_KV_BITS=3` store the
   full-context keys and values of Inkling-2-Mini and Neutrino-2 using zero-memory
   RHT-128 Walsh-Hadamard rotation (`8.25 KiB/token` uniform 4-bit or

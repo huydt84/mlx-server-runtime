@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import platform
+import shlex
 import signal
 import socket
 import subprocess
@@ -24,6 +25,7 @@ from urllib.parse import quote, urlsplit
 from urllib.request import Request, urlopen
 
 from mlx_benchmark.configuration import SelectedConfiguration
+from mlx_benchmark.host_guard import HostContentionError, HostGuard
 from mlx_benchmark.loadgen import execute_setup_prompts, execute_workloads
 from mlx_benchmark.prompts import (
     generate_prompt_bank,
@@ -158,8 +160,15 @@ def run_benchmark(
         Zero on success, 50 on benchmark failure, or 128 plus the interrupt
         signal number.
     """
+    try:
+        guard = HostGuard.from_environment(
+            enabled=False if getattr(arguments, "no_host_guard", False) else None
+        )
+    except ValueError as error:
+        print(f"error: invalid host guard setting: {error}", file=sys.stderr)
+        return _BENCHMARK_EXECUTION_FAILURE
     run_directory = _resolve_run_directory(arguments.output_dir)
-    results = _initial_results(arguments, gateway, run_directory, selected)
+    results = _initial_results(arguments, gateway, run_directory, selected, guard)
     if arguments.resume:
         try:
             results = load_unfinished_run(
@@ -178,6 +187,8 @@ def run_benchmark(
 
     try:
         with _interrupts_raise():
+            results["failure_stage"] = "host_contention"
+            guard.check_preflight()
             prompts = generate_prompt_bank(results["configuration"])
 
             total_trials = _planned_trial_count(results["configuration"])
@@ -232,6 +243,7 @@ def run_benchmark(
                         execution,
                         results,
                         completed_trial,
+                        guard,
                     )
                 )
                 results["runtime_counters"] = _fetch_runtime_counters(base_url)
@@ -281,6 +293,28 @@ def run_benchmark(
         results["completed_at"] = _utc_now()
         _write_artifacts(run_directory, results)
         return 128 + interrupted.signum
+    except HostContentionError as error:
+        results["status"] = "failed"
+        results["failure_stage"] = "host_contention"
+        results["error"] = {
+            "kind": "host_contention",
+            "message": str(error),
+            "phase": error.phase,
+            "host_health": error.health,
+        }
+        results.setdefault("host_contention_events", []).append(
+            {
+                "recorded_at": _utc_now(),
+                "phase": error.phase,
+                "reason": error.reason,
+                "host_health": error.health,
+            }
+        )
+        results["completed_at"] = _utc_now()
+        _write_artifacts(run_directory, results)
+        print(f"error: {error}", file=sys.stderr)
+        _print_resume_hint(arguments, run_directory, results)
+        return _BENCHMARK_EXECUTION_FAILURE
     except _RunFailure as error:
         results["status"] = "failed"
         results["failure_stage"] = error.stage
@@ -357,6 +391,28 @@ def run_diagnostics(arguments: argparse.Namespace, gateway: Path) -> int:
         _write_artifacts(run_directory, results)
         print(result_path)
         return 128 + interrupted.signum
+    except HostContentionError as error:
+        results["status"] = "failed"
+        results["failure_stage"] = "host_contention"
+        results["error"] = {
+            "kind": "host_contention",
+            "message": str(error),
+            "phase": error.phase,
+            "host_health": error.health,
+        }
+        results.setdefault("host_contention_events", []).append(
+            {
+                "recorded_at": _utc_now(),
+                "phase": error.phase,
+                "reason": error.reason,
+                "host_health": error.health,
+            }
+        )
+        results["completed_at"] = _utc_now()
+        _write_artifacts(run_directory, results)
+        print(f"error: {error}", file=sys.stderr)
+        _print_resume_hint(arguments, run_directory, results)
+        return _BENCHMARK_EXECUTION_FAILURE
     except _RunFailure as error:
         print(f"error: {error}", file=sys.stderr)
         return _BENCHMARK_EXECUTION_FAILURE
@@ -737,10 +793,15 @@ def run_calibration(
             calibration_directory / "runs" / f"repetition-{repetition:03d}"
         )
         run_arguments = argparse.Namespace(
+            suite=arguments.suite,
+            focus=arguments.focus,
+            benchmark_config=arguments.benchmark_config,
+            profile="none",
             output_dir=str(repetition_directory),
             server_mode="self-launched",
             base_url=None,
             resume=False,
+            no_host_guard=getattr(arguments, "no_host_guard", False),
         )
         exit_status = run_benchmark(
             run_arguments,
@@ -834,6 +895,7 @@ def _initial_results(
     gateway: Path,
     run_directory: Path,
     selected: SelectedConfiguration,
+    guard: HostGuard,
 ) -> dict[str, Any]:
     final_configuration = json.loads(json.dumps(selected.values))
     final_configuration.update(
@@ -870,6 +932,8 @@ def _initial_results(
             },
         },
         "host": _host_information(),
+        "host_guard": guard.thresholds.to_dict(),
+        "host_contention_events": [],
         "server": {
             "mode": arguments.server_mode,
             "base_url": arguments.base_url,
@@ -1044,8 +1108,11 @@ async def _execute_measured_state(
     execution: dict[str, str],
     results: dict[str, Any],
     completed_trial: Any,
+    guard: HostGuard,
 ) -> None:
     for workload in configuration["workloads"]:
+        warmup_label = f"warmup:{workload['name']}"
+        warmup_baseline = await asyncio.to_thread(guard.check_trial_start, warmup_label)
         records = await execute_setup_prompts(
             base_url,
             configuration,
@@ -1053,7 +1120,19 @@ async def _execute_measured_state(
             output_tokens=int(workload["output_tokens"]),
             concurrency=int(workload["concurrency"]),
             endpoint=str(workload.get("endpoint", "chat")),
+            watchdog=(
+                (lambda base=warmup_baseline, lbl=warmup_label: guard.watch(base, lbl))
+                if warmup_baseline is not None
+                else None
+            ),
         )
+        warmup_health = await asyncio.to_thread(guard.check_trial_end, warmup_baseline)
+        if warmup_health.get("contended") is True:
+            raise HostContentionError(
+                str(warmup_health.get("reason") or "host contention during warmup"),
+                phase=f"after:{warmup_label}",
+                health=warmup_health,
+            )
         results["warmups"].append(
             {
                 **execution,
@@ -1068,6 +1147,8 @@ async def _execute_measured_state(
     async def before_trial(
         workload: dict[str, Any], trial_index: int, group: list[Any]
     ) -> dict[str, Any]:
+        trial_label = f"{workload['name']} trial {trial_index}"
+        host_before = await asyncio.to_thread(guard.check_trial_start, trial_label)
         cache_state = workload["cache_state"]
         reset = await asyncio.to_thread(
             _reset_benchmark_state,
@@ -1088,6 +1169,15 @@ async def _execute_measured_state(
                 prime_prompts,
                 output_tokens=1,
                 concurrency=min(len(prime_prompts), int(workload["concurrency"])),
+                watchdog=(
+                    (
+                        lambda base=host_before, lbl=f"prime:{trial_label}": (
+                            guard.watch(base, lbl)
+                        )
+                    )
+                    if host_before is not None
+                    else None
+                ),
             )
         before = await asyncio.to_thread(_fetch_runtime_counters, base_url)
         return {
@@ -1095,10 +1185,14 @@ async def _execute_measured_state(
             "cache_state": cache_state,
             "priming": priming,
             "metrics_before": before,
+            "host_before": host_before,
         }
 
     async def after_trial(trial: dict[str, Any], context: dict[str, Any]) -> None:
         after = await asyncio.to_thread(_fetch_runtime_counters, base_url)
+        host_health = await asyncio.to_thread(
+            guard.check_trial_end, context.get("host_before")
+        )
         trial.update(execution)
         trial["cache_state"] = context["cache_state"]
         trial["cache_preparation"] = {
@@ -1108,6 +1202,7 @@ async def _execute_measured_state(
         trial["runtime_metrics"] = _runtime_metric_delta(
             context["metrics_before"], after
         )
+        trial["host_health"] = host_health
 
     await execute_workloads(
         base_url,
@@ -1121,6 +1216,16 @@ async def _execute_measured_state(
         ),
         initial_request_order=sum(
             int(trial["request_count"]) for trial in results["trials"]
+        ),
+        trial_watchdog=(
+            (
+                lambda workload, idx, ctx: guard.watch(
+                    ctx.get("host_before"),
+                    f"{workload['name']} trial {idx}",
+                )
+            )
+            if guard.thresholds.enabled
+            else None
         ),
     )
 
@@ -1539,6 +1644,12 @@ def _stop_on_failed_trial(
     new_failures = results["validation_failures"][failures_before:]
     if new_failures:
         failure = new_failures[0]
+        if failure["code"] == "host_contention":
+            raise HostContentionError(
+                failure["message"],
+                phase=f"after:{label}",
+                health=trial.get("host_health") or {},
+            )
         raise _RunFailure(
             "validation", f"{label}: {failure['code']}: {failure['message']}"
         )
@@ -1630,6 +1741,14 @@ def _validate_completed_trial(results: dict[str, Any], trial: dict[str, Any]) ->
             results,
             "runtime_metric_delta",
             f"{trial['workload_name']} trial {trial['trial_index']} has no runtime metric delta",
+        )
+    host_health = trial.get("host_health")
+    if isinstance(host_health, dict) and host_health.get("contended") is True:
+        _validation_failure(
+            results,
+            "host_contention",
+            f"{trial['workload_name']} trial {trial['trial_index']}: "
+            f"{host_health.get('reason') or 'host contention detected'}",
         )
 
 
@@ -1750,6 +1869,41 @@ def _interrupts_raise() -> Iterator[None]:
     finally:
         for signum, handler in previous.items():
             signal.signal(signum, handler)
+
+
+def _print_resume_hint(
+    arguments: argparse.Namespace,
+    run_directory: Path,
+    results: dict[str, Any],
+) -> None:
+    if getattr(arguments, "server_mode", "self-launched") != "self-launched":
+        return
+    suite = getattr(arguments, "suite", None) or results["configuration"].get("suite")
+    if not suite:
+        return
+    valid_count = sum(
+        1
+        for trial in results.get("trials", [])
+        if _is_valid_trial(results["configuration"], trial)
+    )
+    parts = ["mlx-air", "bench", "run", "--suite", str(suite)]
+    focus = getattr(arguments, "focus", None) or results["configuration"].get("focus")
+    if focus:
+        parts.extend(["--focus", str(focus)])
+    benchmark_config = getattr(arguments, "benchmark_config", None)
+    if benchmark_config:
+        parts.extend(["--benchmark-config", str(benchmark_config)])
+    profile = getattr(arguments, "profile", "none")
+    if profile and profile != "none":
+        parts.extend(["--profile", str(profile)])
+    parts.extend(["--output-dir", str(run_directory), "--resume"])
+    command = " ".join(shlex.quote(part) for part in parts)
+    print(
+        f"saved {valid_count} valid trial(s) in {run_directory}; "
+        f"resume once the host is idle with:\n  {command}",
+        file=sys.stderr,
+        flush=True,
+    )
 
 
 def _utc_now() -> str:

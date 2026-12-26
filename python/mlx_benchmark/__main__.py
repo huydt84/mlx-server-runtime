@@ -54,6 +54,11 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="continue the unfinished run in --output-dir, keeping its valid trials",
     )
+    run.add_argument(
+        "--no-host-guard",
+        action="store_true",
+        help="disable host contention checks (CPU load, free memory, swap I/O, thermal throttling)",
+    )
 
     diagnose = actions.add_parser(
         "diagnose", help="collect diagnostics for an existing result"
