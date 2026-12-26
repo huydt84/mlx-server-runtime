@@ -47,12 +47,13 @@ _BLOCKED_SOURCE = """
         SIMDGROUPS, QUERY_HEADS / KV_HEADS, HEAD_DIM> scratch;
     threadgroup float4 query_words[QUERY_HEADS / KV_HEADS * HEAD_DIM / 4];
     threadgroup float query_sums[QUERY_HEADS / KV_HEADS * HEAD_DIM / 32];
+    threadgroup float w_tg[SIMDGROUPS * 32 * (QUERY_HEADS / KV_HEADS)];
     mlx_air::blocked_relative_paged_attention<
         P, QUERY_HEADS, KV_HEADS, HEAD_DIM, PAGE_SIZE, REL_DIM, EXTENT,
         SIMDGROUPS, SPLITS, MIN_KEYS>(
         queries, pages, block_tables, block_tables_shape[1], bases, token_rows,
         positions, rel, rel_proj, sinks, scale[0], window[0], out, partial_out,
-        partial_max, partial_sum, scratch, query_words, query_sums,
+        partial_max, partial_sum, scratch, query_words, query_sums, w_tg,
         threadgroup_position_in_grid.xy, simdgroup_index_in_threadgroup,
         thread_index_in_simdgroup, thread_position_in_threadgroup.x);
 """
@@ -204,15 +205,29 @@ def relative_paged_attention(
     """
 
     tokens, query_heads, head_dim = (int(size) for size in queries.shape)
-    _, page_size, kinds, kv_heads, pool_width = (int(size) for size in pages.shape)
+    quantized = pages.dtype == QUANTIZED_DTYPE
+    if quantized:
+        _, kinds, kv_heads, page_size, pool_width = (int(size) for size in pages.shape)
+    else:
+        _, page_size, kinds, kv_heads, pool_width = (int(size) for size in pages.shape)
     extent, rel_dim = (int(size) for size in rel_proj.shape)
     simdgroups = simdgroups_for(query_heads, kv_heads, head_dim)
-    width = quantized_width(head_dim) if pages.dtype == QUANTIZED_DTYPE else head_dim
+    width = quantized_width(head_dim) if quantized else head_dim
     if kinds != 2 or pool_width != width or not simdgroups:
         raise ValueError("relative paged attention geometry is unsupported")
     if not 0 < rel_dim <= _SIMD_WIDTH:
         raise ValueError("relative paged attention distance width is unsupported")
     gqa = query_heads // kv_heads
+    if quantized:
+        while simdgroups > 1:
+            blocked_bytes = 4 * (
+                simdgroups * gqa * (head_dim + 34)
+                + gqa * head_dim
+                + gqa * head_dim // 32
+            )
+            if blocked_bytes <= 32 * 1024 and simdgroups <= 4:
+                break
+            simdgroups //= 2
     if (
         attends_in_tiles(tokens, pages)
         and head_dim % 8 == 0

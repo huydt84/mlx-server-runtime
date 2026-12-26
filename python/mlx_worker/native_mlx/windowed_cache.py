@@ -44,6 +44,7 @@ _WINDOW_CAPACITY_ERROR = "native windowed KV capacity exhausted before model exe
 _MAX_FULL_WINDOWS = 16
 MAX_PARTIAL_TOKENS = 16
 """Most tokens of a step that may keep only some of them."""
+_EMPTY_QUANTIZED_POOL = mx.zeros((0,), dtype=QUANTIZED_DTYPE)
 
 
 @dataclass(frozen=True)
@@ -131,6 +132,8 @@ class _StepTable:
     block_tables: mx.array = field(init=False)
     base_array: mx.array = field(init=False)
     slot_array: mx.array = field(init=False)
+    slot_pages: mx.array = field(init=False)
+    slot_offsets: mx.array = field(init=False)
     slot_start: int | None = field(init=False, default=None)
 
     def build(
@@ -146,13 +149,20 @@ class _StepTable:
         )
         self.base_array = mx.array(self.bases, dtype=mx.int32)
         slots: list[int] = []
+        pages: list[int] = []
+        offsets: list[int] = []
         for table, base, length, append in zip(
             self.tables, self.bases, lengths, append_lengths, strict=True
         ):
             for position in range(length - base, length - base + append):
                 page = table[position // page_size]
-                slots.append(page * page_size + position % page_size)
+                offset = position % page_size
+                slots.append(page * page_size + offset)
+                pages.append(page)
+                offsets.append(offset)
         self.slot_array = mx.array(slots, dtype=mx.int32)
+        self.slot_pages = mx.array(pages, dtype=mx.int32)
+        self.slot_offsets = mx.array(offsets, dtype=mx.int32)
         if all(b == a + 1 for a, b in pairwise(slots)):
             self.slot_start = slots[0]
 
@@ -231,17 +241,79 @@ class WindowedBatchReservation:
         table = self.step_table(layer_index)
         pool = backend.kv_pages[layer_index]
         if pool.dtype == QUANTIZED_DTYPE:
-            kv = quantize_kv(kv)
-        elif kv.dtype != pool.dtype:
-            kv = kv.astype(pool.dtype)
-        flat = pool.reshape(-1, *pool.shape[2:])
-        if table.slot_start is not None:
-            flat[table.slot_start : table.slot_start + self.layout.tokens] = kv
+            pool = self._stage_quantized_layer(layer_index, kv, table)
         else:
-            flat[table.slot_array] = kv
-        pool = flat.reshape(pool.shape)
-        backend.kv_pages[layer_index] = pool
+            if kv.dtype != pool.dtype:
+                kv = kv.astype(pool.dtype)
+            flat = pool.reshape(-1, *pool.shape[2:])
+            if table.slot_start is not None:
+                flat[table.slot_start : table.slot_start + self.layout.tokens] = kv
+            else:
+                flat[table.slot_array] = kv
+            pool = flat.reshape(pool.shape)
+            backend.kv_pages[layer_index] = pool
         self._staged_layers.add(layer_index)
+        return pool
+
+    def _stage_quantized_layer(
+        self, layer_index: int, kv: mx.array, table: _StepTable
+    ) -> mx.array:
+        backend = self.backend
+        encoded = quantize_kv(kv)
+        tokens = self.layout.tokens
+        page_size = backend.page_size
+        kv_heads = backend.num_kv_heads
+        width = int(encoded.shape[-1])
+        num_pages = backend.num_pages
+        pool = backend.kv_pages[layer_index]
+        backend.kv_pages[layer_index] = _EMPTY_QUANTIZED_POOL
+        try:
+            if tokens == 1 and table.slot_start is not None:
+                page, offset = divmod(table.slot_start, page_size)
+                pool[page, 0, :, offset, :] = encoded[0, 0]
+                pool = pool.reshape(num_pages, 2, kv_heads, width, page_size)
+                pool[page, 1, :, :, offset] = encoded[0, 1]
+                pool = pool.reshape(num_pages, 2, kv_heads, page_size, width)
+            elif (
+                table.slot_start is not None
+                and table.slot_start % page_size == 0
+                and tokens % page_size == 0
+            ):
+                p0 = table.slot_start // page_size
+                count = tokens // page_size
+                pool[p0 : p0 + count, 0] = (
+                    encoded[:, 0]
+                    .reshape(count, page_size, kv_heads, width)
+                    .transpose(0, 2, 1, 3)
+                )
+                pool = pool.reshape(num_pages, 2, kv_heads, width, page_size)
+                pool[p0 : p0 + count, 1] = (
+                    encoded[:, 1]
+                    .reshape(count, page_size, kv_heads, width)
+                    .transpose(0, 2, 3, 1)
+                )
+                pool = pool.reshape(num_pages, 2, kv_heads, page_size, width)
+            else:
+                k_flat = pool.reshape(-1, width)
+                k_idx = (
+                    (table.slot_pages[:, None] * 2) * kv_heads
+                    + backend._head_indices[None, :]
+                ) * page_size + table.slot_offsets[:, None]
+                k_flat[k_idx.reshape(-1)] = encoded[:, 0].reshape(-1, width)
+                v_flat = k_flat.reshape(-1)
+                v_base = (
+                    (table.slot_pages[:, None, None] * 2 + 1) * kv_heads
+                    + backend._head_indices[None, :, None]
+                ) * (width * page_size)
+                v_idx = (
+                    v_base
+                    + backend._quantized_width_indices[None, None, :] * page_size
+                    + table.slot_offsets[:, None, None]
+                )
+                v_flat[v_idx.reshape(-1)] = encoded[:, 1].reshape(-1)
+                pool = v_flat.reshape(num_pages, 2, kv_heads, page_size, width)
+        finally:
+            backend.kv_pages[layer_index] = pool
         return pool
 
     def conv_history(
@@ -405,6 +477,12 @@ class WindowedPagedKVCacheBackend:
         ) // self.bytes_per_page
         self._global = _PagePool(self.num_pages)
         self._window = _PagePool(self.num_window_pages)
+        self._head_indices = mx.arange(self.num_kv_heads, dtype=mx.int32)
+        self._quantized_width_indices = (
+            mx.arange(global_row[0], dtype=mx.int32)
+            if self.global_bits == 4
+            else mx.zeros((0,), dtype=mx.int32)
+        )
         self.kv_pages = [
             self._empty_pool(self.num_window_pages, *window_row)
             if index in self.window_layers
@@ -419,6 +497,10 @@ class WindowedPagedKVCacheBackend:
         return elements * int(mx.array(0, dtype=dtype).itemsize)
 
     def _empty_pool(self, pages: int, width: int, dtype: Any) -> mx.array:
+        if dtype == QUANTIZED_DTYPE:
+            return mx.zeros(
+                (pages, 2, self.num_kv_heads, self.page_size, width), dtype=dtype
+            )
         return mx.zeros(
             (pages, self.page_size, 2, self.num_kv_heads, width), dtype=dtype
         )
