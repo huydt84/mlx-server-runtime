@@ -11,9 +11,12 @@ and versions follow [Semantic Versioning](https://semver.org/).
 - `mlx-air bench run --resume` continues a failed or interrupted run in its output
   directory and measures only the missing trials.
 - `MLX_RUNTIME_NATIVE_KV_BITS=4` stores the full-context keys and values of
-  Inkling-2-Mini and Neutrino-2 in 4 bits: 9 KiB per token instead of 32 KiB.
-  It changes outputs, so 16 bits stays the default. Recall beyond 32,000 tokens is
-  not confirmed.
+  Inkling-2-Mini and Neutrino-2 in 4 bits with a hybrid page layout (row-major
+  keys, transposed values for 128-bit coalesced loads): 9 KiB per token instead
+  of 32 KiB. On an M4 Pro running Neutrino-2 at 58,081 prompt tokens, decode
+  TPOT fell from 37.74 ms to 32.84 ms (-13.0%) and active KV memory fell from
+  1,979 MiB to 672 MiB (-66.1%), with 40/40 exact forced recall across four
+  60,237-token prompts. It changes outputs, so 16 bits stays the default.
 
 ## [0.7.0] - 2026-12-26
 

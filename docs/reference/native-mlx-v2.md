@@ -313,15 +313,22 @@ keep the whole context in 4 bits:
 MLX_RUNTIME_NATIVE_KV_BITS=4 mlx-air serve --model FermionResearch/Neutrino-2
 ```
 
-A token of context then takes 9 KiB instead of 32 KiB. Short prompts gain nothing.
+A token of context then takes 9 KiB instead of 32 KiB. On an M4 Pro running
+Neutrino-2 at 58,081 prompt tokens (`mlx-air bench run --suite long_context`),
+active KV memory drops from 1,979 MiB to 672 MiB (-66.1%) and decode TPOT drops
+from 37.74 ms to 32.84 ms (-13.0%, lower is better). Short prompts gain nothing
+(27.56 ms to 28.13 ms on ~104-token prompts).
 
-- **Recall at 60,000 tokens is not confirmed.** In one test with ten hidden codes,
-  4 bits returned 1 and looped, and 16 bits returned 9. At 32,000 tokens both
-  returned 9. Check your own long prompts before relying on it.
+- **Long-context recall holds at 60,000 tokens.** Across four 60,237-token
+  prompts with ten hidden 6-digit codes each, 4 bits achieved 40/40 exact forced
+  recall at 0.0001 to 0.0010 nats per code token (matching 16 bits). Greedy
+  generation trajectories still diverge from 16 bits and either format can enter
+  repetition loops on fragile prompts.
 - **Outputs change.** Mean negative log-likelihood rose by 0.004 to 0.006 nats on
   three 2,048-token texts ([ADR-0023](../adr/0023-four-bit-full-context-kv.md)).
-- **Prefill speed does not change.**
-- **Speculative decoding** still returns the tokens of plain decoding.
+- **Prefill speed does not change** (184.8 s in 16 bits vs 182.9 s in 4 bits at
+  58,081 tokens).
+- **Speculative decoding** still returns the tokens of plain 4-bit decoding.
 - **Other model families** fail startup with `KV_BITS_UNSUPPORTED`.
 
 ## Speculative Decoding

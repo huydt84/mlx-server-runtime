@@ -1,13 +1,13 @@
 [server]
 host = "127.0.0.1"
-port = 58353
+port = 58532
 
 [worker]
-python = "/private/tmp/claude-501/s/424900480811/scratchpad/dist/home_kv/Library/Application Support/mlx-air/environments/benchmark/0.6.0/92ea3c3b9ab9d07c435ad7e5b55731872ee41491bb4af5d646cfcfc7141fb04b/bin/python3"
+python = "/Users/huydinhtrong/Library/Application Support/mlx-air/environments/benchmark/0.7.0/1f63bb01ce54f83282e773b655df3f1b1d4e9b08c1b5d272882e15bb90f798a4/bin/python3"
 module = "mlx_worker.main"
 backend = "native-mlx"
 model = "FermionResearch/Neutrino-2"
-ipc_path = "/tmp/mlx-air-501/benchmark-46897-fdf2141d5e53.sock"
+ipc_path = "/tmp/mlx-air-501/benchmark-95951-de0791663aab.sock"
 
 [generation]
 temperature = 0.0

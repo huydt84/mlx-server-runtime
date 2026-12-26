@@ -236,10 +236,24 @@ without one.
 
 ---
 
+**Dec 26, 2026 · 9 min read**
+
+### [Four-Bit Full-Context KV Cache for Neutrino-2: Breaking the 2-Byte Load Wall, Settling 60K Recall, and Comparing to Fermion-KV](2026-12-26-four-bit-kv-cache-long-context-neutrino-2.md)
+
+Why shrinking Neutrino-2's 8 full-context visits from 32 to 9 KiB per token
+first stalled at 91–97 GB/s (2-byte scalar value loads), how a hybrid
+single-buffer page layout with 128-bit `uint4` value loads and zero-copy MLX
+buffer donation cut 58K-token decode TPOT from 37.74 ms to 32.84 ms (-13.0%) and
+active KV memory from 1,979 MiB to 672 MiB (-66.1%), how four-seed forced recall
+settled the 60K retrieval question (40/40 at 0.0001–0.0010 nats), and how the
+result compares to Fermion-KV.
+
+---
+
 ## Reading paths
 
 - **New to LLM inference:** 2, 5, 3, 6, 8, 11, 18.
-- **Apple Silicon and MLX specifics:** 3, 4, 6, 9, 13, 14, 15, 16, 17, 18, 19, 20, 21.
+- **Apple Silicon and MLX specifics:** 3, 4, 6, 9, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22.
 - **Running or operating MLX Air:** 1, 10, 11, 18.
 
 ## Writing a post
