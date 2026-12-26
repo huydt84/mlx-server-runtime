@@ -133,6 +133,11 @@ impl StagedCli {
         )
         .unwrap();
         fs::write(
+            root.join("python/mlx_benchmark/resume.py"),
+            include_str!("../../../../python/mlx_benchmark/resume.py"),
+        )
+        .unwrap();
+        fs::write(
             root.join("python/mlx_benchmark/statistics.py"),
             include_str!("../../../../python/mlx_benchmark/statistics.py"),
         )
@@ -1021,6 +1026,62 @@ fn request_failure_preserves_measurements_and_reaps_process_group() {
         .iter()
         .all(|request| request["status"] == "failed"));
     assert_processes_reaped(&pid_file);
+}
+
+#[test]
+fn resumed_run_measures_only_the_missing_trials() {
+    let staged = StagedCli::new("resume");
+    let output_directory = staged.base.join("resume-artifacts");
+    let run = |extra: &[&str], fail_after: Option<&str>| {
+        let mut command = staged.command();
+        command.args([
+            "bench",
+            "run",
+            "--suite",
+            "smoke",
+            "--output-dir",
+            output_directory.to_str().unwrap(),
+        ]);
+        command.args(extra);
+        if let Some(count) = fail_after {
+            command.env("FAKE_GATEWAY_FAIL_AFTER_MEASURED_REQUESTS", count);
+        }
+        command.output().unwrap()
+    };
+
+    assert_eq!(run(&[], Some("2")).status.code(), Some(50));
+    let failed = read_results(&output_directory);
+    assert_eq!(failed["status"], "failed");
+    assert_eq!(failed["trials"].as_array().unwrap().len(), 2);
+
+    let edited = staged.base.join("edited.toml");
+    fs::write(
+        &edited,
+        include_str!("fixtures/load_modes.toml").replace("seed = 7", "seed = 8"),
+    )
+    .unwrap();
+    let mismatch = run(
+        &["--resume", "--benchmark-config", edited.to_str().unwrap()],
+        None,
+    );
+    assert_eq!(mismatch.status.code(), Some(50));
+    assert!(stderr(&mismatch).contains("another suite or configuration"));
+    assert_eq!(read_results(&output_directory), failed);
+
+    let resumed = run(&["--resume"], None);
+    assert!(resumed.status.success(), "stderr: {}", stderr(&resumed));
+    let results = read_results(&output_directory);
+    assert_eq!(results["status"], "succeeded");
+    assert_eq!(results["trials"].as_array().unwrap().len(), 3);
+    assert_eq!(results["trials"][0], failed["trials"][0]);
+    assert_eq!(results["resumptions"][0]["kept_trials"], 1);
+    assert_eq!(results["resumptions"][0]["dropped_trials"], 1);
+    assert_eq!(results["applied_order"].as_array().unwrap().len(), 1);
+    assert!(!stderr(&resumed).contains("sequential_stream trial"));
+
+    let finished = run(&["--resume"], None);
+    assert_eq!(finished.status.code(), Some(50));
+    assert!(stderr(&finished).contains("already succeeded"));
 }
 
 #[test]

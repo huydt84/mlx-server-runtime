@@ -31,6 +31,7 @@ what it costs. Code comments are banned in this repository (see
 | [0020](0020-neutrino-2-tiled-weights.md) | Tiled level and trellis weights for Neutrino-2 | Accepted |
 | [0021](0021-idle-prefill-budget.md) | Prompts share the full prefill step while nothing decodes | Accepted |
 | [0022](0022-neutrino-2-draft-head.md) | Graph and serving of the Neutrino-2 draft head | Accepted |
+| [0023](0023-four-bit-full-context-kv.md) | Four-bit KV for layers that keep the whole context | Accepted |
 
 The [2026-11-22 comment audit](comment-audit-2026-11-22.md) lists every comment
 that ADRs 0002–0010 replaced.

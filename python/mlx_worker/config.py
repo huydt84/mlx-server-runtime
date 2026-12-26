@@ -73,6 +73,7 @@ class WorkerConfig:
     max_total_tokens_per_request: int = 65_536
     max_total_tokens_explicit: bool = False
     native_kv_page_size: int = 16
+    native_kv_bits: int = 16
     native_mlx_cache_limit_bytes: int = 1024 * 1024 * 1024
     native_execution_backend: str = DEFAULT_NATIVE_EXECUTION_BACKEND
     native_execution_mode: str = "overlap"
@@ -186,6 +187,9 @@ def load_config() -> WorkerConfig:
     native_kv_page_size = int(os.environ.get("MLX_RUNTIME_NATIVE_KV_PAGE_SIZE", "16"))
     if native_kv_page_size not in (8, 16, 32):
         raise ValueError("MLX_RUNTIME_NATIVE_KV_PAGE_SIZE must be one of 8, 16, or 32")
+    native_kv_bits = int(os.environ.get("MLX_RUNTIME_NATIVE_KV_BITS", "16"))
+    if native_kv_bits not in (4, 16):
+        raise ValueError("MLX_RUNTIME_NATIVE_KV_BITS must be 4 or 16")
     native_mlx_cache_limit_bytes = int(
         os.environ.get("MLX_RUNTIME_NATIVE_MLX_CACHE_LIMIT_BYTES", str(1024**3))
     )
@@ -294,6 +298,7 @@ def load_config() -> WorkerConfig:
         max_total_tokens_per_request=max_total_tokens_per_request,
         max_total_tokens_explicit=max_total_tokens_explicit,
         native_kv_page_size=native_kv_page_size,
+        native_kv_bits=native_kv_bits,
         native_mlx_cache_limit_bytes=native_mlx_cache_limit_bytes,
         native_execution_backend=native_execution_backend,
         native_execution_mode=native_execution_mode,

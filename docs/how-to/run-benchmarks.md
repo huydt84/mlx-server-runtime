@@ -25,6 +25,7 @@ Suites, focuses, workloads, and models are defined in
 | `packed_prefill` | 2 × 3 | Long-prompt prefill on the 5.4 GB Inkling-2-Mini pack (`cold_prefill_2k_c1`), with `interactive_stream_c1` and `decode_128_c1` to check short steps, on the `packed` configuration. |
 | `speculation` | 2 × 2 | Inkling-2-Mini's 5.4 GB and 12.8 GB packs (`packed_small`, `packed_large`): native-mlx `overlap` without (`packed`) and with (`packed_drafter`) the drafter. |
 | `tiled_weights` | 2 × 2 | `FermionResearch/Neutrino-2` (`packed_tiled`) without a drafter (`packed`), with the Inkling-2-Mini drafter (`packed_drafter`), and with its own draft head (`packed_draft_head`): 128-token decode, interactive TTFT, 2K cold prefill, and 4-request concurrent decode. |
+| `long_context` | 2 × 1 | `FermionResearch/Neutrino-2` (`packed_tiled`) with 16-bit (`long_kv16`) and 4-bit (`long_kv4`) KV: 128-token decode after prompts of about 30,000 and 59,000 tokens, and after short prompts. Takes about 40 minutes on an M4 Pro. |
 | `loyal_gguf` | 1 × 2 | `LoyalAI/loyal-6gb` GGUF ternary checkpoint (`hybrid_loyal_gguf`) on native-mlx `overlap`: interactive TTFT, 128-token decode TPOT, 4-request concurrent decode, and 2K cold prefill. |
 | `transcription` | 2 × 2 | Standalone Whisper (`mlx-community/whisper-large-v3-turbo-asr-fp16`) across `transcription_default` (VAD batched chunks), `transcription_sequential` (`MLX_RUNTIME_TRANSCRIPTION_VAD=off`), and `transcription_8bit` (`MLX_RUNTIME_TRANSCRIPTION_QUANTIZATION=8bit`) on short and long synthesized English speech, reporting latency, throughput (`audio s/s`), and WER. |
 
@@ -100,6 +101,20 @@ Results are written beneath `artifacts/benchmark/<timestamp>-<pid>/` in the
 invocation directory, or under `--output-dir`. `results.json` holds the
 configuration, raw request samples, summaries, environment, and runtime
 counters. `report.md` is the readable summary.
+
+## Resume an Unfinished Run
+
+Results are saved after every trial. Continue a failed or interrupted run with the
+same selection and its output directory:
+
+```bash
+mlx-air bench run --suite long_context --output-dir results/long-context --resume
+```
+
+Valid trials are kept and only the missing ones run, after a new warmup. A trial
+with failed requests is measured again. The command refuses to resume when the
+configuration, the MLX Air distribution, or the host differs, because one result
+must not mix them. `results.json` lists each continuation under `resumptions`.
 
 ## Profiling and Diagnostics
 

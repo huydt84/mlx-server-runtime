@@ -90,6 +90,18 @@ def test_load_config_parses_native_kv_page_size(monkeypatch) -> None:
     assert config.native_kv_page_size == 32
 
 
+def test_load_config_parses_native_kv_bits(monkeypatch) -> None:
+    monkeypatch.delenv("MLX_RUNTIME_NATIVE_KV_BITS", raising=False)
+    assert load_config().native_kv_bits == 16
+
+    monkeypatch.setenv("MLX_RUNTIME_NATIVE_KV_BITS", "4")
+    assert load_config().native_kv_bits == 4
+
+    monkeypatch.setenv("MLX_RUNTIME_NATIVE_KV_BITS", "8")
+    with pytest.raises(ValueError, match="MLX_RUNTIME_NATIVE_KV_BITS"):
+        load_config()
+
+
 def test_load_config_defaults_native_execution_backend(monkeypatch) -> None:
     monkeypatch.delenv("MLX_RUNTIME_NATIVE_EXECUTION_BACKEND", raising=False)
 

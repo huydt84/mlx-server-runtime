@@ -6,6 +6,15 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- `mlx-air bench run --resume` continues a failed or interrupted run in its output
+  directory and measures only the missing trials.
+- `MLX_RUNTIME_NATIVE_KV_BITS=4` stores the full-context keys and values of
+  Inkling-2-Mini and Neutrino-2 in 4 bits: 9 KiB per token instead of 32 KiB.
+  It changes outputs, so 16 bits stays the default. Recall beyond 32,000 tokens is
+  not confirmed.
+
 ## [0.7.0] - 2026-12-26
 
 ### Added

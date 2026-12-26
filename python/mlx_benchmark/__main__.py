@@ -49,6 +49,11 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     run.add_argument("--base-url", metavar="URL", help="external server base URL")
     run.add_argument("--output-dir", metavar="PATH", help="artifact output directory")
+    run.add_argument(
+        "--resume",
+        action="store_true",
+        help="continue the unfinished run in --output-dir, keeping its valid trials",
+    )
 
     diagnose = actions.add_parser(
         "diagnose", help="collect diagnostics for an existing result"
@@ -79,6 +84,10 @@ def _validate_run_arguments(
         parser.error("--base-url is required with --server-mode external")
     if arguments.server_mode == "self-launched" and arguments.base_url is not None:
         parser.error("--base-url is not valid with --server-mode self-launched")
+    if arguments.resume and arguments.output_dir is None:
+        parser.error("--resume requires --output-dir")
+    if arguments.resume and arguments.server_mode == "external":
+        parser.error("--resume is not valid with --server-mode external")
 
 
 def _validate_gateway(parser: argparse.ArgumentParser) -> Path:

@@ -32,6 +32,17 @@ kind = "long"
 count = 24
 target_tokens = 2048
 
+# About 30,000 and 59,000 Neutrino-2 tokens.
+[prompts.context_30k]
+kind = "long"
+count = 8
+target_tokens = 16384
+
+[prompts.context_60k]
+kind = "long"
+count = 8
+target_tokens = 32000
+
 [prompts.decode]
 kind = "decode-promoting"
 count = 24
@@ -159,6 +170,16 @@ environment = { MLX_RUNTIME_CONTINUOUS_BATCHING = "1", MLX_RUNTIME_NATIVE_EXECUT
 backend = "native-mlx"
 environment = { MLX_RUNTIME_CONTINUOUS_BATCHING = "1", MLX_RUNTIME_NATIVE_EXECUTION_MODE = "overlap", MLX_RUNTIME_KV_CACHE_BYTES = "805306368", MLX_RUNTIME_DRAFTER = "FermionResearch/Neutrino-2-Draft" }
 
+# The same KV pool with full-context layers stored in 16 and in 4 bits. Half of
+# it goes to sliding-window pages, so 4.5 GiB is what 60,000 tokens need at 16 bits.
+[runtime_configurations.long_kv16]
+backend = "native-mlx"
+environment = { MLX_RUNTIME_CONTINUOUS_BATCHING = "1", MLX_RUNTIME_NATIVE_EXECUTION_MODE = "overlap", MLX_RUNTIME_KV_CACHE_BYTES = "4831838208" }
+
+[runtime_configurations.long_kv4]
+backend = "native-mlx"
+environment = { MLX_RUNTIME_CONTINUOUS_BATCHING = "1", MLX_RUNTIME_NATIVE_EXECUTION_MODE = "overlap", MLX_RUNTIME_KV_CACHE_BYTES = "4831838208", MLX_RUNTIME_NATIVE_KV_BITS = "4" }
+
 # The v1 backend with every worker default, as `mlx-air serve --backend v1`
 # runs it, including its prompt cache and serial request handling.
 [runtime_configurations.mail_v1]
@@ -224,6 +245,26 @@ concurrency = 1
 requests_per_trial = 4
 cache_state = "cold"
 primary_metric = "ttft"
+
+[workloads.context_30k_c1]
+prompt_group = "context_30k"
+output_tokens = 128
+streaming = true
+load_mode = "sequential"
+concurrency = 1
+requests_per_trial = 1
+cache_state = "cold"
+primary_metric = "tpot"
+
+[workloads.context_60k_c1]
+prompt_group = "context_60k"
+output_tokens = 128
+streaming = true
+load_mode = "sequential"
+concurrency = 1
+requests_per_trial = 1
+cache_state = "cold"
+primary_metric = "tpot"
 
 [workloads.decode_128_c1]
 prompt_group = "decode"
@@ -474,6 +515,15 @@ trials = 2
 runtime_configurations = ["packed", "packed_drafter", "packed_draft_head"]
 diagnostics = []
 coverage = { packed_tiled = ["decode_128_c1", "interactive_stream_c1", "cold_prefill_2k_c1", "steady_short_c4"] }
+
+# Neutrino-2 on long contexts with 16-bit and 4-bit KV, and a short decode row
+# to check that short contexts keep their speed.
+[suites.long_context]
+rounds = 2
+trials = 1
+runtime_configurations = ["long_kv16", "long_kv4"]
+diagnostics = []
+coverage = { packed_tiled = ["decode_128_c1", "context_30k_c1", "context_60k_c1"] }
 
 # Loyal-6GB (Qwen3.8-27B GGUF TQ1_0 + explicit-post Hadamard) served natively
 # through the overlap scheduler: covers interactive TTFT, 2K prefill, 128-token

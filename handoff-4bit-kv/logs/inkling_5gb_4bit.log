@@ -1,0 +1,92 @@
+option_checkpoint=shinmegamiboson/Inkling-2-Mini-LookAtMyQuant-5.4GB
+option_drafter=shinmegamiboson/Inkling-2-Mini-LookAtMyQuant-drafter
+option_kv_cache_mib=768
+option_kv_bits=4
+option_tokens=64
+option_skip_sync=1
+[1/2] Sync Python environment
+sync_skipped=1
+[2/2] Validate the packed checkpoint
+Traceback (most recent call last):
+  File "/Users/huydinhtrong/Desktop/project/mlx-server-runtime/.claude/worktrees/quantized-kv-cache/python/mlx_worker/native_mlx/bootstrap.py", line 669, in resolve_model_path
+    return Path(hf_repo_to_path(model))
+                ~~~~~~~~~~~~~~~^^^^^^^
+  File "/Users/huydinhtrong/Desktop/project/mlx-server-runtime/.claude/worktrees/quantized-kv-cache/python/.venv/lib/python3.13/site-packages/mlx_lm/utils.py", line 301, in hf_repo_to_path
+    snapshot_download(
+    ~~~~~~~~~~~~~~~~~^
+        hf_repo,
+        ^^^^^^^^
+        local_files_only=True,
+        ^^^^^^^^^^^^^^^^^^^^^^
+        allow_patterns=DEFAULT_ALLOW_PATTERNS,
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/Users/huydinhtrong/Desktop/project/mlx-server-runtime/.claude/worktrees/quantized-kv-cache/python/.venv/lib/python3.13/site-packages/huggingface_hub/utils/_validators.py", line 89, in _inner_fn
+    return fn(*args, **kwargs)
+  File "/Users/huydinhtrong/Desktop/project/mlx-server-runtime/.claude/worktrees/quantized-kv-cache/python/.venv/lib/python3.13/site-packages/huggingface_hub/utils/_http.py", line 266, in _inner
+    return fn(*args, **kwargs)
+  File "/Users/huydinhtrong/Desktop/project/mlx-server-runtime/.claude/worktrees/quantized-kv-cache/python/.venv/lib/python3.13/site-packages/huggingface_hub/_snapshot_download.py", line 363, in snapshot_download
+    raise LocalEntryNotFoundError(
+    ...<3 lines>...
+    )
+huggingface_hub.errors.LocalEntryNotFoundError: Cannot find an appropriate cached snapshot folder for the specified revision on the local disk and outgoing traffic has been disabled. To enable repo look-ups and downloads online, pass 'local_files_only=False' as input.
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "/Users/huydinhtrong/Desktop/project/mlx-server-runtime/.claude/worktrees/quantized-kv-cache/mlx-host-validation/scripts/python/packed_checkpoints.py", line 293, in <module>
+    main()
+    ~~~~^^
+  File "/Users/huydinhtrong/Desktop/project/mlx-server-runtime/.claude/worktrees/quantized-kv-cache/mlx-host-validation/scripts/python/packed_checkpoints.py", line 60, in main
+    artifacts = build_native_artifacts(
+        args.checkpoint, memory=memory, kv_bits=args.kv_bits
+    )
+  File "/Users/huydinhtrong/Desktop/project/mlx-server-runtime/.claude/worktrees/quantized-kv-cache/python/mlx_worker/native_mlx/bootstrap.py", line 158, in build_native_artifacts
+    architecture = detect_native_architecture(model)
+  File "/Users/huydinhtrong/Desktop/project/mlx-server-runtime/.claude/worktrees/quantized-kv-cache/python/mlx_worker/native_mlx/bootstrap.py", line 492, in detect_native_architecture
+    path = resolve_model_path(model)
+  File "/Users/huydinhtrong/Desktop/project/mlx-server-runtime/.claude/worktrees/quantized-kv-cache/python/mlx_worker/native_mlx/bootstrap.py", line 674, in resolve_model_path
+    raise _failure(
+    ...<5 lines>...
+    ) from exc
+mlx_worker.native_mlx.bootstrap.NativeBootstrapFailure: Cannot find an appropriate cached snapshot folder for the specified revision on the local disk and outgoing traffic has been disabled. To enable repo look-ups and downloads online, pass 'local_files_only=False' as input.. Start with --backend v1 to serve through mlx-lm.
+option_checkpoint=shinmegamiboson/Inkling-2-Mini-LookAtMyQuant-5.4GB
+option_drafter=shinmegamiboson/Inkling-2-Mini-LookAtMyQuant-drafter
+option_kv_cache_mib=768
+option_kv_bits=4
+option_tokens=64
+option_skip_sync=1
+[1/2] Sync Python environment
+sync_skipped=1
+[2/2] Validate the packed checkpoint
+[transformers] You are using a model of type `inkling2_loop` to instantiate a model of type ``. This may be expected if you are loading a checkpoint that shares a subset of the architecture (e.g., loading a `sam2_video` checkpoint into `Sam2Model`), but is otherwise not supported and can yield errors. Please verify that the checkpoint is compatible with the model you are instantiating.
+[transformers] You are using a model of type `inkling2_loop` to instantiate a model of type ``. This may be expected if you are loading a checkpoint that shares a subset of the architecture (e.g., loading a `sam2_video` checkpoint into `Sam2Model`), but is otherwise not supported and can yield errors. Please verify that the checkpoint is compatible with the model you are instantiating.
+[transformers] You are using a model of type `inkling2_loop` to instantiate a model of type ``. This may be expected if you are loading a checkpoint that shares a subset of the architecture (e.g., loading a `sam2_video` checkpoint into `Sam2Model`), but is otherwise not supported and can yield errors. Please verify that the checkpoint is compatible with the model you are instantiating.
+[transformers] You are using a model of type `inkling2_loop` to instantiate a model of type ``. This may be expected if you are loading a checkpoint that shares a subset of the architecture (e.g., loading a `sam2_video` checkpoint into `Sam2Model`), but is otherwise not supported and can yield errors. Please verify that the checkpoint is compatible with the model you are instantiating.
+[transformers] You are using a model of type `inkling2_loop` to instantiate a model of type ``. This may be expected if you are loading a checkpoint that shares a subset of the architecture (e.g., loading a `sam2_video` checkpoint into `Sam2Model`), but is otherwise not supported and can yield errors. Please verify that the checkpoint is compatible with the model you are instantiating.
+[transformers] You are using a model of type `inkling2_loop` to instantiate a model of type ``. This may be expected if you are loading a checkpoint that shares a subset of the architecture (e.g., loading a `sam2_video` checkpoint into `Sam2Model`), but is otherwise not supported and can yield errors. Please verify that the checkpoint is compatible with the model you are instantiating.
+[transformers] You are using a model of type `inkling2_loop` to instantiate a model of type ``. This may be expected if you are loading a checkpoint that shares a subset of the architecture (e.g., loading a `sam2_video` checkpoint into `Sam2Model`), but is otherwise not supported and can yield errors. Please verify that the checkpoint is compatible with the model you are instantiating.
+[transformers] You are using a model of type `inkling2_loop` to instantiate a model of type ``. This may be expected if you are loading a checkpoint that shares a subset of the architecture (e.g., loading a `sam2_video` checkpoint into `Sam2Model`), but is otherwise not supported and can yield errors. Please verify that the checkpoint is compatible with the model you are instantiating.
+[transformers] You are using a model of type `inkling2_loop` to instantiate a model of type ``. This may be expected if you are loading a checkpoint that shares a subset of the architecture (e.g., loading a `sam2_video` checkpoint into `Sam2Model`), but is otherwise not supported and can yield errors. Please verify that the checkpoint is compatible with the model you are instantiating.
+[transformers] You are using a model of type `inkling2_loop` to instantiate a model of type ``. This may be expected if you are loading a checkpoint that shares a subset of the architecture (e.g., loading a `sam2_video` checkpoint into `Sam2Model`), but is otherwise not supported and can yield errors. Please verify that the checkpoint is compatible with the model you are instantiating.
+[transformers] You are using a model of type `inkling2_loop` to instantiate a model of type ``. This may be expected if you are loading a checkpoint that shares a subset of the architecture (e.g., loading a `sam2_video` checkpoint into `Sam2Model`), but is otherwise not supported and can yield errors. Please verify that the checkpoint is compatible with the model you are instantiating.
+[transformers] You are using a model of type `inkling2_loop` to instantiate a model of type ``. This may be expected if you are loading a checkpoint that shares a subset of the architecture (e.g., loading a `sam2_video` checkpoint into `Sam2Model`), but is otherwise not supported and can yield errors. Please verify that the checkpoint is compatible with the model you are instantiating.
+step_shapes_mean_kl=0.002511
+step_shapes_argmax_agreement=1.0000
+step_shapes_ok=1
+short_steps_ok=1
+answer_tokens=51
+answer_ok=1
+window_peak_pages=65
+window_limit_pages=95
+window_pages_ok=1
+other_layout_code=INVALID_WEIGHT_ARTIFACTS
+other_layout_rejected_ok=1
+released_mib=5856
+speculative_steps=86
+verified_tokens=153
+kept_tokens=102
+tokens_per_speculative_step=2.19
+speculation_ok=1
+packed_checkpoints_ok=1

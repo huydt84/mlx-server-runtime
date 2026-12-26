@@ -1,0 +1,173 @@
+runtime_config path=/private/tmp/claude-501/s/424900480811/scratchpad/dist/out_kv2/runtime-00.toml
+server host=127.0.0.1 port=55583
+worker python=/private/tmp/claude-501/s/424900480811/scratchpad/dist/home_kv/Library/Application Support/mlx-air/environments/benchmark/0.6.0/92ea3c3b9ab9d07c435ad7e5b55731872ee41491bb4af5d646cfcfc7141fb04b/bin/python3 module=mlx_worker.main backend=native-mlx model=FermionResearch/Neutrino-2 drafter=<none> vlm_model=<none> transcription_model=<none> ipc_path=/tmp/mlx-air-501/benchmark-46897-fdf2141d5e53.sock
+tool_calling parser=auto
+generation temperature=0 top_p=1 max_tokens=128
+limits max_pending_requests=8 max_active_requests=1 max_prompt_tokens=64256 max_completion_tokens=128 max_total_tokens_per_request=64384 request_timeout_seconds=300 max_vlm_images=5 max_audio_bytes=26214400
+memory utilization=0.5 kv_cache_bytes=<derived> max_total_tokens_explicit=true
+telemetry enable_prometheus=true metrics_path=/metrics
+model_state_transition model=FermionResearch/Neutrino-2 from=NotLoaded to=LoadingWeights
+model_state_transition model=FermionResearch/Neutrino-2 from=LoadingWeights to=Verifying
+model_load_progress model=FermionResearch/Neutrino-2 phase=architecture_detection downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_load_progress model=FermionResearch/Neutrino-2 phase=artifact_validation downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=FermionResearch/Neutrino-2 from=Verifying to=LoadingWeights
+model_load_progress model=FermionResearch/Neutrino-2 phase=weight_mapping downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=FermionResearch/Neutrino-2 from=LoadingWeights to=InitializingRuntime
+model_load_progress model=FermionResearch/Neutrino-2 phase=native_executor_construction downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_load_progress model=FermionResearch/Neutrino-2 phase=prompt_tokenizer_readiness downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=FermionResearch/Neutrino-2 from=InitializingRuntime to=WarmingUp
+model_load_progress model=FermionResearch/Neutrino-2 phase=deterministic_warmup downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=FermionResearch/Neutrino-2 from=WarmingUp to=Ready
+model_load_progress model=FermionResearch/Neutrino-2 phase=deterministic_warmup downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+MLX Air is ready at http://127.0.0.1:55583
+{"request_id":"req-1","model":"FermionResearch/Neutrino-2","prompt_tokens":111,"max_tokens":128,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":3107,"completion_tokens":95,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"req-2","model":"FermionResearch/Neutrino-2","prompt_tokens":29813,"max_tokens":128,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":81617,"completion_tokens":128,"finish_reason":"length","cancelled":false,"error":null}
+{"request_id":"req-3","model":"FermionResearch/Neutrino-2","prompt_tokens":58085,"max_tokens":128,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":187823,"completion_tokens":128,"finish_reason":"length","cancelled":false,"error":null}
+{"request_id":"req-4","model":"FermionResearch/Neutrino-2","prompt_tokens":105,"max_tokens":128,"stream":true,"queue_time_ms":0,"ttft_ms":393,"latency_ms":4054,"completion_tokens":128,"finish_reason":"length","cancelled":false,"error":null}
+{"request_id":"req-5","model":"FermionResearch/Neutrino-2","prompt_tokens":102,"max_tokens":128,"stream":true,"queue_time_ms":0,"ttft_ms":382,"latency_ms":4116,"completion_tokens":128,"finish_reason":"length","cancelled":false,"error":null}
+{"request_id":"req-6","model":"FermionResearch/Neutrino-2","prompt_tokens":105,"max_tokens":128,"stream":true,"queue_time_ms":0,"ttft_ms":397,"latency_ms":4198,"completion_tokens":128,"finish_reason":"length","cancelled":false,"error":null}
+{"request_id":"req-7","model":"FermionResearch/Neutrino-2","prompt_tokens":104,"max_tokens":128,"stream":true,"queue_time_ms":0,"ttft_ms":401,"latency_ms":3794,"completion_tokens":111,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"req-8","model":"FermionResearch/Neutrino-2","prompt_tokens":29763,"max_tokens":128,"stream":true,"queue_time_ms":0,"ttft_ms":95936,"latency_ms":97226,"completion_tokens":35,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"req-9","model":"FermionResearch/Neutrino-2","prompt_tokens":58081,"max_tokens":128,"stream":true,"queue_time_ms":0,"ttft_ms":194254,"latency_ms":200087,"completion_tokens":128,"finish_reason":"length","cancelled":false,"error":null}
+runtime_config path=/private/tmp/claude-501/s/424900480811/scratchpad/dist/out_kv2/runtime-01.toml
+server host=127.0.0.1 port=58353
+worker python=/private/tmp/claude-501/s/424900480811/scratchpad/dist/home_kv/Library/Application Support/mlx-air/environments/benchmark/0.6.0/92ea3c3b9ab9d07c435ad7e5b55731872ee41491bb4af5d646cfcfc7141fb04b/bin/python3 module=mlx_worker.main backend=native-mlx model=FermionResearch/Neutrino-2 drafter=<none> vlm_model=<none> transcription_model=<none> ipc_path=/tmp/mlx-air-501/benchmark-46897-fdf2141d5e53.sock
+tool_calling parser=auto
+generation temperature=0 top_p=1 max_tokens=128
+limits max_pending_requests=8 max_active_requests=1 max_prompt_tokens=64256 max_completion_tokens=128 max_total_tokens_per_request=64384 request_timeout_seconds=300 max_vlm_images=5 max_audio_bytes=26214400
+memory utilization=0.5 kv_cache_bytes=<derived> max_total_tokens_explicit=true
+telemetry enable_prometheus=true metrics_path=/metrics
+model_state_transition model=FermionResearch/Neutrino-2 from=NotLoaded to=LoadingWeights
+model_state_transition model=FermionResearch/Neutrino-2 from=LoadingWeights to=Verifying
+model_load_progress model=FermionResearch/Neutrino-2 phase=architecture_detection downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_load_progress model=FermionResearch/Neutrino-2 phase=artifact_validation downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=FermionResearch/Neutrino-2 from=Verifying to=LoadingWeights
+model_load_progress model=FermionResearch/Neutrino-2 phase=weight_mapping downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=FermionResearch/Neutrino-2 from=LoadingWeights to=InitializingRuntime
+model_load_progress model=FermionResearch/Neutrino-2 phase=native_executor_construction downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_load_progress model=FermionResearch/Neutrino-2 phase=prompt_tokenizer_readiness downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=FermionResearch/Neutrino-2 from=InitializingRuntime to=WarmingUp
+model_load_progress model=FermionResearch/Neutrino-2 phase=deterministic_warmup downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=FermionResearch/Neutrino-2 from=WarmingUp to=Ready
+model_load_progress model=FermionResearch/Neutrino-2 phase=deterministic_warmup downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+MLX Air is ready at http://127.0.0.1:58353
+{"request_id":"req-1","model":"FermionResearch/Neutrino-2","prompt_tokens":111,"max_tokens":128,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":4099,"completion_tokens":128,"finish_reason":"length","cancelled":false,"error":null}
+{"request_id":"req-2","model":"FermionResearch/Neutrino-2","prompt_tokens":29813,"max_tokens":128,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":97569,"completion_tokens":128,"finish_reason":"length","cancelled":false,"error":null}
+{"request_id":"req-3","model":"FermionResearch/Neutrino-2","prompt_tokens":58085,"max_tokens":128,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":193121,"completion_tokens":128,"finish_reason":"length","cancelled":false,"error":null}
+{"request_id":"req-4","model":"FermionResearch/Neutrino-2","prompt_tokens":105,"max_tokens":128,"stream":true,"queue_time_ms":0,"ttft_ms":395,"latency_ms":3910,"completion_tokens":121,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"req-5","model":"FermionResearch/Neutrino-2","prompt_tokens":102,"max_tokens":128,"stream":true,"queue_time_ms":0,"ttft_ms":383,"latency_ms":4302,"completion_tokens":128,"finish_reason":"length","cancelled":false,"error":null}
+{"request_id":"req-6","model":"FermionResearch/Neutrino-2","prompt_tokens":105,"max_tokens":128,"stream":true,"queue_time_ms":0,"ttft_ms":400,"latency_ms":4066,"completion_tokens":128,"finish_reason":"length","cancelled":false,"error":null}
+{"request_id":"req-7","model":"FermionResearch/Neutrino-2","prompt_tokens":104,"max_tokens":128,"stream":true,"queue_time_ms":0,"ttft_ms":394,"latency_ms":4011,"completion_tokens":128,"finish_reason":"length","cancelled":false,"error":null}
+{"request_id":"req-8","model":"FermionResearch/Neutrino-2","prompt_tokens":29763,"max_tokens":128,"stream":true,"queue_time_ms":0,"ttft_ms":88747,"latency_ms":92918,"completion_tokens":128,"finish_reason":"length","cancelled":false,"error":null}
+{"request_id":"req-9","model":"FermionResearch/Neutrino-2","prompt_tokens":58081,"max_tokens":128,"stream":true,"queue_time_ms":0,"ttft_ms":176630,"latency_ms":180911,"completion_tokens":128,"finish_reason":"length","cancelled":false,"error":null}
+runtime_config path=/private/tmp/claude-501/s/424900480811/scratchpad/dist/out_kv2/runtime-02.toml
+server host=127.0.0.1 port=60128
+worker python=/private/tmp/claude-501/s/424900480811/scratchpad/dist/home_kv/Library/Application Support/mlx-air/environments/benchmark/0.6.0/92ea3c3b9ab9d07c435ad7e5b55731872ee41491bb4af5d646cfcfc7141fb04b/bin/python3 module=mlx_worker.main backend=native-mlx model=FermionResearch/Neutrino-2 drafter=<none> vlm_model=<none> transcription_model=<none> ipc_path=/tmp/mlx-air-501/benchmark-46897-fdf2141d5e53.sock
+tool_calling parser=auto
+generation temperature=0 top_p=1 max_tokens=128
+limits max_pending_requests=8 max_active_requests=1 max_prompt_tokens=64256 max_completion_tokens=128 max_total_tokens_per_request=64384 request_timeout_seconds=300 max_vlm_images=5 max_audio_bytes=26214400
+memory utilization=0.5 kv_cache_bytes=<derived> max_total_tokens_explicit=true
+telemetry enable_prometheus=true metrics_path=/metrics
+model_state_transition model=FermionResearch/Neutrino-2 from=NotLoaded to=LoadingWeights
+model_state_transition model=FermionResearch/Neutrino-2 from=LoadingWeights to=Verifying
+model_load_progress model=FermionResearch/Neutrino-2 phase=architecture_detection downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_load_progress model=FermionResearch/Neutrino-2 phase=artifact_validation downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=FermionResearch/Neutrino-2 from=Verifying to=LoadingWeights
+model_load_progress model=FermionResearch/Neutrino-2 phase=weight_mapping downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=FermionResearch/Neutrino-2 from=LoadingWeights to=InitializingRuntime
+model_load_progress model=FermionResearch/Neutrino-2 phase=native_executor_construction downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_load_progress model=FermionResearch/Neutrino-2 phase=prompt_tokenizer_readiness downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=FermionResearch/Neutrino-2 from=InitializingRuntime to=WarmingUp
+model_load_progress model=FermionResearch/Neutrino-2 phase=deterministic_warmup downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=FermionResearch/Neutrino-2 from=WarmingUp to=Ready
+model_load_progress model=FermionResearch/Neutrino-2 phase=deterministic_warmup downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+MLX Air is ready at http://127.0.0.1:60128
+{"request_id":"req-1","model":"FermionResearch/Neutrino-2","prompt_tokens":111,"max_tokens":128,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":3898,"completion_tokens":128,"finish_reason":"length","cancelled":false,"error":null}
+{"request_id":"req-2","model":"FermionResearch/Neutrino-2","prompt_tokens":29813,"max_tokens":128,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":90505,"completion_tokens":128,"finish_reason":"length","cancelled":false,"error":null}
+{"request_id":"req-3","model":"FermionResearch/Neutrino-2","prompt_tokens":58085,"max_tokens":128,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":92303,"completion_tokens":0,"finish_reason":"cancelled","cancelled":false,"error":null}
+runtime_config path=/private/tmp/claude-501/s/424900480811/scratchpad/dist/out_kv2/runtime-03.toml
+server host=127.0.0.1 port=60186
+worker python=/private/tmp/claude-501/s/424900480811/scratchpad/dist/home_kv/Library/Application Support/mlx-air/environments/benchmark/0.6.0/92ea3c3b9ab9d07c435ad7e5b55731872ee41491bb4af5d646cfcfc7141fb04b/bin/python3 module=mlx_worker.main backend=native-mlx model=FermionResearch/Neutrino-2 drafter=<none> vlm_model=<none> transcription_model=<none> ipc_path=/tmp/mlx-air-501/benchmark-54451-fdf2141d5e53.sock
+tool_calling parser=auto
+generation temperature=0 top_p=1 max_tokens=128
+limits max_pending_requests=8 max_active_requests=1 max_prompt_tokens=64256 max_completion_tokens=128 max_total_tokens_per_request=64384 request_timeout_seconds=300 max_vlm_images=5 max_audio_bytes=26214400
+memory utilization=0.5 kv_cache_bytes=<derived> max_total_tokens_explicit=true
+telemetry enable_prometheus=true metrics_path=/metrics
+model_state_transition model=FermionResearch/Neutrino-2 from=NotLoaded to=LoadingWeights
+model_state_transition model=FermionResearch/Neutrino-2 from=LoadingWeights to=Verifying
+model_load_progress model=FermionResearch/Neutrino-2 phase=architecture_detection downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_load_progress model=FermionResearch/Neutrino-2 phase=artifact_validation downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=FermionResearch/Neutrino-2 from=Verifying to=LoadingWeights
+model_load_progress model=FermionResearch/Neutrino-2 phase=weight_mapping downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=FermionResearch/Neutrino-2 from=LoadingWeights to=InitializingRuntime
+model_load_progress model=FermionResearch/Neutrino-2 phase=native_executor_construction downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_load_progress model=FermionResearch/Neutrino-2 phase=prompt_tokenizer_readiness downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=FermionResearch/Neutrino-2 from=InitializingRuntime to=WarmingUp
+model_load_progress model=FermionResearch/Neutrino-2 phase=deterministic_warmup downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=FermionResearch/Neutrino-2 from=WarmingUp to=Ready
+model_load_progress model=FermionResearch/Neutrino-2 phase=deterministic_warmup downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+MLX Air is ready at http://127.0.0.1:60186
+{"request_id":"req-1","model":"FermionResearch/Neutrino-2","prompt_tokens":111,"max_tokens":128,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":3913,"completion_tokens":128,"finish_reason":"length","cancelled":false,"error":null}
+{"request_id":"req-2","model":"FermionResearch/Neutrino-2","prompt_tokens":29813,"max_tokens":128,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":14625,"completion_tokens":0,"finish_reason":"cancelled","cancelled":false,"error":null}
+runtime_config path=/private/tmp/claude-501/s/424900480811/scratchpad/dist/out_kv2/runtime-04.toml
+server host=127.0.0.1 port=60238
+worker python=/private/tmp/claude-501/s/424900480811/scratchpad/dist/home_kv/Library/Application Support/mlx-air/environments/benchmark/0.6.0/92ea3c3b9ab9d07c435ad7e5b55731872ee41491bb4af5d646cfcfc7141fb04b/bin/python3 module=mlx_worker.main backend=native-mlx model=FermionResearch/Neutrino-2 drafter=<none> vlm_model=<none> transcription_model=<none> ipc_path=/tmp/mlx-air-501/benchmark-54964-fdf2141d5e53.sock
+tool_calling parser=auto
+generation temperature=0 top_p=1 max_tokens=128
+limits max_pending_requests=8 max_active_requests=1 max_prompt_tokens=64256 max_completion_tokens=128 max_total_tokens_per_request=64384 request_timeout_seconds=300 max_vlm_images=5 max_audio_bytes=26214400
+memory utilization=0.5 kv_cache_bytes=<derived> max_total_tokens_explicit=true
+telemetry enable_prometheus=true metrics_path=/metrics
+model_state_transition model=FermionResearch/Neutrino-2 from=NotLoaded to=LoadingWeights
+model_state_transition model=FermionResearch/Neutrino-2 from=LoadingWeights to=Verifying
+model_load_progress model=FermionResearch/Neutrino-2 phase=architecture_detection downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_load_progress model=FermionResearch/Neutrino-2 phase=artifact_validation downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=FermionResearch/Neutrino-2 from=Verifying to=LoadingWeights
+model_load_progress model=FermionResearch/Neutrino-2 phase=weight_mapping downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=FermionResearch/Neutrino-2 from=LoadingWeights to=InitializingRuntime
+model_load_progress model=FermionResearch/Neutrino-2 phase=native_executor_construction downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_load_progress model=FermionResearch/Neutrino-2 phase=prompt_tokenizer_readiness downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=FermionResearch/Neutrino-2 from=InitializingRuntime to=WarmingUp
+model_load_progress model=FermionResearch/Neutrino-2 phase=deterministic_warmup downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=FermionResearch/Neutrino-2 from=WarmingUp to=Ready
+model_load_progress model=FermionResearch/Neutrino-2 phase=deterministic_warmup downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+MLX Air is ready at http://127.0.0.1:60238
+{"request_id":"req-1","model":"FermionResearch/Neutrino-2","prompt_tokens":111,"max_tokens":128,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":4061,"completion_tokens":128,"finish_reason":"length","cancelled":false,"error":null}
+{"request_id":"req-2","model":"FermionResearch/Neutrino-2","prompt_tokens":29813,"max_tokens":128,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":93736,"completion_tokens":128,"finish_reason":"length","cancelled":false,"error":null}
+{"request_id":"req-3","model":"FermionResearch/Neutrino-2","prompt_tokens":58085,"max_tokens":128,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":185201,"completion_tokens":128,"finish_reason":"length","cancelled":false,"error":null}
+{"request_id":"req-4","model":"FermionResearch/Neutrino-2","prompt_tokens":105,"max_tokens":128,"stream":true,"queue_time_ms":0,"ttft_ms":470,"latency_ms":4029,"completion_tokens":121,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"req-5","model":"FermionResearch/Neutrino-2","prompt_tokens":102,"max_tokens":128,"stream":true,"queue_time_ms":0,"ttft_ms":403,"latency_ms":4045,"completion_tokens":128,"finish_reason":"length","cancelled":false,"error":null}
+{"request_id":"req-6","model":"FermionResearch/Neutrino-2","prompt_tokens":105,"max_tokens":128,"stream":true,"queue_time_ms":0,"ttft_ms":397,"latency_ms":3932,"completion_tokens":128,"finish_reason":"length","cancelled":false,"error":null}
+{"request_id":"req-7","model":"FermionResearch/Neutrino-2","prompt_tokens":104,"max_tokens":128,"stream":true,"queue_time_ms":0,"ttft_ms":394,"latency_ms":4031,"completion_tokens":128,"finish_reason":"length","cancelled":false,"error":null}
+{"request_id":"req-8","model":"FermionResearch/Neutrino-2","prompt_tokens":29763,"max_tokens":128,"stream":true,"queue_time_ms":0,"ttft_ms":86097,"latency_ms":90076,"completion_tokens":128,"finish_reason":"length","cancelled":false,"error":null}
+{"request_id":"req-9","model":"FermionResearch/Neutrino-2","prompt_tokens":58081,"max_tokens":128,"stream":true,"queue_time_ms":0,"ttft_ms":198810,"latency_ms":214950,"completion_tokens":128,"finish_reason":"length","cancelled":false,"error":null}
+runtime_config path=/private/tmp/claude-501/s/424900480811/scratchpad/dist/out_kv2/runtime-05.toml
+server host=127.0.0.1 port=61175
+worker python=/private/tmp/claude-501/s/424900480811/scratchpad/dist/home_kv/Library/Application Support/mlx-air/environments/benchmark/0.6.0/92ea3c3b9ab9d07c435ad7e5b55731872ee41491bb4af5d646cfcfc7141fb04b/bin/python3 module=mlx_worker.main backend=native-mlx model=FermionResearch/Neutrino-2 drafter=<none> vlm_model=<none> transcription_model=<none> ipc_path=/tmp/mlx-air-501/benchmark-54964-fdf2141d5e53.sock
+tool_calling parser=auto
+generation temperature=0 top_p=1 max_tokens=128
+limits max_pending_requests=8 max_active_requests=1 max_prompt_tokens=64256 max_completion_tokens=128 max_total_tokens_per_request=64384 request_timeout_seconds=300 max_vlm_images=5 max_audio_bytes=26214400
+memory utilization=0.5 kv_cache_bytes=<derived> max_total_tokens_explicit=true
+telemetry enable_prometheus=true metrics_path=/metrics
+model_state_transition model=FermionResearch/Neutrino-2 from=NotLoaded to=LoadingWeights
+model_state_transition model=FermionResearch/Neutrino-2 from=LoadingWeights to=Verifying
+model_load_progress model=FermionResearch/Neutrino-2 phase=architecture_detection downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_load_progress model=FermionResearch/Neutrino-2 phase=artifact_validation downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=FermionResearch/Neutrino-2 from=Verifying to=LoadingWeights
+model_load_progress model=FermionResearch/Neutrino-2 phase=weight_mapping downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=FermionResearch/Neutrino-2 from=LoadingWeights to=InitializingRuntime
+model_load_progress model=FermionResearch/Neutrino-2 phase=native_executor_construction downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_load_progress model=FermionResearch/Neutrino-2 phase=prompt_tokenizer_readiness downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=FermionResearch/Neutrino-2 from=InitializingRuntime to=WarmingUp
+model_load_progress model=FermionResearch/Neutrino-2 phase=deterministic_warmup downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=FermionResearch/Neutrino-2 from=WarmingUp to=Ready
+model_load_progress model=FermionResearch/Neutrino-2 phase=deterministic_warmup downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+MLX Air is ready at http://127.0.0.1:61175
+{"request_id":"req-1","model":"FermionResearch/Neutrino-2","prompt_tokens":111,"max_tokens":128,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":3594,"completion_tokens":95,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"req-2","model":"FermionResearch/Neutrino-2","prompt_tokens":29813,"max_tokens":128,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":98113,"completion_tokens":128,"finish_reason":"length","cancelled":false,"error":null}
+{"request_id":"req-3","model":"FermionResearch/Neutrino-2","prompt_tokens":58085,"max_tokens":128,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":178313,"completion_tokens":128,"finish_reason":"length","cancelled":false,"error":null}
+{"request_id":"req-4","model":"FermionResearch/Neutrino-2","prompt_tokens":105,"max_tokens":128,"stream":true,"queue_time_ms":0,"ttft_ms":399,"latency_ms":3888,"completion_tokens":128,"finish_reason":"length","cancelled":false,"error":null}
+{"request_id":"req-5","model":"FermionResearch/Neutrino-2","prompt_tokens":102,"max_tokens":128,"stream":true,"queue_time_ms":0,"ttft_ms":389,"latency_ms":3874,"completion_tokens":128,"finish_reason":"length","cancelled":false,"error":null}
+{"request_id":"req-6","model":"FermionResearch/Neutrino-2","prompt_tokens":105,"max_tokens":128,"stream":true,"queue_time_ms":0,"ttft_ms":409,"latency_ms":3952,"completion_tokens":128,"finish_reason":"length","cancelled":false,"error":null}
+{"request_id":"req-7","model":"FermionResearch/Neutrino-2","prompt_tokens":104,"max_tokens":128,"stream":true,"queue_time_ms":0,"ttft_ms":388,"latency_ms":3488,"completion_tokens":111,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"req-8","model":"FermionResearch/Neutrino-2","prompt_tokens":29763,"max_tokens":128,"stream":true,"queue_time_ms":0,"ttft_ms":79954,"latency_ms":81107,"completion_tokens":35,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"req-9","model":"FermionResearch/Neutrino-2","prompt_tokens":58081,"max_tokens":128,"stream":true,"queue_time_ms":0,"ttft_ms":182624,"latency_ms":187229,"completion_tokens":128,"finish_reason":"length","cancelled":false,"error":null}

@@ -397,6 +397,28 @@ def test_bootstrap_classifies_invalid_supported_config_as_malformed(
     assert caught.value.error.stage == "artifact_validation"
 
 
+def test_bootstrap_rejects_four_bit_kv_for_other_cache_families(
+    tmp_path: Path,
+) -> None:
+    config = {
+        "architectures": ["Qwen2ForCausalLM"],
+        "model_type": "qwen2",
+        "hidden_size": 16,
+        "max_position_embeddings": 64,
+        "intermediate_size": 32,
+        "num_attention_heads": 2,
+        "num_hidden_layers": 1,
+        "num_key_value_heads": 2,
+        "rms_norm_eps": 1e-6,
+        "rope_theta": 10000.0,
+        "vocab_size": 32,
+    }
+    (tmp_path / "config.json").write_text(json.dumps(config))
+    with pytest.raises(NativeBootstrapFailure) as caught:
+        build_native_artifacts(str(tmp_path), kv_bits=4)
+    assert caught.value.error.code == "KV_BITS_UNSUPPORTED"
+
+
 def test_executor_physically_batches_unequal_prefill_rows() -> None:
     model = _RecordingModel()
     fixture = _executor(model)

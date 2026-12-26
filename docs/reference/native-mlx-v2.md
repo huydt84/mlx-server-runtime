@@ -110,6 +110,7 @@ Useful native-v2 environment variables:
 | `MLX_RUNTIME_NATIVE_EXECUTION_MODE` | `overlap`, `serial` | Startup execution coordinator; `overlap` (the default) pipelines decode on the owner thread, `serial` resolves every step before building the next |
 | `MLX_RUNTIME_DRAFTER` | model ID or local directory | Drafter for [speculative decoding](#speculative-decoding); off when unset. Set from `[worker] drafter` / `--drafter` |
 | `MLX_RUNTIME_NATIVE_KV_PAGE_SIZE` | `8`, `16`, `32` | Native paged-KV page size |
+| `MLX_RUNTIME_NATIVE_KV_BITS` | `16`, `4` | Bits per stored key and value element of [layers that keep the whole context](#four-bit-kv); `16` is the default |
 | `MLX_RUNTIME_NATIVE_PREFIX_CACHE_STRATEGY` | `radix`, `block-hash` | Prefix-cache strategy; `radix` is the native-v2 default |
 | `MLX_RUNTIME_NATIVE_SCHEDULING_POLICY` | `fcfs`, `lpm`, `lof`, `priority` | Python scheduler waiting-queue policy |
 | `MLX_RUNTIME_NATIVE_GRAPH_PROFILE` | `0`, `1` | Enables diagnostic graph-profile metrics; keep off for fair benchmarks |
@@ -126,7 +127,7 @@ Useful native-v2 environment variables:
 | `MLX_RUNTIME_TEXT_CACHE_MAX_ENTRIES` | positive integer | Prefix-cache entry bound; each cached KV page (`MLX_RUNTIME_NATIVE_KV_PAGE_SIZE` tokens) is one entry. Unset, the prefix cache may hold every page of the KV pool: when admitting a request needs pages, the scheduler first evicts least recently used prefix entries that no running request uses |
 | `MLX_RUNTIME_NATIVE_MLX_CACHE_LIMIT_BYTES` | non-negative integer | Freed MLX device buffers kept for reuse; defaults to 1 GiB so changing batch shapes cannot fill device memory and push the host into swap. A model family can lower it: Inkling-2-Mini keeps at most 256 MiB |
 
-Invalid native execution-backend, execution-mode, page-size, prefix-cache
+Invalid native execution-backend, execution-mode, page-size, KV-bits, prefix-cache
 strategy, or scheduler-policy values must fail startup. They must not silently
 select dense attention, another prefix strategy, v1, `mlx-lm`, or `mlx-vlm`.
 The default `overlap` mode never silently falls back to serial. It
@@ -255,7 +256,8 @@ serving it on that machine.
   page pools at startup. Global visits use one; sliding-window visits use the
   other, and their pages return to the pool once they fall behind the window.
   A request is admitted when both pools can hold it. The windowed pool gets at
-  most half the budget and at most 16 full windows.
+  most half the budget and at most 16 full windows. The global pool can store
+  [four-bit values](#four-bit-kv).
 - **Other memory**: the worker keeps 1 GiB plus 0.5 MiB per prefill token for
   step activations, and at most 256 MiB of freed buffers. It keeps no freed
   buffers while loading, so loading peaks about 1 GiB above the weights.
@@ -301,6 +303,26 @@ mlx-air serve --model FermionResearch/Neutrino-2
 
 Neutrino-2 is distributed under the Fermion Community License. Powered by
 Neutrino, Fermion Research.
+
+## Four-bit KV
+
+Inkling-2-Mini and Neutrino-2 can store the keys and values of the 8 visits that
+keep the whole context in 4 bits:
+
+```bash
+MLX_RUNTIME_NATIVE_KV_BITS=4 mlx-air serve --model FermionResearch/Neutrino-2
+```
+
+A token of context then takes 9 KiB instead of 32 KiB. Short prompts gain nothing.
+
+- **Recall at 60,000 tokens is not confirmed.** In one test with ten hidden codes,
+  4 bits returned 1 and looped, and 16 bits returned 9. At 32,000 tokens both
+  returned 9. Check your own long prompts before relying on it.
+- **Outputs change.** Mean negative log-likelihood rose by 0.004 to 0.006 nats on
+  three 2,048-token texts ([ADR-0023](../adr/0023-four-bit-full-context-kv.md)).
+- **Prefill speed does not change.**
+- **Speculative decoding** still returns the tokens of plain decoding.
+- **Other model families** fail startup with `KV_BITS_UNSUPPORTED`.
 
 ## Speculative Decoding
 

@@ -36,7 +36,7 @@ _SPECULATION_PROMPTS = (
 )
 _LONG_TOKENS = 1500
 _BUFFER_CACHE_BYTES = 256 << 20
-_MAX_MEAN_KL = 0.01
+_MAX_MEAN_KL = {16: 0.01, 4: 0.03}
 _LAYOUT_ERRORS = {
     "Inkling2LoopForConditionalGeneration": ("INVALID_WEIGHT_ARTIFACTS", "LookAtMyQuant"),
     "Neutrino2": ("INVALID_MODEL_CONFIG", "neutrino-2-mac.weights"),
@@ -51,13 +51,16 @@ def main() -> None:
     parser.add_argument("--checkpoint", required=True)
     parser.add_argument("--drafter", default="")
     parser.add_argument("--kv-cache-mib", type=int, required=True)
+    parser.add_argument("--kv-bits", type=int, choices=(4, 16), default=16)
     parser.add_argument("--tokens", type=int, required=True)
     args = parser.parse_args()
     mx.set_cache_limit(_BUFFER_CACHE_BYTES)
     memory = KVMemorySettings(utilization=0.9, kv_cache_bytes=args.kv_cache_mib << 20)
 
-    artifacts = build_native_artifacts(args.checkpoint, memory=memory)
-    _check_step_shapes(artifacts)
+    artifacts = build_native_artifacts(
+        args.checkpoint, memory=memory, kv_bits=args.kv_bits
+    )
+    _check_step_shapes(artifacts, _MAX_MEAN_KL[args.kv_bits])
     _check_short_steps(artifacts)
     plain = _check_answer(artifacts, args.tokens)
     _check_window_pages(artifacts)
@@ -69,7 +72,10 @@ def main() -> None:
         mx.clear_cache()
         print(f"released_mib={(weights_bytes - mx.get_active_memory()) >> 20}")
         artifacts = build_native_artifacts(
-            args.checkpoint, memory=memory, drafter=args.drafter
+            args.checkpoint,
+            memory=memory,
+            kv_bits=args.kv_bits,
+            drafter=args.drafter,
         )
         _check_speculation(artifacts, plain, args.tokens)
     else:
@@ -85,8 +91,12 @@ def _prompt(artifacts: BootstrapArtifacts, text: str) -> tuple[int, ...]:
     )
 
 
-def _check_step_shapes(artifacts: BootstrapArtifacts) -> None:
-    """Compare one forward with the same tokens split over several steps."""
+def _check_step_shapes(artifacts: BootstrapArtifacts, max_mean_kl: float) -> None:
+    """Compare one forward with the same tokens split over several steps.
+
+    Four-bit KV amplifies the rounding differences between step shapes, because
+    a value next to a level boundary can fall on either side of it.
+    """
 
     tokens = _prompt(artifacts, _CODE)
     whole = _forward(artifacts, [tokens])
@@ -100,7 +110,7 @@ def _check_step_shapes(artifacts: BootstrapArtifacts) -> None:
     print(f"step_shapes_mean_kl={kl:.6f}")
     print(f"step_shapes_argmax_agreement={agreement:.4f}")
     _require(
-        kl <= _MAX_MEAN_KL and agreement >= _MIN_ARGMAX_AGREEMENT,
+        kl <= max_mean_kl and agreement >= _MIN_ARGMAX_AGREEMENT,
         "logits depend on how a prompt is split into steps",
     )
     print("step_shapes_ok=1")

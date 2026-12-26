@@ -58,6 +58,8 @@ def _build_native_metal_paged_sdpa(
 ) -> NativeExecutionBackendBundle:
     if cache_family == "windowed":
         return _build_windowed(geometry, page_size, cache_budget_bytes)
+    if geometry.kv_bits != 16:
+        raise ValueError(f"the {cache_family} KV cache stores 16-bit values only")
     if cache_family == "qwen4":
         return _build_qwen4(geometry, page_size, cache_budget_bytes)
     backend_type = (
@@ -103,6 +105,7 @@ def _build_windowed(
             window_size=geometry.window_size,
             max_append_tokens=geometry.max_append_tokens,
             dtype=geometry.dtype,
+            global_bits=geometry.kv_bits,
         ),
         attention_backend=WindowedMetalAttentionBackend(),
     )

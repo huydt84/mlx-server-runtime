@@ -11,7 +11,11 @@ from .attention import AttentionBackendCapabilities
 from .cache import BatchCacheReservation
 from .causal_conv import TokenLayout
 from .interfaces import ForwardMode
-from .relative_attention import flash_query_block_size, relative_paged_attention
+from .relative_attention import (
+    attends_in_tiles,
+    flash_query_block_size,
+    relative_paged_attention,
+)
 from .windowed_cache import WindowedBatchReservation, WindowedPagedKVCacheBackend
 
 
@@ -81,7 +85,7 @@ class WindowedLayerContext:
             reservation.layout.query_blocks(
                 flash_query_block_size(int(queries.shape[1]), int(kv.shape[2]))
             )
-            if reservation.layout.tokens > 8 and pages.dtype == mx.float16
+            if attends_in_tiles(reservation.layout.tokens, pages)
             else None
         )
         return relative_paged_attention(

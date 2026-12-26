@@ -212,6 +212,7 @@ async def execute_workloads(
         Callable[[dict[str, Any], dict[str, Any]], Awaitable[None]] | None
     ) = None,
     initial_request_order: int = 0,
+    is_measured: Callable[[dict[str, Any], int], bool] | None = None,
 ) -> list[dict[str, Any]]:
     """Execute every selected workload with one persistent connection pool.
 
@@ -220,6 +221,8 @@ async def execute_workloads(
         configuration: Fully selected benchmark configuration.
         prompt_bank: Generated prompts keyed by group name.
         on_trial: Optional synchronous callback after each completed trial.
+        is_measured: Whether an earlier part of a resumed run already holds a
+            workload's trial, which is then skipped.
 
     Returns:
         Completed trial records in deterministic workload/trial order.
@@ -233,6 +236,8 @@ async def execute_workloads(
     try:
         for workload in configuration["workloads"]:
             for trial_index in range(int(workload["trials"])):
+                if is_measured is not None and is_measured(workload, trial_index):
+                    continue
                 context = (
                     await before_trial(
                         workload,

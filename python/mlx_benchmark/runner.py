@@ -31,6 +31,13 @@ from mlx_benchmark.prompts import (
     shared_prefix_prime_prompts,
 )
 from mlx_benchmark.report import render_report
+from mlx_benchmark.resume import (
+    ResumeError,
+    TrialKey,
+    distribution_digest,
+    load_unfinished_run,
+    trial_key,
+)
 from mlx_benchmark.statistics import analyze_calibration, analyze_run
 
 _MLX_AIR_VERSION_ENV = "MLX_AIR_VERSION"
@@ -152,8 +159,20 @@ def run_benchmark(
         signal number.
     """
     run_directory = _resolve_run_directory(arguments.output_dir)
-    _create_artifact_tree(run_directory)
     results = _initial_results(arguments, gateway, run_directory, selected)
+    if arguments.resume:
+        try:
+            results = load_unfinished_run(
+                run_directory,
+                results,
+                lambda trial: _is_valid_trial(results["configuration"], trial),
+                _utc_now(),
+            )
+        except ResumeError as error:
+            print(f"error: cannot resume: {error}", file=sys.stderr)
+            return _BENCHMARK_EXECUTION_FAILURE
+    else:
+        _create_artifact_tree(run_directory)
     _write_artifacts(run_directory, results)
     server: _ServerProcess | None = None
 
@@ -176,6 +195,9 @@ def run_benchmark(
             ):
                 execution_configuration = _configuration_for_execution(
                     results["configuration"], execution
+                )
+                execution_configuration["workloads"] = _unfinished_workloads(
+                    execution_configuration["workloads"], execution, results
                 )
                 if not execution_configuration["workloads"]:
                     continue
@@ -200,13 +222,7 @@ def run_benchmark(
                 _record_server_identity(
                     results, base_url, readiness, gateway, arguments
                 )
-                results["applied_order"].append(
-                    {
-                        **execution,
-                        "sequence": len(results["applied_order"]),
-                        "base_url": base_url,
-                    }
-                )
+                _record_applied_execution(results, execution, base_url)
                 results["failure_stage"] = "measurement"
                 asyncio.run(
                     _execute_measured_state(
@@ -724,6 +740,7 @@ def run_calibration(
             output_dir=str(repetition_directory),
             server_mode="self-launched",
             base_url=None,
+            resume=False,
         )
         exit_status = run_benchmark(
             run_arguments,
@@ -839,6 +856,9 @@ def _initial_results(
         "configuration": final_configuration,
         "versions": {
             "mlx_air": os.environ.get(_MLX_AIR_VERSION_ENV, "not_exposed"),
+            "distribution_sha256": distribution_digest(gateway)
+            if arguments.server_mode == "self-launched"
+            else None,
             "gateway": "not_exposed",
             "model": {
                 "name": model["checkpoint"],
@@ -975,6 +995,48 @@ def _configuration_for_execution(
     return selected
 
 
+def _unfinished_workloads(
+    workloads: list[dict[str, Any]],
+    execution: dict[str, Any],
+    results: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Return the workloads of an execution that still miss a trial."""
+
+    measured = {trial_key(trial) for trial in results["trials"]}
+    return [
+        workload
+        for workload in workloads
+        if any(
+            _planned_key(execution, workload, index) not in measured
+            for index in range(int(workload["trials"]))
+        )
+    ]
+
+
+def _planned_key(
+    execution: dict[str, Any], workload: dict[str, Any], trial_index: int
+) -> TrialKey:
+    return trial_key(
+        {
+            **execution,
+            "workload_name": workload["name"],
+            "trial_index": trial_index,
+        }
+    )
+
+
+def _record_applied_execution(
+    results: dict[str, Any], execution: dict[str, Any], base_url: str
+) -> None:
+    """Record a started execution once, even when a resumed run restarts it."""
+
+    applied = results["applied_order"]
+    if applied and all(applied[-1][key] == value for key, value in execution.items()):
+        applied[-1]["base_url"] = base_url
+        return
+    applied.append({**execution, "sequence": len(applied), "base_url": base_url})
+
+
 async def _execute_measured_state(
     base_url: str,
     configuration: dict[str, Any],
@@ -1000,6 +1062,8 @@ async def _execute_measured_state(
                 "requests": records,
             }
         )
+
+    measured = {trial_key(trial) for trial in results["trials"]}
 
     async def before_trial(
         workload: dict[str, Any], trial_index: int, group: list[Any]
@@ -1052,6 +1116,9 @@ async def _execute_measured_state(
         on_trial=completed_trial,
         before_trial=before_trial,
         after_trial=after_trial,
+        is_measured=lambda workload, index: (
+            _planned_key(execution, workload, index) in measured
+        ),
         initial_request_order=sum(
             int(trial["request_count"]) for trial in results["trials"]
         ),
@@ -1475,6 +1542,17 @@ def _stop_on_failed_trial(
         raise _RunFailure(
             "validation", f"{label}: {failure['code']}: {failure['message']}"
         )
+
+
+def _is_valid_trial(configuration: dict[str, Any], trial: dict[str, Any]) -> bool:
+    if trial["error_count"]:
+        return False
+    outcome: dict[str, Any] = {
+        "configuration": configuration,
+        "validation_failures": [],
+    }
+    _validate_completed_trial(outcome, trial)
+    return not outcome["validation_failures"]
 
 
 def _validate_completed_trial(results: dict[str, Any], trial: dict[str, Any]) -> None:

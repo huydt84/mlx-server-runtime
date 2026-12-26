@@ -96,12 +96,16 @@ def model(pack: Path) -> Iterator[Any]:
 
 
 def _executor(
-    model: Any, *, overlap: bool = False, speculator: Speculator | None = None
+    model: Any,
+    *,
+    overlap: bool = False,
+    speculator: Speculator | None = None,
+    kv_bits: int = 16,
 ) -> MlxGenerationExecutor:
     geometry = get_architecture_spec(_ARCHITECTURE).cache_geometry_factory(model.config)
     bundle = build_native_execution_backend(
         DEFAULT_NATIVE_EXECUTION_BACKEND,
-        geometry,
+        replace(geometry, kv_bits=kv_bits),
         page_size=8,
         cache_budget_bytes=64 << 20,
         cache_family="windowed",
@@ -119,9 +123,9 @@ def _executor(
 class _Session:
     """Step a model directly, without sampling."""
 
-    def __init__(self, model: Any):
+    def __init__(self, model: Any, kv_bits: int = 16):
         self.model = model
-        self.executor = _executor(model)
+        self.executor = _executor(model, kv_bits=kv_bits)
         self.backend = self.executor.cache_backend
         self.handles: dict[str, str] = {}
 
@@ -178,14 +182,17 @@ def test_chunked_and_batched_steps_match_one_forward(model: Any) -> None:
 
 
 @needs_metal
-def test_short_steps_compute_exactly_what_one_token_steps_do(model: Any) -> None:
+@pytest.mark.parametrize("kv_bits", [4, 16])
+def test_short_steps_compute_exactly_what_one_token_steps_do(
+    model: Any, kv_bits: int
+) -> None:
     tokens = tuple(range(7, 7 + 72))
-    one = _Session(model)
+    one = _Session(model, kv_bits)
     one.step({"a": _PROMPT})
     expected = np.concatenate([one.step({"a": (token,)})["a"] for token in tokens])
 
     for size in (2, 3, 8):
-        several = _Session(model)
+        several = _Session(model, kv_bits)
         several.step({"a": _PROMPT})
         logits = np.concatenate(
             [

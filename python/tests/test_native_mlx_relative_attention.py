@@ -44,7 +44,7 @@ def _reference(queries, keys, values, rel, rel_proj, sinks, positions, base, win
 def test_relative_attention_matches_dense_reference(
     monkeypatch, window, splits, tokens
 ) -> None:
-    monkeypatch.setattr(relative_attention, "splits_for", lambda *_: splits)
+    monkeypatch.setattr(relative_attention, "splits_for", lambda *_, **__: splits)
     monkeypatch.setattr(relative_attention, "_MIN_KEYS_PER_SPLIT", 4)
     rng = np.random.default_rng(7)
     offsets = [37, 9]

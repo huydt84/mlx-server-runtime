@@ -95,6 +95,8 @@ class KVCacheGeometry:
     """Keys a query of a windowed layer can attend to."""
     max_append_tokens: int = 1024
     """Largest append one request makes in a step."""
+    kv_bits: int = 16
+    """Bits per stored element of layers that keep the whole context."""
 
 
 class RequestCache(Protocol):

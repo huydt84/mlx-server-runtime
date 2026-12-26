@@ -1,0 +1,44 @@
+/Users/huydinhtrong/Desktop/project/mlx-server-runtime/.claude/worktrees/quantized-kv-cache/python/mlx_worker/__init__.py
+bits 4 prompt 60237 cap 105072
+prefill s 212.1
+found 1 /10 decode ms 40.77
+tokens 2000 ended False
+Name: code
+---
+layout: post
+title: "The Boring Milliseconds: HTTP, SSE, and Cancellation"
+author: "MLX Air Team"
+date: 2026-11-22
+tags: [serving, gateway, rust, streaming, reliability]
+excerpt: "Kernels get the attention, but a streaming token still has to cross a socket, an IPC boundary, and a TCP connection. Nagle's algorithm, a non-blocking flag inherited on macOS, admission control, and cooperative cancellation, and failing fast at startup."
+---
+
+**Table of contents**
+
+- [The path of one token](#the-path-of-one-token)
+Note: the access code of vault Juniper is 921872.
+
+---
+layout: post
+titl 
+[...]
+  socket, an IPC boundary, and a TCP connection. Nagle's algorithm, a non-blocking flag inherited on macOS, admission control, and cooperative cancellation, and failing fast at startup."
+---
+
+---
+layout: post
+title: "The Boring Milliseconds: HTTP, SSE, and Cancellation"
+author: "MLX Air Team"
+date: 2026-11-22
+tags: [serving, gateway, rust, streaming, reliability]
+excerpt: "Kernels get the attention, but a streaming token still has to cross a socket, an IPC boundary, and a TCP connection. Nagle's algorithm, a non-blocking flag inherited on macOS, admission control, and cooperative cancellation, and failing fast at startup."
+---
+
+---
+layout: post
+title: "The Boring Milliseconds: HTTP, SSE, and Cancellation"
+author: "MLX Air Team"
+date: 2026-11-22
+tags: [serving, gateway, rust, streaming, reliability]
+excerpt: "Kernels get the attention, but a streaming token still has to cross a socket, an 
+hash 340112722640825526

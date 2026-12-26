@@ -51,6 +51,7 @@ counts = {
 primed_prefixes: set[str] = set()
 counts_lock = threading.Lock()
 wire_requests = 0
+measured_requests = 0
 dropped_connection = False
 worker = subprocess.Popen(["/bin/sleep", "60"])
 gateway_delay_seconds = (
@@ -151,7 +152,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, "text/plain", b"not found")
 
     def do_POST(self) -> None:
-        global dropped_connection, wire_requests
+        global dropped_connection, measured_requests, wire_requests
         content_length = int(self.headers.get("Content-Length", "0"))
         request = json.loads(self.rfile.read(content_length))
         if self.path == "/internal/benchmark/reset":
@@ -202,6 +203,12 @@ class Handler(BaseHTTPRequestHandler):
             )
             if should_drop:
                 dropped_connection = True
+            if " warmup " not in content:
+                measured_requests += 1
+            fail_after = os.environ.get("FAKE_GATEWAY_FAIL_AFTER_MEASURED_REQUESTS")
+            should_fail = (
+                fail_after is not None and measured_requests > int(fail_after)
+            )
         if should_drop:
             self.close_connection = True
             try:
@@ -210,7 +217,7 @@ class Handler(BaseHTTPRequestHandler):
                 pass
             self.connection.close()
             return
-        if (
+        if should_fail or (
             os.environ.get("FAKE_GATEWAY_RUN_MODE") == "request-failure"
             and " warmup " not in content
         ):

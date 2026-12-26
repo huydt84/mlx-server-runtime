@@ -11,6 +11,9 @@ This backend keeps two page pools with the same page size:
   fell behind the window, so a request never holds more than its window plus
   one step.
 
+The global pool dominates long contexts, so it can store four-bit rows
+(``kv_codec.py``). The windowed pool always stores ``dtype``.
+
 Every layer also keeps request-local convolution history. A committed step
 stores the batched history tensor and the request's row, so an unchanged batch
 reuses it without restacking.
@@ -34,6 +37,7 @@ import mlx.core as mx
 
 from .cache import RequestCache
 from .causal_conv import CONV_LAGS, TokenLayout
+from .kv_codec import KV_BITS, QUANTIZED_DTYPE, quantize_kv, quantized_width
 
 _CAPACITY_ERROR = "native paged KV capacity exhausted before model execution"
 _WINDOW_CAPACITY_ERROR = "native windowed KV capacity exhausted before model execution"
@@ -224,11 +228,13 @@ class WindowedBatchReservation:
         element = (2, backend.num_kv_heads, backend.head_dim)
         if tuple(kv.shape) != (self.layout.tokens, *element):
             raise ValueError("windowed K/V geometry does not match the reservation")
-        if kv.dtype != backend.dtype:
-            kv = kv.astype(backend.dtype)
         table = self.step_table(layer_index)
         pool = backend.kv_pages[layer_index]
-        flat = pool.reshape(-1, *element)
+        if pool.dtype == QUANTIZED_DTYPE:
+            kv = quantize_kv(kv)
+        elif kv.dtype != pool.dtype:
+            kv = kv.astype(pool.dtype)
+        flat = pool.reshape(-1, *pool.shape[2:])
         if table.slot_start is not None:
             flat[table.slot_start : table.slot_start + self.layout.tokens] = kv
         else:
@@ -350,6 +356,7 @@ class WindowedPagedKVCacheBackend:
         window_size: Keys a windowed query can attend to.
         max_append_tokens: Largest append one request makes in a step.
         dtype: Stored K/V dtype.
+        global_bits: Bits per element of the global pool; 16 stores ``dtype``.
     """
 
     num_layers: int
@@ -361,6 +368,7 @@ class WindowedPagedKVCacheBackend:
     window_size: int
     max_append_tokens: int = 1024
     dtype: Any = mx.float16
+    global_bits: int = 16
     _caches: dict[str, WindowedRequestCache] = field(default_factory=dict, init=False)
     _allocation_failures: int = field(default=0, init=False)
 
@@ -377,34 +385,43 @@ class WindowedPagedKVCacheBackend:
         layers = frozenset(range(self.num_layers))
         if not self.window_layers or not self.window_layers < layers:
             raise ValueError("windowed KV needs both windowed and global layers")
-        layer_page = (
-            2
-            * self.page_size
-            * self.num_kv_heads
-            * self.head_dim
-            * int(mx.array(0, dtype=self.dtype).itemsize)
+        if self.global_bits not in KV_BITS:
+            raise ValueError(f"native KV bits must be one of {KV_BITS}")
+        window_row = (self.head_dim, self.dtype)
+        global_row = (
+            (quantized_width(self.head_dim), QUANTIZED_DTYPE)
+            if self.global_bits == 4
+            else window_row
         )
-        self.window_bytes_per_page = layer_page * len(self.window_layers)
-        self.bytes_per_page = layer_page * (self.num_layers - len(self.window_layers))
+        self.window_bytes_per_page = self._page_bytes(*window_row) * len(
+            self.window_layers
+        )
+        self.bytes_per_page = self._page_bytes(*global_row) * (
+            self.num_layers - len(self.window_layers)
+        )
         self.num_window_pages = self._window_pages()
         self.num_pages = (
             self.budget_bytes - self.num_window_pages * self.window_bytes_per_page
         ) // self.bytes_per_page
         self._global = _PagePool(self.num_pages)
         self._window = _PagePool(self.num_window_pages)
-        element = (self.page_size, 2, self.num_kv_heads, self.head_dim)
         self.kv_pages = [
-            mx.zeros(
-                (
-                    self.num_window_pages
-                    if index in self.window_layers
-                    else self.num_pages,
-                    *element,
-                ),
-                dtype=self.dtype,
-            )
+            self._empty_pool(self.num_window_pages, *window_row)
+            if index in self.window_layers
+            else self._empty_pool(self.num_pages, *global_row)
             for index in range(self.num_layers)
         ]
+
+    def _page_bytes(self, width: int, dtype: Any) -> int:
+        """Return the bytes one page of one layer takes."""
+
+        elements = 2 * self.page_size * self.num_kv_heads * width
+        return elements * int(mx.array(0, dtype=dtype).itemsize)
+
+    def _empty_pool(self, pages: int, width: int, dtype: Any) -> mx.array:
+        return mx.zeros(
+            (pages, self.page_size, 2, self.num_kv_heads, width), dtype=dtype
+        )
 
     def window_pages_for(self, tokens: int) -> int:
         """Return the most windowed pages a request of ``tokens`` tokens holds.

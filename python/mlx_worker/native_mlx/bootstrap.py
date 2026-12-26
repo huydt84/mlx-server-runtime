@@ -106,6 +106,7 @@ def build_native_artifacts(
     cache_budget_bytes: int = 8 * 1024 * 1024,
     cache_max_entries: int | None = 32,
     kv_page_size: int = 16,
+    kv_bits: int = 16,
     execution_backend_id: str = DEFAULT_NATIVE_EXECUTION_BACKEND,
     execution_mode: str = "serial",
     prefix_cache_strategy: str = "radix",
@@ -123,6 +124,7 @@ def build_native_artifacts(
             ``None`` lets the prefix cache hold every page of the KV pool; the
             scheduler evicts entries when admission needs their pages.
         kv_page_size: Tokens per KV page.
+        kv_bits: Bits per stored KV element of layers that keep the whole context.
         execution_backend_id: Registered execution backend.
         execution_mode: ``serial`` or ``overlap``.
         prefix_cache_strategy: ``radix`` or ``block-hash``.
@@ -167,6 +169,14 @@ def build_native_artifacts(
             "malformed_checkpoint",
             str(architecture.model_path / "config.json"),
         ) from exc
+    if kv_bits != 16 and plan.cache_family != "windowed":
+        raise _failure(
+            "KV_BITS_UNSUPPORTED",
+            f"{architecture.architecture_class} stores 16-bit KV only",
+            "backend_selection",
+            "invalid_configuration",
+            str(kv_bits),
+        )
     try:
         index = plan.load_weight_index(architecture.model_path)
     except WeightArtifactValidationError as exc:
@@ -246,7 +256,7 @@ def build_native_artifacts(
         config = getattr(native_model, "resolved_config", config)
         if graph_profile:
             native_model = GraphProfiledModel(native_model)
-        geometry = plan.cache_geometry(config)
+        geometry = replace(plan.cache_geometry(config), kv_bits=kv_bits)
         if memory is not None:
             rows = 1 if architecture.spec.shares_idle_prefill else memory.prefill_rows
             geometry = replace(

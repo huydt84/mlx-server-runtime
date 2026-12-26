@@ -270,6 +270,7 @@ def create_native_worker(
             else None
         ),
         kv_page_size=config.native_kv_page_size,
+        kv_bits=getattr(config, "native_kv_bits", 16),
         execution_backend_id=config.native_execution_backend,
         execution_mode=getattr(config, "native_execution_mode", "overlap"),
         prefix_cache_strategy=config.native_prefix_cache_strategy,

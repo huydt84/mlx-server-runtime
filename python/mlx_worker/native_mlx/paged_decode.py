@@ -108,14 +108,29 @@ def simdgroups_for(query_heads: int, kv_heads: int, head_dim: int) -> int:
     return 0
 
 
-def splits_for(rows: int, kv_heads: int, max_keys: int) -> int:
-    """Return the power-of-two key-range split count for one decode step."""
+def splits_for(
+    rows: int,
+    kv_heads: int,
+    max_keys: int,
+    *,
+    min_keys: int = _MIN_KEYS_PER_SPLIT,
+    threadgroups: int = _TARGET_THREADGROUPS,
+) -> int:
+    """Return the power-of-two key-range split count for one decode step.
+
+    Args:
+        rows: Query rows of the step.
+        kv_heads: KV heads per layer.
+        max_keys: Longest key range of a row.
+        min_keys: Fewest keys worth a split of their own.
+        threadgroups: Threadgroups one attention pass should launch.
+    """
 
     groups = max(1, rows * kv_heads)
     limit = min(
         _MAX_SPLITS,
-        max(1, _TARGET_THREADGROUPS // groups),
-        max(1, max_keys // _MIN_KEYS_PER_SPLIT),
+        max(1, threadgroups // groups),
+        max(1, max_keys // min_keys),
     )
     splits = 1
     while splits * 2 <= limit:
