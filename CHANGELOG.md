@@ -6,6 +6,8 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-26
+
 ### Added
 
 - `FermionResearch/Neutrino-2` on native-mlx: its Apple silicon container, tiled
@@ -17,6 +19,11 @@ and versions follow [Semantic Versioning](https://semver.org/).
   and 26.68 ms without one, with identical single-stream outputs.
 - Checkpoints without `tokenizer_config.json` load when they have a
   `chat_template.jinja` and an `eos_token_id` in `config.json`.
+- Whisper Silero VAD long-audio chunking (`transcription_vad = "auto"` / `"off"`),
+  batched multi-window decoding in `FastWhisperModel`, opt-in 8-bit/4-bit weight
+  quantization (`transcription_quantization`), and the `transcription` benchmark
+  suite in `mlx-air bench` (`audio_seconds_per_second` and WER reporting against
+  a standalone Whisper instance).
 
 ### Changed
 
@@ -32,6 +39,15 @@ and versions follow [Semantic Versioning](https://semver.org/).
   differ from earlier versions on prompts longer than one chunk, a request
   arriving during such a step waits longer, and the smallest KV budget of these
   models grows by 120 MiB.
+- Long-audio (~235 s) Whisper transcription with Silero VAD batched chunks cuts
+  mean latency from 7,878.9 ms (29.88 audio s/s, 4.63% WER) to 5,188.0 ms
+  (45.39 audio s/s, 2.59% WER, deterministic) on an M4 Pro.
+
+### Fixed
+
+- Whisper timestamp-rule masking runs before the forced-timestamp check,
+  matching OpenAI Whisper and preventing all-`-inf` rows during temperature
+  fallback sampling.
 
 ## [0.6.0] - 2026-12-25
 
@@ -184,7 +200,8 @@ and versions follow [Semantic Versioning](https://semver.org/).
   bounded.
 - Decode rows are never padded to a prefill chunk.
 
-[Unreleased]: https://github.com/huydt84/mlx-server-runtime/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/huydt84/mlx-server-runtime/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/huydt84/mlx-server-runtime/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/huydt84/mlx-server-runtime/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/huydt84/mlx-server-runtime/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/huydt84/mlx-server-runtime/compare/v0.3.0...v0.4.0
