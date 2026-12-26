@@ -727,6 +727,17 @@ fn render_runtime_config(config: &RuntimeConfig) -> Result<String, InstanceError
         )
         .ok();
     }
+    if let Some(quantization) = &config.worker.transcription_quantization {
+        writeln!(
+            output,
+            "transcription_quantization = {}",
+            toml_string(quantization)?
+        )
+        .ok();
+    }
+    if let Some(vad) = &config.worker.transcription_vad {
+        writeln!(output, "transcription_vad = {}", toml_string(vad)?).ok();
+    }
     writeln!(
         output,
         "ipc_path = {}",
@@ -1164,12 +1175,22 @@ mod tests {
         assert!(!rendered.contains("transcription_model"));
 
         config.worker.transcription_model = Some("whisper-model".to_string());
+        config.worker.transcription_quantization = Some("8bit".to_string());
+        config.worker.transcription_vad = Some("off".to_string());
         config.limits.max_audio_bytes = 1 << 20;
         let rendered = render_runtime_config(&config).unwrap();
         let reloaded = RuntimeConfig::overlay_contents_for_test(&rendered);
         assert_eq!(
             reloaded.worker.transcription_model,
             config.worker.transcription_model
+        );
+        assert_eq!(
+            reloaded.worker.transcription_quantization,
+            config.worker.transcription_quantization
+        );
+        assert_eq!(
+            reloaded.worker.transcription_vad,
+            config.worker.transcription_vad
         );
         assert_eq!(reloaded.limits.max_audio_bytes, 1 << 20);
     }

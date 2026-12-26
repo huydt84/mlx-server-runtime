@@ -188,9 +188,7 @@ def main(
 
         from .transcription import TranscriptionService
 
-        transcription = TranscriptionService(
-            getattr(config, "transcription_model", None)
-        )
+        transcription = TranscriptionService.from_config(config)
         if getattr(config, "continuous_batching", False):
             _run_continuous_batch_loop(
                 client,

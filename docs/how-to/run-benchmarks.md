@@ -26,6 +26,7 @@ Suites, focuses, workloads, and models are defined in
 | `speculation` | 2 × 2 | Inkling-2-Mini's 5.4 GB and 12.8 GB packs (`packed_small`, `packed_large`): native-mlx `overlap` without (`packed`) and with (`packed_drafter`) the drafter. |
 | `tiled_weights` | 2 × 2 | `FermionResearch/Neutrino-2` (`packed_tiled`) without a drafter (`packed`), with the Inkling-2-Mini drafter (`packed_drafter`), and with its own draft head (`packed_draft_head`): 128-token decode, interactive TTFT, 2K cold prefill, and 4-request concurrent decode. |
 | `loyal_gguf` | 1 × 2 | `LoyalAI/loyal-6gb` GGUF ternary checkpoint (`hybrid_loyal_gguf`) on native-mlx `overlap`: interactive TTFT, 128-token decode TPOT, 4-request concurrent decode, and 2K cold prefill. |
+| `transcription` | 2 × 2 | Standalone Whisper (`mlx-community/whisper-large-v3-turbo-asr-fp16`) across `transcription_default` (VAD batched chunks), `transcription_sequential` (`MLX_RUNTIME_TRANSCRIPTION_VAD=off`), and `transcription_8bit` (`MLX_RUNTIME_TRANSCRIPTION_QUANTIZATION=8bit`) on short and long synthesized English speech, reporting latency, throughput (`audio s/s`), and WER. |
 
 The `smoke`, `optimization`, `release`, and `exhaustive` suites run the native
 `serial` and `overlap` runtime configurations. The `mlx_lm` runtime
@@ -68,7 +69,8 @@ are non-streaming with a 400-token output cap, one at a time
 client itself samples at 0.2 and retries malformed JSON at 0.
 
 `--focus` is optional. A focus (`gateway`, `prefill`, `decode`, `scheduler`,
-`cache`, `mail_assistant`) narrows the suite to the focus's models and workloads.
+`cache`, `mail_assistant`, `transcription`) narrows the suite to the focus's
+models and workloads.
 
 Use `--benchmark-config PATH` to load a different TOML file. Use
 `--server-mode external --base-url URL` to measure an already running server
@@ -86,6 +88,7 @@ shown in bold in `report.md` and is the one calibration tracks.
 | `tpot` | ms | lower | Streaming workloads only. |
 | `end_to_end_latency` | ms | lower | |
 | `aggregate_output_tokens_per_second` | tokens/s | higher | Per trial. |
+| `audio_seconds_per_second` | audio s/s | higher | Per trial; transcription workloads only. |
 
 Each trial's mean is one observation. A summary row gives the mean, median,
 min–max, and coefficient of variation across trials, plus a request-level p95

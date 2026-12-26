@@ -24,9 +24,13 @@ class WorkerConfig:
         drafter: Optional drafter checkpoint that enables speculative decoding.
         vlm_model: Optional VLM model identifier. When ``None`` or empty,
             no VLM engine is constructed and the worker runs text-only.
-        transcription_model: Optional Whisper speech-to-text model served
-            through ``mlx-audio``. When ``None``, transcription requests are
-            rejected.
+        transcription_model: Optional Whisper speech-to-text model. When
+            ``None``, transcription requests are rejected.
+        transcription_quantization: Whisper weight quantization applied at
+            load: ``none``, ``8bit``, or ``4bit``.
+        transcription_vad: ``auto`` splits audio longer than 30 seconds into
+            voice-activity chunks decoded as a batch; ``off`` decodes every
+            upload as sequential 30-second windows.
         memory_utilization: Fraction in (0, 1] of the Metal recommended
             working set for weights, activations, and the native KV pool.
         kv_cache_bytes: Absolute native KV pool size; overrides
@@ -48,6 +52,8 @@ class WorkerConfig:
     drafter: str | None = None
     vlm_model: str | None = None
     transcription_model: str | None = None
+    transcription_quantization: str = "none"
+    transcription_vad: str = "auto"
     max_vlm_images: int = 5
     continuous_batching: bool = False
     prompt_concurrency: int = 4
@@ -95,6 +101,19 @@ def load_config() -> WorkerConfig:
     vlm_model: str | None = raw_vlm if raw_vlm.strip() else None
     raw_transcription = os.environ.get("MLX_RUNTIME_TRANSCRIPTION_MODEL", "").strip()
     transcription_model: str | None = raw_transcription or None
+    transcription_quantization = (
+        os.environ.get("MLX_RUNTIME_TRANSCRIPTION_QUANTIZATION", "none").strip()
+        or "none"
+    )
+    if transcription_quantization not in {"none", "8bit", "4bit"}:
+        raise ValueError(
+            "MLX_RUNTIME_TRANSCRIPTION_QUANTIZATION must be none, 8bit, or 4bit"
+        )
+    transcription_vad = (
+        os.environ.get("MLX_RUNTIME_TRANSCRIPTION_VAD", "auto").strip() or "auto"
+    )
+    if transcription_vad not in {"auto", "off"}:
+        raise ValueError("MLX_RUNTIME_TRANSCRIPTION_VAD must be auto or off")
     backend = (
         os.environ.get("MLX_RUNTIME_BACKEND", "native-mlx").strip() or "native-mlx"
     )
@@ -252,6 +271,8 @@ def load_config() -> WorkerConfig:
         drafter=os.environ.get("MLX_RUNTIME_DRAFTER", "").strip() or None,
         vlm_model=vlm_model,
         transcription_model=transcription_model,
+        transcription_quantization=transcription_quantization,
+        transcription_vad=transcription_vad,
         max_vlm_images=max_vlm_images,
         continuous_batching=continuous_batching,
         prompt_concurrency=prompt_concurrency,

@@ -140,7 +140,7 @@ def run_native_worker(
 
     from ..transcription import TranscriptionService
 
-    transcription = TranscriptionService(getattr(config, "transcription_model", None))
+    transcription = TranscriptionService.from_config(config)
     buffer = bytearray()
     while True:
         raw = _read_line(client, buffer, block=runtime.idle())

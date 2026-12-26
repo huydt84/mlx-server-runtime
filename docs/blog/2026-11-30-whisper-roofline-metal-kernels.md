@@ -16,7 +16,7 @@ excerpt: "Transcribing 7 seconds of English with auto language detection or word
 - [Cache and Kernel Improvements](#cache-and-kernel-improvements)
 - [What We Tried and Rejected](#what-we-tried-and-rejected)
 - [Results](#results)
-- [Next Steps](#next-steps)
+- [Update: Silero VAD Batched Long-Audio Decoding, 8-Bit Quantization, and the `transcription` Suite](#update-silero-vad-batched-long-audio-decoding-8-bit-quantization-and-the-transcription-suite)
 
 ## Introduction
 
@@ -197,12 +197,30 @@ bash mlx-host-validation/scripts/native_audio_transcription.sh --skip-build --po
 
 Observed signals: `transcription_ready_ok=1`, `transcription_json_ok=1`, `transcription_formats_ok=1`, `transcription_verbose_ok=1`, `translation_ok=1`, `ffmpeg_format_ok=1`, `audio_errors_ok=1`, `chat_after_audio_ok=1`, `audio_metrics_ok=1`, `audio_transcription_validation_ok=1`.
 
-## Next Steps
+## Update: Silero VAD Batched Long-Audio Decoding, 8-Bit Quantization, and the `transcription` Suite
 
-With redundant encoder passes and host stalls gone, the remaining time on a 30-second fp16 window is ~`440 ms` in the 32-layer encoder (already ~94% of MLX's FP16 GEMM ceiling on this GPU) and ~`2.00 ms/tok` in the 4-layer decoder (~89% of the standalone MLX+Metal sum). The highest-leverage next tracks are:
+All three follow-up tracks above are now implemented in `FastWhisperModel` and measured through `mlx-air bench run --suite transcription` against a standalone Whisper instance (`benchmarks/config/default.toml`, checked-in results at [`benchmarks/results/transcription-vad-batched/`](../../benchmarks/results/transcription-vad-batched/report.md)):
 
-1. **Multi-window batched decoding for long audio (`> 30 s`) when `condition_on_previous_text=False` (or VAD-segmented clips).** Our `M=4` and `M=8` LM head microbenchmarks measured `0.174 ms/tok` and `0.100 ms/tok` respectively (4.4x–7.6x higher per-token throughput than `M=1`) because the `316 MB` of decoder and LM head weights are read once across the batch.
-2. **Quantized Whisper checkpoints (`8-bit` / `4-bit`).** `FastWhisperModel` already supports `nn.QuantizedLinear` / `nn.QuantizedEmbedding` checkpoints with SDPA, single-pass window caching, and GPU timestamp rules; benchmarking 4-bit/8-bit Whisper checkpoints on the same harness will quantify how much further decoder bandwidth drops when the `316 MB` weight footprint shrinks by 2x–4x.
-3. **First-class audio suite in `mlx-air bench run`.** Adding a repeatable Whisper audio suite to `benchmarks/config/default.toml` will bring Whisper under the same calibration and version-comparison discipline as chat workloads.
+- **Silero VAD + batched multi-window decoding (`transcription_vad = "auto"`):** For uploads longer than 30 seconds, `python/mlx_worker/whisper_vad.py` batches Silero VAD's convolutional front-end across all 32 ms frames and runs its LSTM through `@mx.compile` (cutting 235 s VAD scoring from `187.6 ms` to `105.0 ms` with `0.00` max diff against `mlx-audio`). `FastWhisperModel` then encodes up to 16 speech chunks in one compiled encoder pass, evaluates the encoded batch + cross-KV once before language detection (avoiding a split graph evaluation), and decodes all chunks together in a compiled batched decode step that shares the `316 MB` decoder + LM head weight reads across chunks. Short audio (`<= 30 s`) skips VAD completely and stays on the `B=1` Metal GEMV path.
+- **Opt-in weight quantization (`transcription_quantization = "8bit"` or `"4bit"`):** Applies `nn.quantize(..., group_size=64)` at load time before `FastWhisperModel` wraps the checkpoint.
+- **Timestamp-rule ordering fix:** Applying invalid-timestamp masks (`rule_invalid`) before evaluating the forced-timestamp threshold matches OpenAI Whisper and avoids all-`-inf` rows when two consecutive timestamps are followed by temperature sampling.
 
-Implementation files: `python/mlx_worker/whisper_fast.py`, `python/mlx_worker/native_mlx/whisper_kernels.py`, `python/mlx_worker/native_mlx/kernels/whisper.metal`, and `python/mlx_worker/transcription.py`.
+End-to-end `mlx-air bench run --suite transcription` results on Apple M4 Pro (release gateway binary, standalone `mlx-community/whisper-large-v3-turbo-asr-fp16`, 2 rounds × 2 trials, `4` trials per cell). Lower `end_to_end_latency (ms)` and lower WER are better; higher `audio_seconds_per_second (audio s/s)` is better.
+
+| Workload | Runtime Configuration | Mean Latency (ms) | Median Latency (ms) | CV | Mean Throughput (audio s/s) | WER | Distinct Outputs |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `transcribe_short_c1` (~13.5 s) | `transcription_sequential` (`VAD=off`) | `620.749` | `619.387` | `2.24%` | `21.767` | `0.00%` | `1` |
+| `transcribe_short_c1` (~13.5 s) | `transcription_default` (`VAD=auto`, fp16) | `610.873` | `612.415` | `2.79%` | `22.125` | `0.00%` | `1` |
+| `transcribe_short_c1` (~13.5 s) | `transcription_8bit` (`VAD=auto`, 8-bit) | `586.622` | `586.289` | `1.59%` | `23.034` | `0.00%` | `1` |
+| `transcribe_long_c1` (~235 s) | `transcription_sequential` (`VAD=off`) | `7,878.895` | `7,848.618` | `1.36%` | `29.878` | `4.63%` | `4` |
+| `transcribe_long_c1` (~235 s) | `transcription_default` (`VAD=auto`, fp16) | `5,188.017` | `5,192.101` | `4.10%` | `45.390` | `2.59%` | `1` |
+| `transcribe_long_c1` (~235 s) | `transcription_8bit` (`VAD=auto`, 8-bit) | `5,510.554` | `5,551.438` | `2.52%` | `42.716` | `2.59%` | `1` |
+
+*Table 4: `mlx-air bench run --suite transcription` results from [`benchmarks/results/transcription-vad-batched/results.json`](../../benchmarks/results/transcription-vad-batched/results.json).*
+
+Key takeaways:
+
+- On `transcribe_long_c1`, `transcription_default` (VAD + batched `FastWhisperModel`) improves over `transcription_sequential` from `7,878.9 ms` (`29.88 audio s/s`) to **`5,188.0 ms` (`45.39 audio s/s`)** — **`34.2%` lower latency (`1.52x` faster) and `51.9%` higher audio throughput** — while cutting WER from `4.63%` (with 4 non-deterministic outputs from fallback sampling) to **`2.59%` (`1` deterministic output)**.
+- `transcription_8bit` matches `transcription_default`'s `2.59%` / `0.00%` WER while cutting weight memory roughly in half. On `transcribe_short_c1` (where `M=1` decoder bandwidth is a larger share of total time), `transcription_8bit` reduces mean latency from `610.9 ms` to **`586.6 ms`** (`4.0%` lower latency, better). On `transcribe_long_c1` (9 batched chunks, dominated by the compute-bound 32-layer encoder), dequantization inside the encoder GEMMs increases mean latency from `5,188.0 ms` to `5,510.6 ms` (`6.2%` higher latency, worse).
+
+Implementation files: `python/mlx_worker/whisper_fast.py`, `python/mlx_worker/whisper_vad.py`, `python/mlx_worker/native_mlx/whisper_kernels.py`, `python/mlx_worker/native_mlx/kernels/whisper.metal`, `python/mlx_worker/transcription.py`, and `python/mlx_benchmark/speech.py`.

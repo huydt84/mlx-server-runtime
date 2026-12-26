@@ -1,0 +1,192 @@
+runtime_config path=/Users/huydinhtrong/Desktop/project/mlx-server-runtime/benchmarks/results/transcription-vad-batched/runtime-00.toml
+server host=127.0.0.1 port=58871
+worker python=/Users/huydinhtrong/Desktop/project/mlx-server-runtime/python/.venv/bin/python3 module=mlx_worker.main backend=native-mlx model=mlx-community/whisper-large-v3-turbo-asr-fp16 drafter=<none> vlm_model=<none> transcription_model=<none> ipc_path=/tmp/mlx-air-501/benchmark-92638-d14fa2977453.sock
+tool_calling parser=auto
+generation temperature=0 top_p=1 max_tokens=16
+limits max_pending_requests=8 max_active_requests=1 max_prompt_tokens=768 max_completion_tokens=16 max_total_tokens_per_request=784 request_timeout_seconds=300 max_vlm_images=5 max_audio_bytes=26214400
+memory utilization=0.5 kv_cache_bytes=<derived> max_total_tokens_explicit=true
+telemetry enable_prometheus=true metrics_path=/metrics
+model_state_transition model=mlx-community/whisper-large-v3-turbo-asr-fp16 from=NotLoaded to=LoadingWeights
+model_load_progress model=mlx-community/whisper-large-v3-turbo-asr-fp16 phase=loading_weights downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=mlx-community/whisper-large-v3-turbo-asr-fp16 from=LoadingWeights to=WarmingUp
+model_load_progress model=mlx-community/whisper-large-v3-turbo-asr-fp16 phase=warming_up downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=mlx-community/whisper-large-v3-turbo-asr-fp16 from=WarmingUp to=Ready
+MLX Air is ready at http://127.0.0.1:58871
+{"request_id":"audio-1","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":560,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-2","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":4973,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-3","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":547,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-4","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":561,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-5","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":574,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-6","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":549,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-7","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":585,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-8","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":579,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-9","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":554,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-10","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":571,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-11","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":567,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-12","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":545,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-13","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":551,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-14","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":551,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-15","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":4824,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-16","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":4985,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-17","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":4999,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-18","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":4884,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+runtime_config path=/Users/huydinhtrong/Desktop/project/mlx-server-runtime/benchmarks/results/transcription-vad-batched/runtime-01.toml
+server host=127.0.0.1 port=58913
+worker python=/Users/huydinhtrong/Desktop/project/mlx-server-runtime/python/.venv/bin/python3 module=mlx_worker.main backend=native-mlx model=mlx-community/whisper-large-v3-turbo-asr-fp16 drafter=<none> vlm_model=<none> transcription_model=<none> ipc_path=/tmp/mlx-air-501/benchmark-92638-d14fa2977453.sock
+tool_calling parser=auto
+generation temperature=0 top_p=1 max_tokens=16
+limits max_pending_requests=8 max_active_requests=1 max_prompt_tokens=768 max_completion_tokens=16 max_total_tokens_per_request=784 request_timeout_seconds=300 max_vlm_images=5 max_audio_bytes=26214400
+memory utilization=0.5 kv_cache_bytes=<derived> max_total_tokens_explicit=true
+telemetry enable_prometheus=true metrics_path=/metrics
+model_state_transition model=mlx-community/whisper-large-v3-turbo-asr-fp16 from=NotLoaded to=LoadingWeights
+model_load_progress model=mlx-community/whisper-large-v3-turbo-asr-fp16 phase=loading_weights downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=mlx-community/whisper-large-v3-turbo-asr-fp16 from=LoadingWeights to=WarmingUp
+model_load_progress model=mlx-community/whisper-large-v3-turbo-asr-fp16 phase=warming_up downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=mlx-community/whisper-large-v3-turbo-asr-fp16 from=WarmingUp to=Ready
+MLX Air is ready at http://127.0.0.1:58913
+{"request_id":"audio-1","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":590,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-2","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":7244,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-3","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":603,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-4","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":609,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-5","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":604,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-6","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":587,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-7","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":573,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-8","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":586,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-9","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":582,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-10","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":593,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-11","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":616,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-12","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":601,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-13","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":586,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-14","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":574,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-15","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":8924,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-16","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":6711,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-17","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":8761,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-18","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":6728,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+runtime_config path=/Users/huydinhtrong/Desktop/project/mlx-server-runtime/benchmarks/results/transcription-vad-batched/runtime-02.toml
+server host=127.0.0.1 port=59045
+worker python=/Users/huydinhtrong/Desktop/project/mlx-server-runtime/python/.venv/bin/python3 module=mlx_worker.main backend=native-mlx model=mlx-community/whisper-large-v3-turbo-asr-fp16 drafter=<none> vlm_model=<none> transcription_model=<none> ipc_path=/tmp/mlx-air-501/benchmark-92638-d14fa2977453.sock
+tool_calling parser=auto
+generation temperature=0 top_p=1 max_tokens=16
+limits max_pending_requests=8 max_active_requests=1 max_prompt_tokens=768 max_completion_tokens=16 max_total_tokens_per_request=784 request_timeout_seconds=300 max_vlm_images=5 max_audio_bytes=26214400
+memory utilization=0.5 kv_cache_bytes=<derived> max_total_tokens_explicit=true
+telemetry enable_prometheus=true metrics_path=/metrics
+model_state_transition model=mlx-community/whisper-large-v3-turbo-asr-fp16 from=NotLoaded to=LoadingWeights
+model_load_progress model=mlx-community/whisper-large-v3-turbo-asr-fp16 phase=loading_weights downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=mlx-community/whisper-large-v3-turbo-asr-fp16 from=LoadingWeights to=WarmingUp
+model_load_progress model=mlx-community/whisper-large-v3-turbo-asr-fp16 phase=warming_up downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=mlx-community/whisper-large-v3-turbo-asr-fp16 from=WarmingUp to=Ready
+MLX Air is ready at http://127.0.0.1:59045
+{"request_id":"audio-1","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":582,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-2","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":5408,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-3","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":550,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-4","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":557,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-5","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":554,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-6","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":550,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-7","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":549,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-8","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":540,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-9","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":556,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-10","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":565,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-11","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":565,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-12","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":550,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-13","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":549,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-14","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":544,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-15","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":5240,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-16","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":5245,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-17","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":5721,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-18","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":5402,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+runtime_config path=/Users/huydinhtrong/Desktop/project/mlx-server-runtime/benchmarks/results/transcription-vad-batched/runtime-03.toml
+server host=127.0.0.1 port=59278
+worker python=/Users/huydinhtrong/Desktop/project/mlx-server-runtime/python/.venv/bin/python3 module=mlx_worker.main backend=native-mlx model=mlx-community/whisper-large-v3-turbo-asr-fp16 drafter=<none> vlm_model=<none> transcription_model=<none> ipc_path=/tmp/mlx-air-501/benchmark-92638-d14fa2977453.sock
+tool_calling parser=auto
+generation temperature=0 top_p=1 max_tokens=16
+limits max_pending_requests=8 max_active_requests=1 max_prompt_tokens=768 max_completion_tokens=16 max_total_tokens_per_request=784 request_timeout_seconds=300 max_vlm_images=5 max_audio_bytes=26214400
+memory utilization=0.5 kv_cache_bytes=<derived> max_total_tokens_explicit=true
+telemetry enable_prometheus=true metrics_path=/metrics
+model_state_transition model=mlx-community/whisper-large-v3-turbo-asr-fp16 from=NotLoaded to=LoadingWeights
+model_load_progress model=mlx-community/whisper-large-v3-turbo-asr-fp16 phase=loading_weights downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=mlx-community/whisper-large-v3-turbo-asr-fp16 from=LoadingWeights to=WarmingUp
+model_load_progress model=mlx-community/whisper-large-v3-turbo-asr-fp16 phase=warming_up downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=mlx-community/whisper-large-v3-turbo-asr-fp16 from=WarmingUp to=Ready
+MLX Air is ready at http://127.0.0.1:59278
+{"request_id":"audio-1","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":541,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-2","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":5467,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-3","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":554,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-4","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":562,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-5","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":573,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-6","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":559,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-7","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":555,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-8","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":545,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-9","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":553,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-10","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":556,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-11","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":556,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-12","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":540,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-13","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":554,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-14","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":537,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-15","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":5561,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-16","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":5452,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-17","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":5387,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-18","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":5548,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+runtime_config path=/Users/huydinhtrong/Desktop/project/mlx-server-runtime/benchmarks/results/transcription-vad-batched/runtime-04.toml
+server host=127.0.0.1 port=59315
+worker python=/Users/huydinhtrong/Desktop/project/mlx-server-runtime/python/.venv/bin/python3 module=mlx_worker.main backend=native-mlx model=mlx-community/whisper-large-v3-turbo-asr-fp16 drafter=<none> vlm_model=<none> transcription_model=<none> ipc_path=/tmp/mlx-air-501/benchmark-92638-d14fa2977453.sock
+tool_calling parser=auto
+generation temperature=0 top_p=1 max_tokens=16
+limits max_pending_requests=8 max_active_requests=1 max_prompt_tokens=768 max_completion_tokens=16 max_total_tokens_per_request=784 request_timeout_seconds=300 max_vlm_images=5 max_audio_bytes=26214400
+memory utilization=0.5 kv_cache_bytes=<derived> max_total_tokens_explicit=true
+telemetry enable_prometheus=true metrics_path=/metrics
+model_state_transition model=mlx-community/whisper-large-v3-turbo-asr-fp16 from=NotLoaded to=LoadingWeights
+model_load_progress model=mlx-community/whisper-large-v3-turbo-asr-fp16 phase=loading_weights downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=mlx-community/whisper-large-v3-turbo-asr-fp16 from=LoadingWeights to=WarmingUp
+model_load_progress model=mlx-community/whisper-large-v3-turbo-asr-fp16 phase=warming_up downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=mlx-community/whisper-large-v3-turbo-asr-fp16 from=WarmingUp to=Ready
+MLX Air is ready at http://127.0.0.1:59315
+{"request_id":"audio-1","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":554,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-2","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":6623,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-3","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":549,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-4","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":576,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-5","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":600,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-6","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":592,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-7","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":577,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-8","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":555,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-9","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":601,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-10","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":581,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-11","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":573,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-12","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":556,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-13","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":561,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-14","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":558,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-15","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":8624,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-16","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":6829,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-17","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":9051,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-18","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":6909,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+runtime_config path=/Users/huydinhtrong/Desktop/project/mlx-server-runtime/benchmarks/results/transcription-vad-batched/runtime-05.toml
+server host=127.0.0.1 port=59364
+worker python=/Users/huydinhtrong/Desktop/project/mlx-server-runtime/python/.venv/bin/python3 module=mlx_worker.main backend=native-mlx model=mlx-community/whisper-large-v3-turbo-asr-fp16 drafter=<none> vlm_model=<none> transcription_model=<none> ipc_path=/tmp/mlx-air-501/benchmark-92638-d14fa2977453.sock
+tool_calling parser=auto
+generation temperature=0 top_p=1 max_tokens=16
+limits max_pending_requests=8 max_active_requests=1 max_prompt_tokens=768 max_completion_tokens=16 max_total_tokens_per_request=784 request_timeout_seconds=300 max_vlm_images=5 max_audio_bytes=26214400
+memory utilization=0.5 kv_cache_bytes=<derived> max_total_tokens_explicit=true
+telemetry enable_prometheus=true metrics_path=/metrics
+model_state_transition model=mlx-community/whisper-large-v3-turbo-asr-fp16 from=NotLoaded to=LoadingWeights
+model_load_progress model=mlx-community/whisper-large-v3-turbo-asr-fp16 phase=loading_weights downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=mlx-community/whisper-large-v3-turbo-asr-fp16 from=LoadingWeights to=WarmingUp
+model_load_progress model=mlx-community/whisper-large-v3-turbo-asr-fp16 phase=warming_up downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=mlx-community/whisper-large-v3-turbo-asr-fp16 from=WarmingUp to=Ready
+MLX Air is ready at http://127.0.0.1:59364
+{"request_id":"audio-1","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":559,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-2","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":5257,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-3","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":569,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-4","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":588,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-5","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":577,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-6","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":561,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-7","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":570,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-8","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":581,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-9","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":570,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-10","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":574,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-11","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":571,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-12","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":565,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-13","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":567,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-14","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":555,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-15","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":5160,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-16","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":5477,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-17","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":5357,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"audio-18","model":"mlx-community/whisper-large-v3-turbo-asr-fp16","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":5257,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}

@@ -20,7 +20,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from types import FrameType
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 from urllib.request import Request, urlopen
 
 from mlx_benchmark.configuration import SelectedConfiguration
@@ -69,6 +69,7 @@ _RUNTIME_METRIC_PREFIXES = (
     "mlx_peak_memory_",
     "mlx_model_graph_",
     "mlx_ipc_",
+    "mlx_audio_",
 )
 
 
@@ -989,6 +990,7 @@ async def _execute_measured_state(
             generate_warmup_prompts(configuration, workload),
             output_tokens=int(workload["output_tokens"]),
             concurrency=int(workload["concurrency"]),
+            endpoint=str(workload.get("endpoint", "chat")),
         )
         results["warmups"].append(
             {
@@ -1077,12 +1079,19 @@ def _start_server(
     socket_suffix = hashlib.sha256(str(run_directory).encode()).hexdigest()[:12]
     ipc_path = socket_directory / f"benchmark-{os.getpid()}-{socket_suffix}.sock"
     maximum_concurrency = max(int(workload["concurrency"]) for workload in workloads)
+    chat_workloads = [
+        workload for workload in workloads if workload.get("endpoint", "chat") == "chat"
+    ]
     maximum_prompt_tokens = max(
-        int(configuration["prompts"][workload["prompt_group"]]["target_tokens"])
-        for workload in workloads
+        (
+            int(configuration["prompts"][workload["prompt_group"]]["target_tokens"])
+            for workload in chat_workloads
+        ),
+        default=256,
     )
     maximum_output_tokens = max(
-        int(workload["output_tokens"]) for workload in workloads
+        (int(workload["output_tokens"]) for workload in chat_workloads),
+        default=16,
     )
     sampling = configuration["sampling"]
     runtime_config = {
@@ -1093,6 +1102,11 @@ def _start_server(
             "backend": selected_runtime["backend"],
             "model": model["checkpoint"],
             "ipc_path": str(ipc_path),
+            **(
+                {"transcription_model": model["transcription_model"]}
+                if model.get("transcription_model")
+                else {}
+            ),
         },
         "generation": {
             "temperature": sampling["temperature"],
@@ -1224,7 +1238,12 @@ def _render_runtime_toml(configuration: dict[str, Any]) -> str:
         f"module = {json.dumps(worker['module'])}\n"
         f"backend = {json.dumps(worker['backend'])}\n"
         f"model = {json.dumps(worker['model'])}\n"
-        f"ipc_path = {json.dumps(worker['ipc_path'])}\n\n"
+        + (
+            f"transcription_model = {json.dumps(worker['transcription_model'])}\n"
+            if worker.get("transcription_model")
+            else ""
+        )
+        + f"ipc_path = {json.dumps(worker['ipc_path'])}\n\n"
         "[generation]\n"
         f"temperature = {float(generation['temperature']):.1f}\n"
         f"top_p = {float(generation['top_p']):.1f}\n"
@@ -1266,7 +1285,27 @@ def _wait_for_readiness(
         try:
             status, payload = _get_json(f"{base_url}/ready", timeout=2)
             if status == 200 and payload.get("ready") is True:
-                return payload
+                models = configuration.get("models") or []
+                transcription = models[0].get("transcription_model") if models else None
+                if not transcription:
+                    return payload
+                model_status, model_payload = _get_json(
+                    f"{base_url}/models/{quote(transcription, safe='')}/ready",
+                    timeout=2,
+                )
+                if model_status == 200:
+                    return payload
+                if str(model_payload.get("state", "")).lower() == "failed":
+                    raise _RunFailure(
+                        "readiness",
+                        f"transcription model failed: {model_payload.get('reason')}",
+                    )
+                last_error = (
+                    f"transcription model readiness returned HTTP {model_status}: "
+                    f"{model_payload}"
+                )
+                time.sleep(0.2)
+                continue
             last_error = f"readiness returned HTTP {status}: {payload}"
             _, startup = _get_json(f"{base_url}/startup", timeout=2)
             if startup.get("status") == "failed":

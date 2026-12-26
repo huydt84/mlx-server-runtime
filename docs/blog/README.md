@@ -145,8 +145,9 @@ time to first token on Inkling-2-Mini from 17.8 s to 9.7 s.
 
 Measuring the M4 Pro compute and bandwidth ceilings for Whisper Large V3 Turbo,
 eliminating redundant 32-layer encoder passes and per-token host syncs, fusing
-M=1 decoder GEMVs and DTW word alignment in Metal, and why truncating short
-audio windows breaks parity.
+M=1 decoder GEMVs and DTW word alignment in Metal, batching Silero VAD long-audio
+chunks with optional 8-bit/4-bit quantization under `mlx-air bench --suite transcription`,
+and why truncating short-audio windows breaks parity.
 
 ---
 

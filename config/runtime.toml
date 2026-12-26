@@ -17,6 +17,10 @@ model = "mlx-community/Qwen2.5-7B-Instruct-4bit"
 # Uncomment to serve Whisper on /v1/audio/transcriptions and /v1/audio/translations
 # next to the chat model. To serve only Whisper, set it as model instead:
 # transcription_model = "mlx-community/whisper-large-v3-turbo-asr-fp16"
+# Whisper weight quantization (none, 8bit, 4bit) and long-audio voice activity
+# chunking (auto, off):
+# transcription_quantization = "none"
+# transcription_vad = "auto"
 ipc_path = "/tmp/mlx-runtime.sock"
 # Tool-call format of the text model. "auto" infers it from the checkpoint,
 # "none" rejects requests with tools, and "json_tools", "qwen3_coder",

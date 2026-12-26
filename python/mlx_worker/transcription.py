@@ -99,11 +99,21 @@ def read_audio(data: bytes) -> np.ndarray:
     return samples
 
 
-def load_whisper_model(model_ref: str) -> Any:
+def load_whisper_model(
+    model_ref: str,
+    *,
+    quantization: str = "none",
+    vad: str = "auto",
+    vad_loader: Callable[[], Any] | None = None,
+) -> Any:
     """Load a Whisper checkpoint with ``mlx_audio.stt.load`` and accelerate it.
 
     Args:
         model_ref: Hugging Face repository id or local checkpoint path.
+        quantization: Weight quantization mode applied at load (``none``,
+            ``8bit``, or ``4bit``).
+        vad: Long-audio voice-activity chunking mode (``auto`` or ``off``).
+        vad_loader: Optional Silero VAD loader override.
 
     Returns:
         An accelerated :class:`FastWhisperModel` wrapping the loaded
@@ -111,11 +121,21 @@ def load_whisper_model(model_ref: str) -> Any:
 
     Raises:
         RuntimeError: The checkpoint is not a Whisper model.
+        ValueError: ``quantization`` or ``vad`` is not supported.
     """
+
+    if vad not in {"auto", "off"}:
+        raise ValueError(f"unsupported transcription VAD mode {vad!r}; use auto or off")
+    if quantization not in {"none", "8bit", "4bit"}:
+        raise ValueError(
+            f"unsupported transcription quantization {quantization!r}; "
+            "use none, 8bit, or 4bit"
+        )
 
     from mlx_audio.stt import load
 
-    from .whisper_fast import FastWhisperModel
+    from .whisper_fast import FastWhisperModel, quantize_whisper
+    from .whisper_vad import load_vad_model
 
     model = load(model_ref)
     if ".whisper." not in type(model).__module__:
@@ -124,7 +144,11 @@ def load_whisper_model(model_ref: str) -> Any:
             f"{type(model).__module__}.{type(model).__name__}; only Whisper "
             "checkpoints are supported"
         )
-    return FastWhisperModel(model)
+    quantize_whisper(model, quantization)
+    return FastWhisperModel(
+        model,
+        vad_loader=(vad_loader or load_vad_model) if vad == "auto" else None,
+    )
 
 
 def _whisper_languages() -> tuple[dict[str, str], dict[str, str]]:
@@ -151,11 +175,17 @@ class WhisperTranscriptionEngine:
         loader: ModelLoader | None = None,
         audio_reader: AudioReader | None = None,
         languages: tuple[dict[str, str], dict[str, str]] | None = None,
+        quantization: str = "none",
+        vad: str = "auto",
     ) -> None:
         self.model_ref = model_ref
-        self._loader = loader or load_whisper_model
+        self._loader = loader or (
+            lambda ref: load_whisper_model(ref, quantization=quantization, vad=vad)
+        )
         self._audio_reader = audio_reader or read_audio
         self._languages = languages
+        self.quantization = quantization
+        self.vad = vad
         self._model: Any | None = None
 
     def _ensure_model(self) -> Any:
@@ -283,10 +313,41 @@ class TranscriptionService:
         model_ref: str | None,
         *,
         engine_factory: Callable[[str], Any] | None = None,
+        quantization: str = "none",
+        vad: str = "auto",
     ) -> None:
         self.model_ref = model_ref
-        self._engine_factory = engine_factory or WhisperTranscriptionEngine
+        if engine_factory is not None:
+            self._engine_factory = engine_factory
+        elif quantization == "none" and vad == "auto":
+            self._engine_factory = lambda ref: WhisperTranscriptionEngine(ref)
+        else:
+            self._engine_factory = lambda ref: WhisperTranscriptionEngine(
+                ref, quantization=quantization, vad=vad
+            )
         self._engine: Any | None = None
+
+    @classmethod
+    def from_config(
+        cls,
+        config: Any,
+        *,
+        model_ref: str | None = None,
+        engine_factory: Callable[[str], Any] | None = None,
+    ) -> TranscriptionService:
+        """Build a service from worker configuration attributes."""
+
+        resolved_model = (
+            model_ref
+            if model_ref is not None
+            else getattr(config, "transcription_model", None)
+        )
+        return cls(
+            resolved_model,
+            engine_factory=engine_factory,
+            quantization=getattr(config, "transcription_quantization", "none"),
+            vad=getattr(config, "transcription_vad", "auto"),
+        )
 
     def handle(
         self, request: TranscriptionRequest

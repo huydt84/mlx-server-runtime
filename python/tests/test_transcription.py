@@ -600,9 +600,10 @@ def test_load_whisper_model_wraps_whisper_and_rejects_other_models(monkeypatch) 
     wrapped: list[object] = []
 
     class FakeFastModel:
-        def __init__(self, inner: object) -> None:
+        def __init__(self, inner: object, *, vad_loader: object = None) -> None:
             wrapped.append(inner)
             self.inner = inner
+            self.vad_loader = vad_loader
 
     stub_stt = types.ModuleType("mlx_audio.stt")
     returned: list[object] = [StubWhisper(), StubOther()]

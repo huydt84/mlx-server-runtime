@@ -123,6 +123,11 @@ impl StagedCli {
         )
         .unwrap();
         fs::write(
+            root.join("python/mlx_benchmark/speech.py"),
+            include_str!("../../../../python/mlx_benchmark/speech.py"),
+        )
+        .unwrap();
+        fs::write(
             root.join("python/mlx_benchmark/report.py"),
             include_str!("../../../../python/mlx_benchmark/report.py"),
         )

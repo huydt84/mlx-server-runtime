@@ -31,6 +31,10 @@ pub struct WorkerConfig {
     /// Optional Whisper speech-to-text model identifier served by
     /// `/v1/audio/transcriptions` and `/v1/audio/translations`.
     pub transcription_model: Option<String>,
+    /// Optional Whisper weight quantization applied at load (`none`, `8bit`, `4bit`).
+    pub transcription_quantization: Option<String>,
+    /// Optional Whisper voice-activity chunking mode for long audio (`auto`, `off`).
+    pub transcription_vad: Option<String>,
     /// Unix socket path used for bootstrap IPC.
     pub ipc_path: String,
     /// Tool-call format of the text model: `auto`, `none`, or a parser name.
@@ -224,6 +228,8 @@ impl Default for RuntimeConfig {
                 drafter: None,
                 vlm_model: None,
                 transcription_model: None,
+                transcription_quantization: None,
+                transcription_vad: None,
                 ipc_path: "/tmp/mlx-runtime.sock".to_string(),
                 tool_call_parser: "auto".to_string(),
             },
@@ -324,6 +330,36 @@ impl RuntimeConfig {
                 }
                 ("worker", "transcription_model", Value::String(model)) => {
                     config.worker.transcription_model = (!model.trim().is_empty()).then_some(model)
+                }
+                ("worker", "transcription_quantization", Value::String(mode)) => {
+                    let trimmed = mode.trim();
+                    config.worker.transcription_quantization = if trimmed.is_empty() {
+                        None
+                    } else if matches!(trimmed, "none" | "8bit" | "4bit") {
+                        Some(trimmed.to_string())
+                    } else {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            format!(
+                                "unsupported worker.transcription_quantization: {trimmed} (expected none, 8bit, or 4bit)"
+                            ),
+                        ));
+                    };
+                }
+                ("worker", "transcription_vad", Value::String(mode)) => {
+                    let trimmed = mode.trim();
+                    config.worker.transcription_vad = if trimmed.is_empty() {
+                        None
+                    } else if matches!(trimmed, "auto" | "off") {
+                        Some(trimmed.to_string())
+                    } else {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            format!(
+                                "unsupported worker.transcription_vad: {trimmed} (expected auto or off)"
+                            ),
+                        ));
+                    };
                 }
                 ("worker", "ipc_path", Value::String(ipc_path)) => {
                     config.worker.ipc_path = ipc_path
@@ -796,6 +832,39 @@ mod tests {
         .unwrap();
         assert_eq!(config.worker.transcription_model, None);
         assert_eq!(config.limits.max_audio_bytes, 2048);
+    }
+
+    #[test]
+    fn transcription_modes_validate_supported_values() {
+        let config = RuntimeConfig::apply_contents(
+            RuntimeConfig::default(),
+            "[worker]\ntranscription_quantization = \"8bit\"\ntranscription_vad = \"off\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            config.worker.transcription_quantization.as_deref(),
+            Some("8bit")
+        );
+        assert_eq!(config.worker.transcription_vad.as_deref(), Some("off"));
+
+        let cleared = RuntimeConfig::apply_contents(
+            config,
+            "[worker]\ntranscription_quantization = \"\"\ntranscription_vad = \"\"\n",
+        )
+        .unwrap();
+        assert_eq!(cleared.worker.transcription_quantization, None);
+        assert_eq!(cleared.worker.transcription_vad, None);
+
+        assert!(RuntimeConfig::apply_contents(
+            RuntimeConfig::default(),
+            "[worker]\ntranscription_quantization = \"2bit\"\n"
+        )
+        .is_err());
+        assert!(RuntimeConfig::apply_contents(
+            RuntimeConfig::default(),
+            "[worker]\ntranscription_vad = \"sometimes\"\n"
+        )
+        .is_err());
     }
 
     #[test]

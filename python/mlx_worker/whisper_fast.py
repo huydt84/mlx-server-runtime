@@ -8,16 +8,19 @@ execution path with:
 - Single-pass 30-second window encoding with pre-transposed cross-attention KV
   caches reused across language detection, temperature fallbacks, and word
   timestamp alignment.
-- Compiled static-KV decoder steps using fused fp16 Metal GEMV kernels,
+- Compiled static-KV decoder steps using fused fp16 Metal GEMV kernels for
+  single windows and batched GEMMs for voice-activity-chunked long audio,
   GPU-resident timestamp/suppression logit rules (zero per-token host syncs),
   and pipelined ``mx.async_eval`` execution.
 - GPU Metal median filtering and dynamic time warping for word timestamps.
+- Optional in-place 8-bit or 4-bit weight quantization at load time.
 """
 
 from __future__ import annotations
 
 import itertools
 import warnings
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -33,6 +36,7 @@ from .native_mlx.whisper_kernels import (
     gpu_dtw,
     gpu_median_filter,
 )
+from .whisper_vad import SpeechChunk, speech_chunks
 
 _SAMPLE_RATE = 16_000
 _N_FFT = 400
@@ -46,6 +50,31 @@ _LAYER_NORM_EPS = 1e-5
 _COMPACT_CACHE_THRESHOLD = 256
 _PUNCTUATION = "\"'“¿([{-\"'.。,，!！?？:：”)]}、"
 _SENTENCE_END_MARKS = ".。!！?？"
+DEFAULT_VAD_BATCH_SIZE = 16
+QUANTIZATION_BITS = {"8bit": 8, "4bit": 4}
+QUANTIZATION_GROUP_SIZE = 64
+
+
+def quantize_whisper(model: Any, quantization: str) -> None:
+    """Quantize a Whisper model's linear and embedding layers in place.
+
+    Args:
+        model: Loaded ``mlx-audio`` Whisper model.
+        quantization: ``none``, ``8bit``, or ``4bit``.
+
+    Raises:
+        ValueError: ``quantization`` is not a supported mode.
+    """
+
+    if quantization == "none":
+        return
+    bits = QUANTIZATION_BITS.get(quantization)
+    if bits is None:
+        raise ValueError(
+            f"unsupported transcription quantization {quantization!r}; "
+            "use none, 8bit, or 4bit"
+        )
+    nn.quantize(model, group_size=QUANTIZATION_GROUP_SIZE, bits=bits)
 
 
 @dataclass(frozen=True)
@@ -94,6 +123,30 @@ class _EncodedWindow:
     cross_k: tuple[mx.array, ...]
     cross_v: tuple[mx.array, ...]
 
+    def slice(self, index: int) -> _EncodedWindow:
+        """Return a batch-1 encoded window for row ``index``."""
+
+        end = index + 1
+        return _EncodedWindow(
+            audio_features=self.audio_features[index:end],
+            cross_k=tuple(k[index:end] for k in self.cross_k),
+            cross_v=tuple(v[index:end] for v in self.cross_v),
+        )
+
+    def take(self, indices: Sequence[int]) -> _EncodedWindow:
+        """Return a sub-batch encoded window for ``indices``."""
+
+        if len(indices) == int(self.audio_features.shape[0]) and list(indices) == list(
+            range(len(indices))
+        ):
+            return self
+        idx = mx.array(list(indices), dtype=mx.int32)
+        return _EncodedWindow(
+            audio_features=mx.take(self.audio_features, idx, axis=0),
+            cross_k=tuple(mx.take(k, idx, axis=0) for k in self.cross_k),
+            cross_v=tuple(mx.take(v, idx, axis=0) for v in self.cross_v),
+        )
+
 
 @dataclass(frozen=True)
 class _DecoderRuleCache:
@@ -138,14 +191,30 @@ class FastWhisperModel:
 
     Args:
         model: A loaded ``mlx_audio.stt.models.whisper.Model`` instance.
+        vad_model: Optional preloaded Silero VAD model. When provided (or when
+            ``vad_loader`` is set), audio longer than 30 seconds is split into
+            speech chunks and encoded/decoded in batches.
+        vad_loader: Optional lazy loader invoked once on the first audio upload
+            longer than 30 seconds when ``vad_model`` is not already loaded.
+        batch_size: Maximum number of VAD chunks encoded and decoded together.
     """
 
-    def __init__(self, model: Any) -> None:
+    def __init__(
+        self,
+        model: Any,
+        *,
+        vad_model: Any | None = None,
+        vad_loader: Callable[[], Any] | None = None,
+        batch_size: int = DEFAULT_VAD_BATCH_SIZE,
+    ) -> None:
         from mlx_audio.utils import hanning, mel_filters
 
         self.model = model
         self.dims = model.dims
         self.dtype = model.dtype
+        self._vad_model = vad_model
+        self._vad_loader = vad_loader
+        self._vad_batch_size = max(1, int(batch_size))
         self._enc_head_dim = self.dims.n_audio_state // self.dims.n_audio_head
         self._enc_scale = self._enc_head_dim**-0.5
         self._dec_head_dim = self.dims.n_text_state // self.dims.n_text_head
@@ -168,6 +237,9 @@ class FastWhisperModel:
 
         self._compiled_enc_block = self._build_compiled_encoder_block()
         self._compiled_dec_steps: dict[tuple[int, bool, bool, bool, int, int], Any] = {}
+        self._compiled_batch_dec_steps: dict[
+            tuple[int, bool, bool, bool, int, int], Any
+        ] = {}
         self._rule_cache: dict[
             tuple[str, str, str | tuple[int, ...] | None, float | None],
             _DecoderRuleCache,
@@ -953,11 +1025,12 @@ class FastWhisperModel:
                     | (last_was_ts & (~penult_was_ts) & is_text_const)
                     | (is_ts_const & (vocab_arange < min_allowed_ts))
                 )
-                force_ts = mx.logsumexp(logits[timestamp_begin:], axis=-1) > mx.max(
-                    logits[:timestamp_begin], axis=-1
-                )
+                masked_logits = mx.where(rule_invalid, neg_inf_f32, logits)
+                force_ts = mx.logsumexp(
+                    masked_logits[timestamp_begin:], axis=-1
+                ) > mx.max(masked_logits[:timestamp_begin], axis=-1)
                 masked_logits = mx.where(
-                    rule_invalid | (force_ts & not_is_ts_const), neg_inf_f32, logits
+                    force_ts & not_is_ts_const, neg_inf_f32, masked_logits
                 )
             else:
                 masked_logits = logits
@@ -1370,6 +1443,983 @@ class FastWhisperModel:
             compression_ratio=compression_ratio(text),
         )
 
+    def _get_vad_model(self) -> Any | None:
+        if self._vad_model is None and self._vad_loader is not None:
+            self._vad_model = self._vad_loader()
+        return self._vad_model
+
+    def _get_compiled_batch_decode_step(
+        self,
+        *,
+        cache_len: int,
+        use_timestamps: bool,
+        greedy: bool,
+        use_rep_penalty: bool,
+        eot: int,
+        timestamp_begin: int,
+    ):
+        key = (
+            cache_len,
+            use_timestamps,
+            greedy,
+            use_rep_penalty,
+            eot,
+            timestamp_begin,
+        )
+        cached = self._compiled_batch_dec_steps.get(key)
+        if cached is not None:
+            return cached
+
+        dec = self.model.decoder
+        n_layers = len(dec.blocks)
+        n_head = self.dims.n_text_head
+        head_dim = self._dec_head_dim
+        n_state = self.dims.n_text_state
+        scale = self._dec_scale
+        dtype = self.dtype
+        kv_arange = (
+            self._kv_arange_compact
+            if cache_len == _COMPACT_CACHE_THRESHOLD
+            else self._kv_arange_full
+        )
+        vocab_arange = self._vocab_arange
+        is_ts_const = vocab_arange >= timestamp_begin
+        not_is_ts_const = ~is_ts_const
+        is_text_const = vocab_arange < eot
+        zero_dtype = mx.array(0.0, dtype=dtype)
+        neg_inf_dtype = mx.array(-np.inf, dtype=dtype)
+        neg_inf_f32 = mx.array(-np.inf, dtype=mx.float32)
+        zero_f32 = mx.array(0.0, dtype=mx.float32)
+        eot_arr = mx.array(eot, dtype=mx.int32)
+        ts_begin_arr = mx.array(timestamp_begin, dtype=mx.int32)
+        dense_layers = self._dense_decoder_layers
+        pos_emb = dec.positional_embedding
+        ln_w = dec.ln.weight
+        ln_b = dec.ln.bias
+        tok_emb_w = dec.token_embedding.weight if self._dense_lm_head else None
+
+        def _forward_layers(
+            token_id: mx.array,
+            pos: mx.array,
+            kv_args: tuple[mx.array, ...],
+        ) -> tuple[mx.array, list[mx.array], list[mx.array]]:
+            n_batch = token_id.shape[0]
+            self_k = kv_args[:n_layers]
+            self_v = kv_args[n_layers : 2 * n_layers]
+            cross_k = kv_args[2 * n_layers : 3 * n_layers]
+            cross_v = kv_args[3 * n_layers : 4 * n_layers]
+
+            x = dec.token_embedding(token_id) + pos_emb[pos].reshape(1, 1, n_state)
+            attn_mask = mx.where(kv_arange <= pos, zero_dtype, neg_inf_dtype).reshape(
+                1, 1, 1, cache_len
+            )
+
+            new_k: list[mx.array] = []
+            new_v: list[mx.array] = []
+
+            if dense_layers is not None:
+                for idx in range(n_layers):
+                    layer = dense_layers[idx]
+                    h = mx.fast.layer_norm(
+                        x, layer.attn_ln_w, layer.attn_ln_b, _LAYER_NORM_EPS
+                    )
+                    qkv = (h @ layer.w_qkv.T + layer.b_qkv).reshape(
+                        n_batch, 1, 3, n_head, head_dim
+                    )
+                    q = qkv[:, :, 0].transpose(0, 2, 1, 3)
+                    k = qkv[:, :, 1].transpose(0, 2, 1, 3)
+                    v = qkv[:, :, 2].transpose(0, 2, 1, 3)
+                    sk = mx.slice_update(self_k[idx], k, start_indices=pos, axes=(2,))
+                    sv = mx.slice_update(self_v[idx], v, start_indices=pos, axes=(2,))
+                    new_k.append(sk)
+                    new_v.append(sv)
+                    attn = (
+                        mx.fast.scaled_dot_product_attention(
+                            q, sk, sv, scale=scale, mask=attn_mask
+                        )
+                        .transpose(0, 2, 1, 3)
+                        .reshape(n_batch, 1, n_state)
+                    )
+                    x = x + (attn @ layer.w_out.T + layer.b_out)
+
+                    hc = mx.fast.layer_norm(
+                        x, layer.cross_ln_w, layer.cross_ln_b, _LAYER_NORM_EPS
+                    )
+                    qc = (
+                        (hc @ layer.w_cross_q.T + layer.b_cross_q)
+                        .reshape(n_batch, 1, n_head, head_dim)
+                        .transpose(0, 2, 1, 3)
+                    )
+                    cattn = (
+                        mx.fast.scaled_dot_product_attention(
+                            qc, cross_k[idx], cross_v[idx], scale=scale
+                        )
+                        .transpose(0, 2, 1, 3)
+                        .reshape(n_batch, 1, n_state)
+                    )
+                    x = x + (cattn @ layer.w_cross_out.T + layer.b_cross_out)
+
+                    hm = mx.fast.layer_norm(
+                        x, layer.mlp_ln_w, layer.mlp_ln_b, _LAYER_NORM_EPS
+                    )
+                    x = x + (
+                        nn.gelu(hm @ layer.w_mlp1.T + layer.b_mlp1) @ layer.w_mlp2.T
+                        + layer.b_mlp2
+                    )
+            else:
+                for idx, blk in enumerate(dec.blocks):
+                    h = mx.fast.layer_norm(
+                        x, blk.attn_ln.weight, blk.attn_ln.bias, _LAYER_NORM_EPS
+                    )
+                    q = (
+                        blk.attn.query(h)
+                        .reshape(n_batch, 1, n_head, head_dim)
+                        .transpose(0, 2, 1, 3)
+                    )
+                    k = (
+                        blk.attn.key(h)
+                        .reshape(n_batch, 1, n_head, head_dim)
+                        .transpose(0, 2, 1, 3)
+                    )
+                    v = (
+                        blk.attn.value(h)
+                        .reshape(n_batch, 1, n_head, head_dim)
+                        .transpose(0, 2, 1, 3)
+                    )
+                    sk = mx.slice_update(self_k[idx], k, start_indices=pos, axes=(2,))
+                    sv = mx.slice_update(self_v[idx], v, start_indices=pos, axes=(2,))
+                    new_k.append(sk)
+                    new_v.append(sv)
+                    attn = (
+                        mx.fast.scaled_dot_product_attention(
+                            q, sk, sv, scale=scale, mask=attn_mask
+                        )
+                        .transpose(0, 2, 1, 3)
+                        .reshape(n_batch, 1, n_state)
+                    )
+                    x = x + blk.attn.out(attn)
+
+                    hc = mx.fast.layer_norm(
+                        x,
+                        blk.cross_attn_ln.weight,
+                        blk.cross_attn_ln.bias,
+                        _LAYER_NORM_EPS,
+                    )
+                    qc = (
+                        blk.cross_attn.query(hc)
+                        .reshape(n_batch, 1, n_head, head_dim)
+                        .transpose(0, 2, 1, 3)
+                    )
+                    cattn = (
+                        mx.fast.scaled_dot_product_attention(
+                            qc, cross_k[idx], cross_v[idx], scale=scale
+                        )
+                        .transpose(0, 2, 1, 3)
+                        .reshape(n_batch, 1, n_state)
+                    )
+                    x = x + blk.cross_attn.out(cattn)
+
+                    hm = mx.fast.layer_norm(
+                        x, blk.mlp_ln.weight, blk.mlp_ln.bias, _LAYER_NORM_EPS
+                    )
+                    x = x + blk.mlp2(nn.gelu(blk.mlp1(hm)))
+
+            x = mx.fast.layer_norm(x, ln_w, ln_b, _LAYER_NORM_EPS)
+            return x, new_k, new_v
+
+        def _finish_step(
+            x: mx.array,
+            pos: mx.array,
+            last_was_ts: mx.array,
+            penult_was_ts: mx.array,
+            last_ts: mx.array,
+            done: mx.array,
+            sum_lp: mx.array,
+            suppress_mask: mx.array,
+            temperature_arr: mx.array | None,
+            seen_mask: mx.array | None,
+            rep_penalty_arr: mx.array | None,
+            new_k: list[mx.array],
+            new_v: list[mx.array],
+        ):
+            hidden_rows = x[:, 0, :]
+            logits = (
+                (hidden_rows @ tok_emb_w.T).astype(mx.float32)
+                if tok_emb_w is not None
+                else dec.token_embedding.as_linear(hidden_rows).astype(mx.float32)
+            ) + suppress_mask[None, :]
+
+            if (
+                use_rep_penalty
+                and seen_mask is not None
+                and rep_penalty_arr is not None
+            ):
+                penalized = mx.where(
+                    logits > zero_f32,
+                    logits / rep_penalty_arr,
+                    logits * rep_penalty_arr,
+                )
+                logits = mx.where(seen_mask, penalized, logits)
+
+            if use_timestamps:
+                has_ts = (last_ts >= timestamp_begin)[:, None]
+                min_allowed_ts = mx.where(
+                    has_ts,
+                    mx.where(
+                        (~last_was_ts[:, None]) | penult_was_ts[:, None],
+                        last_ts[:, None] + 1,
+                        last_ts[:, None],
+                    ),
+                    ts_begin_arr,
+                )
+                rule_invalid = (
+                    ((last_was_ts & penult_was_ts)[:, None] & is_ts_const[None, :])
+                    | (
+                        (last_was_ts & (~penult_was_ts))[:, None]
+                        & is_text_const[None, :]
+                    )
+                    | (is_ts_const[None, :] & (vocab_arange[None, :] < min_allowed_ts))
+                )
+                masked_logits = mx.where(rule_invalid, neg_inf_f32, logits)
+                force_ts = mx.logsumexp(
+                    masked_logits[:, timestamp_begin:], axis=-1, keepdims=True
+                ) > mx.max(masked_logits[:, :timestamp_begin], axis=-1, keepdims=True)
+                masked_logits = mx.where(
+                    force_ts & not_is_ts_const[None, :], neg_inf_f32, masked_logits
+                )
+            else:
+                masked_logits = logits
+
+            if greedy or temperature_arr is None:
+                next_tok = mx.argmax(masked_logits, axis=-1).astype(mx.int32)
+            else:
+                next_tok = mx.random.categorical(
+                    masked_logits / temperature_arr
+                ).astype(mx.int32)
+
+            lse = mx.logsumexp(masked_logits, axis=-1)
+            tok_lp = (
+                mx.take_along_axis(masked_logits, next_tok[:, None], axis=-1)[:, 0]
+                - lse
+            )
+
+            next_tok = mx.where(done, eot_arr, next_tok)
+            new_sum_lp = sum_lp + mx.where(done, zero_f32, tok_lp)
+            new_done = done | (next_tok == eot_arr)
+
+            next_is_ts = next_tok >= timestamp_begin
+            new_last_ts = mx.where(next_is_ts, next_tok, last_ts)
+
+            if use_rep_penalty and seen_mask is not None:
+                new_seen = seen_mask | (vocab_arange[None, :] == next_tok[:, None])
+                return (
+                    next_tok[:, None],
+                    pos + 1,
+                    next_is_ts,
+                    last_was_ts,
+                    new_last_ts,
+                    new_done,
+                    new_sum_lp,
+                    new_seen,
+                    *new_k,
+                    *new_v,
+                )
+            return (
+                next_tok[:, None],
+                pos + 1,
+                next_is_ts,
+                last_was_ts,
+                new_last_ts,
+                new_done,
+                new_sum_lp,
+                *new_k,
+                *new_v,
+            )
+
+        if greedy and not use_rep_penalty:
+
+            def _batch_step_fast_greedy(
+                token_id: mx.array,
+                pos: mx.array,
+                last_was_ts: mx.array,
+                penult_was_ts: mx.array,
+                last_ts: mx.array,
+                done: mx.array,
+                sum_lp: mx.array,
+                suppress_mask: mx.array,
+                *kv_args: mx.array,
+            ):
+                x, new_k, new_v = _forward_layers(token_id, pos, kv_args)
+                return _finish_step(
+                    x,
+                    pos,
+                    last_was_ts,
+                    penult_was_ts,
+                    last_ts,
+                    done,
+                    sum_lp,
+                    suppress_mask,
+                    None,
+                    None,
+                    None,
+                    new_k,
+                    new_v,
+                )
+
+            compiled = mx.compile(_batch_step_fast_greedy)
+        elif not use_rep_penalty:
+
+            def _batch_step_fast_sample(
+                token_id: mx.array,
+                pos: mx.array,
+                last_was_ts: mx.array,
+                penult_was_ts: mx.array,
+                last_ts: mx.array,
+                done: mx.array,
+                sum_lp: mx.array,
+                suppress_mask: mx.array,
+                temperature_arr: mx.array,
+                *kv_args: mx.array,
+            ):
+                x, new_k, new_v = _forward_layers(token_id, pos, kv_args)
+                return _finish_step(
+                    x,
+                    pos,
+                    last_was_ts,
+                    penult_was_ts,
+                    last_ts,
+                    done,
+                    sum_lp,
+                    suppress_mask,
+                    temperature_arr,
+                    None,
+                    None,
+                    new_k,
+                    new_v,
+                )
+
+            compiled = mx.compile(
+                _batch_step_fast_sample, inputs=mx.random.state, outputs=mx.random.state
+            )
+        else:
+
+            def _batch_step_with_rep(
+                token_id: mx.array,
+                pos: mx.array,
+                last_was_ts: mx.array,
+                penult_was_ts: mx.array,
+                last_ts: mx.array,
+                done: mx.array,
+                sum_lp: mx.array,
+                suppress_mask: mx.array,
+                temperature_arr: mx.array,
+                seen_mask: mx.array,
+                rep_penalty_arr: mx.array,
+                *kv_args: mx.array,
+            ):
+                x, new_k, new_v = _forward_layers(token_id, pos, kv_args)
+                return _finish_step(
+                    x,
+                    pos,
+                    last_was_ts,
+                    penult_was_ts,
+                    last_ts,
+                    done,
+                    sum_lp,
+                    suppress_mask,
+                    temperature_arr,
+                    seen_mask,
+                    rep_penalty_arr,
+                    new_k,
+                    new_v,
+                )
+
+            compiled = (
+                mx.compile(_batch_step_with_rep)
+                if greedy
+                else mx.compile(
+                    _batch_step_with_rep,
+                    inputs=mx.random.state,
+                    outputs=mx.random.state,
+                )
+            )
+
+        self._compiled_batch_dec_steps[key] = compiled
+        return compiled
+
+    def _decode_windows_batch(
+        self,
+        window: _EncodedWindow,
+        rules: _DecoderRuleCache,
+        *,
+        language: str,
+        temperature: float,
+        prompt: list[int] | None,
+        without_timestamps: bool,
+        repetition_penalty: float | None,
+        sample_len: int | None,
+    ) -> list[Any]:
+        from mlx_audio.stt.models.whisper.decoding import (
+            DecodingResult,
+            compression_ratio,
+        )
+
+        n_batch = int(window.audio_features.shape[0])
+        if n_batch == 1:
+            return [
+                self._decode_window(
+                    window,
+                    rules,
+                    language=language,
+                    temperature=temperature,
+                    prompt=prompt,
+                    without_timestamps=without_timestamps,
+                    repetition_penalty=repetition_penalty,
+                    sample_len=sample_len,
+                )
+            ]
+
+        n_ctx = self.dims.n_text_ctx
+        max_sample_len = sample_len or (n_ctx // 2)
+        sot_seq = (
+            list(rules.sot_sequence_notimestamps)
+            if without_timestamps
+            else list(rules.sot_sequence)
+        )
+        initial_tokens = list(sot_seq)
+        if prompt:
+            initial_tokens = (
+                [rules.tokenizer.sot_prev]
+                + list(prompt)[-(n_ctx // 2 - 1) :]
+                + initial_tokens
+            )
+        sample_begin = len(initial_tokens)
+        sot_index = initial_tokens.index(rules.sot)
+        max_steps = min(max_sample_len, n_ctx - sample_begin)
+        if max_steps <= 0:
+            return [
+                DecodingResult(
+                    audio_features=window.audio_features[row],
+                    language=language,
+                    tokens=[],
+                    text="",
+                    avg_logprob=0.0,
+                    no_speech_prob=float("nan"),
+                    temperature=temperature,
+                    compression_ratio=1.0,
+                )
+                for row in range(n_batch)
+            ]
+
+        cache_len = (
+            _COMPACT_CACHE_THRESHOLD
+            if sample_begin + max_steps <= _COMPACT_CACHE_THRESHOLD
+            else n_ctx
+        )
+
+        init_arr = mx.repeat(
+            mx.array([initial_tokens], dtype=mx.int32), n_batch, axis=0
+        )
+        hidden, self_k, self_v, _ = self._decoder_prefill(
+            init_arr, window, cache_len=cache_len
+        )
+
+        if rules.no_speech is not None and sot_index != sample_begin - 1:
+            selected_hidden = mx.stack(
+                [hidden[:, sot_index, :], hidden[:, sample_begin - 1, :]], axis=1
+            )
+            pair_logits = self._project_logits(selected_hidden).astype(mx.float32)
+            sot_logits = pair_logits[:, 0, :]
+            logits0 = pair_logits[:, 1, :]
+        else:
+            last_logits = self._project_logits(hidden[:, sample_begin - 1, :]).astype(
+                mx.float32
+            )
+            sot_logits = last_logits
+            logits0 = last_logits
+
+        if rules.no_speech is not None:
+            no_speech_prob_arr = mx.softmax(sot_logits, axis=-1)[:, rules.no_speech]
+        else:
+            no_speech_prob_arr = mx.full((n_batch,), float("nan"), dtype=mx.float32)
+
+        use_rep = repetition_penalty is not None
+        if use_rep:
+            seen_np = np.zeros((n_batch, self.dims.n_vocab), dtype=bool)
+            for tok in initial_tokens:
+                if 0 <= tok < self.dims.n_vocab:
+                    seen_np[:, tok] = True
+            seen_mask = mx.array(seen_np)
+            rep_pen_arr = mx.array(float(repetition_penalty), dtype=mx.float32)
+        else:
+            seen_mask = mx.zeros((n_batch, 1), dtype=mx.bool_)
+            rep_pen_arr = mx.array(1.0, dtype=mx.float32)
+
+        step0_logits = logits0 + rules.suppress_mask[None, :]
+        if use_rep:
+            pen0 = mx.where(
+                step0_logits > 0.0,
+                step0_logits / rep_pen_arr,
+                step0_logits * rep_pen_arr,
+            )
+            step0_logits = mx.where(seen_mask, pen0, step0_logits)
+        if not without_timestamps:
+            step0_logits = step0_logits + rules.first_step_mask[None, :]
+        else:
+            blank_mask_np = np.zeros((self.dims.n_vocab,), dtype=np.float32)
+            blank_mask_np[rules.tokenizer.encode(" ") + [rules.eot]] = -np.inf
+            step0_logits = step0_logits + mx.array(blank_mask_np)[None, :]
+
+        greedy = temperature == 0.0
+        temp_arr = mx.array(float(temperature) if not greedy else 1.0, dtype=mx.float32)
+        if greedy:
+            tok0 = mx.argmax(step0_logits, axis=-1).astype(mx.int32)
+        else:
+            tok0 = mx.random.categorical(step0_logits / temp_arr).astype(mx.int32)
+        lse0 = mx.logsumexp(step0_logits, axis=-1)
+        sum_lp = mx.take_along_axis(step0_logits, tok0[:, None], axis=-1)[:, 0] - lse0
+
+        eot_arr = mx.array(rules.eot, dtype=mx.int32)
+        ts_begin_arr = mx.array(rules.timestamp_begin, dtype=mx.int32)
+        done = tok0 == eot_arr
+        last_was_ts = tok0 >= ts_begin_arr
+        penult_was_ts = mx.ones((n_batch,), dtype=mx.bool_)
+        last_ts = mx.where(
+            last_was_ts,
+            tok0,
+            mx.full((n_batch,), rules.timestamp_begin - 1, dtype=mx.int32),
+        )
+        if use_rep:
+            seen_mask = seen_mask | (self._vocab_arange[None, :] == tok0[:, None])
+
+        generated: list[mx.array] = [tok0]
+        cur_tok = tok0[:, None]
+        pos = mx.array(sample_begin, dtype=mx.int32)
+
+        step_fn = self._get_compiled_batch_decode_step(
+            cache_len=cache_len,
+            use_timestamps=not without_timestamps,
+            greedy=greedy,
+            use_rep_penalty=use_rep,
+            eot=rules.eot,
+            timestamp_begin=rules.timestamp_begin,
+        )
+        n_layers = len(self.model.decoder.blocks)
+        prev_done: mx.array | None = done
+        mx.async_eval(cur_tok, done, sum_lp, no_speech_prob_arr, *self_k, *self_v)
+
+        step = 1
+        while step < max_steps:
+            chunk_size = 2 if step < 8 else (4 if step < 32 else 8)
+            chunk_end = min(max_steps, step + chunk_size)
+            for _ in range(step, chunk_end):
+                if greedy and not use_rep:
+                    out = step_fn(
+                        cur_tok,
+                        pos,
+                        last_was_ts,
+                        penult_was_ts,
+                        last_ts,
+                        done,
+                        sum_lp,
+                        rules.suppress_mask,
+                        *self_k,
+                        *self_v,
+                        *window.cross_k,
+                        *window.cross_v,
+                    )
+                    (
+                        cur_tok,
+                        pos,
+                        last_was_ts,
+                        penult_was_ts,
+                        last_ts,
+                        done,
+                        sum_lp,
+                    ) = out[:7]
+                    self_k = list(out[7 : 7 + n_layers])
+                    self_v = list(out[7 + n_layers : 7 + 2 * n_layers])
+                elif not use_rep:
+                    out = step_fn(
+                        cur_tok,
+                        pos,
+                        last_was_ts,
+                        penult_was_ts,
+                        last_ts,
+                        done,
+                        sum_lp,
+                        rules.suppress_mask,
+                        temp_arr,
+                        *self_k,
+                        *self_v,
+                        *window.cross_k,
+                        *window.cross_v,
+                    )
+                    (
+                        cur_tok,
+                        pos,
+                        last_was_ts,
+                        penult_was_ts,
+                        last_ts,
+                        done,
+                        sum_lp,
+                    ) = out[:7]
+                    self_k = list(out[7 : 7 + n_layers])
+                    self_v = list(out[7 + n_layers : 7 + 2 * n_layers])
+                else:
+                    out = step_fn(
+                        cur_tok,
+                        pos,
+                        last_was_ts,
+                        penult_was_ts,
+                        last_ts,
+                        done,
+                        sum_lp,
+                        rules.suppress_mask,
+                        temp_arr,
+                        seen_mask,
+                        rep_pen_arr,
+                        *self_k,
+                        *self_v,
+                        *window.cross_k,
+                        *window.cross_v,
+                    )
+                    (
+                        cur_tok,
+                        pos,
+                        last_was_ts,
+                        penult_was_ts,
+                        last_ts,
+                        done,
+                        sum_lp,
+                        seen_mask,
+                    ) = out[:8]
+                    self_k = list(out[8 : 8 + n_layers])
+                    self_v = list(out[8 + n_layers : 8 + 2 * n_layers])
+                generated.append(cur_tok[:, 0])
+            mx.async_eval(cur_tok, done, sum_lp, *self_k, *self_v)
+            if prev_done is not None and bool(mx.all(prev_done).item()):
+                break
+            prev_done = done
+            step = chunk_end
+
+        stacked = mx.stack(generated, axis=1)
+        mx.eval(stacked, sum_lp, no_speech_prob_arr)
+        raw_rows = stacked.tolist()
+        sum_lps = sum_lp.tolist()
+        no_speech_probs = no_speech_prob_arr.tolist()
+        results: list[Any] = []
+        for row, raw_tokens in enumerate(raw_rows):
+            if rules.eot in raw_tokens:
+                tokens_out = raw_tokens[: raw_tokens.index(rules.eot)]
+            else:
+                tokens_out = raw_tokens
+            text = rules.tokenizer.decode(tokens_out).strip()
+            avg_logprob = float(sum_lps[row]) / (len(tokens_out) + 1)
+            results.append(
+                DecodingResult(
+                    audio_features=window.audio_features[row],
+                    language=language,
+                    tokens=tokens_out,
+                    text=text,
+                    avg_logprob=avg_logprob,
+                    no_speech_prob=float(no_speech_probs[row]),
+                    temperature=temperature,
+                    compression_ratio=compression_ratio(text),
+                )
+            )
+        return results
+
+    def _decode_batch_with_fallback(
+        self,
+        window: _EncodedWindow,
+        rules: _DecoderRuleCache,
+        *,
+        language: str,
+        temperatures: Sequence[float],
+        prompt: list[int] | None,
+        without_timestamps: bool,
+        repetition_penalty: float | None,
+        sample_len: int | None,
+        compression_ratio_threshold: float | None,
+        logprob_threshold: float | None,
+        no_speech_threshold: float | None,
+    ) -> list[Any]:
+        n_batch = int(window.audio_features.shape[0])
+        results: list[Any] = [None] * n_batch
+        pending = list(range(n_batch))
+        for temp in temperatures:
+            sub_window = window.take(pending)
+            decoded = self._decode_windows_batch(
+                sub_window,
+                rules,
+                language=language,
+                temperature=temp,
+                prompt=prompt,
+                without_timestamps=without_timestamps,
+                repetition_penalty=repetition_penalty,
+                sample_len=sample_len,
+            )
+            retry: list[int] = []
+            for idx, decode_result in zip(pending, decoded, strict=True):
+                results[idx] = decode_result
+                needs_fallback = False
+                if (
+                    compression_ratio_threshold is not None
+                    and decode_result.compression_ratio > compression_ratio_threshold
+                ):
+                    needs_fallback = True
+                if (
+                    logprob_threshold is not None
+                    and decode_result.avg_logprob < logprob_threshold
+                ):
+                    needs_fallback = True
+                if (
+                    no_speech_threshold is not None
+                    and decode_result.no_speech_prob > no_speech_threshold
+                    and logprob_threshold is not None
+                    and decode_result.avg_logprob < logprob_threshold
+                ):
+                    needs_fallback = False
+                if needs_fallback:
+                    retry.append(idx)
+            pending = retry
+            if not pending:
+                break
+        return results
+
+    @staticmethod
+    def _chunk_segments(
+        tokenizer: Any,
+        *,
+        chunk: SpeechChunk,
+        frames: int,
+        result: Any,
+        time_precision: float,
+    ) -> list[dict[str, Any]]:
+        seek = round(chunk.start / _HOP_LENGTH)
+        offset = chunk.start / _SAMPLE_RATE
+        duration = frames * _HOP_LENGTH / _SAMPLE_RATE
+        begin = tokenizer.timestamp_begin
+        tokens = np.array(result.tokens, dtype=np.int64)
+        is_timestamp = tokens >= begin
+        single_timestamp_ending = is_timestamp[-2:].tolist() == [False, True]
+        consecutive = (
+            np.where(np.logical_and(is_timestamp[:-1], is_timestamp[1:]))[0] + 1
+        )
+
+        def make_segment(
+            start: float, end: float, seg_tokens: np.ndarray
+        ) -> dict[str, Any]:
+            token_list = seg_tokens.tolist()
+            text_tokens = [token for token in token_list if token < tokenizer.eot]
+            return {
+                "seek": seek,
+                "start": float(start),
+                "end": float(end),
+                "text": tokenizer.decode(text_tokens),
+                "tokens": token_list,
+                "temperature": result.temperature,
+                "avg_logprob": result.avg_logprob,
+                "compression_ratio": result.compression_ratio,
+                "no_speech_prob": result.no_speech_prob,
+            }
+
+        segments: list[dict[str, Any]] = []
+        if len(consecutive) > 0:
+            slices = consecutive.tolist()
+            if single_timestamp_ending:
+                slices.append(len(tokens))
+            last_slice = 0
+            for current_slice in slices:
+                sliced = tokens[last_slice:current_slice]
+                segments.append(
+                    make_segment(
+                        offset + (int(sliced[0]) - begin) * time_precision,
+                        offset + (int(sliced[-1]) - begin) * time_precision,
+                        sliced,
+                    )
+                )
+                last_slice = current_slice
+            rest = tokens[last_slice:]
+            if not single_timestamp_ending and np.any(rest < tokenizer.eot):
+                start = (
+                    (int(rest[0]) - begin) * time_precision
+                    if rest[0] >= begin
+                    else segments[-1]["end"] - offset
+                )
+                segments.append(make_segment(offset + start, offset + duration, rest))
+        else:
+            end = duration
+            timestamps = tokens[is_timestamp]
+            if len(timestamps) > 0 and int(timestamps[-1]) != begin:
+                end = (int(timestamps[-1]) - begin) * time_precision
+            segments.append(make_segment(offset, offset + end, tokens))
+        return segments
+
+    def _generate_chunked(
+        self,
+        samples: np.ndarray,
+        *,
+        vad_model: Any,
+        language: str | None,
+        task: str,
+        temperatures: Sequence[float],
+        initial_prompt: str | None,
+        without_timestamps: bool,
+        word_timestamps: bool,
+        prepend_punctuations: str,
+        append_punctuations: str,
+        suppress_spec: str | tuple[int, ...] | None,
+        max_init_ts: float | None,
+        repetition_penalty: float | None,
+        sample_len: int | None,
+        compression_ratio_threshold: float | None,
+        logprob_threshold: float | None,
+        no_speech_threshold: float | None,
+    ) -> Any:
+        from mlx_audio.stt.models.whisper.whisper import STTOutput
+
+        chunks = speech_chunks(vad_model, samples)
+        if not chunks:
+            resolved_language = language
+            if resolved_language is None:
+                if not self.model.is_multilingual:
+                    resolved_language = "en"
+                else:
+                    mel_head = self.log_mel_spectrogram(
+                        samples[:_N_SAMPLES], padding=_N_SAMPLES
+                    )
+                    head_frames = min(
+                        _N_FRAMES, max(0, int(mel_head.shape[-2]) - _N_FRAMES)
+                    )
+                    mel_window = _pad_or_trim(
+                        mel_head[:head_frames], _N_FRAMES, axis=-2
+                    ).astype(self.dtype)
+                    resolved_language = self._detect_language_from_window(
+                        self.encode_window(mel_window)
+                    )
+            return STTOutput(text="", segments=[], language=resolved_language)
+
+        input_stride = _N_FRAMES // self.dims.n_audio_ctx
+        time_precision = input_stride * _HOP_LENGTH / _SAMPLE_RATE
+        rules: _DecoderRuleCache | None = None
+        tokenizer: Any | None = None
+        prompt_tokens: list[int] | None = None
+        resolved_language = language
+        all_segments: list[dict[str, Any]] = []
+        last_speech_timestamp = 0.0
+
+        for group_start in range(0, len(chunks), self._vad_batch_size):
+            group = chunks[group_start : group_start + self._vad_batch_size]
+            mel_windows: list[mx.array] = []
+            frame_counts: list[int] = []
+            for chunk in group:
+                mel = self.log_mel_spectrogram(
+                    samples[chunk.start : chunk.end], padding=_N_SAMPLES
+                )
+                count = min(_N_FRAMES, max(0, int(mel.shape[-2]) - _N_FRAMES))
+                mel_windows.append(
+                    _pad_or_trim(mel[:count], _N_FRAMES, axis=-2).astype(self.dtype)
+                )
+                frame_counts.append(count)
+            encoded_batch = self.encode_window(mx.stack(mel_windows, axis=0))
+            mx.eval(
+                encoded_batch.audio_features,
+                *encoded_batch.cross_k,
+                *encoded_batch.cross_v,
+            )
+
+            if rules is None:
+                if resolved_language is None:
+                    if not self.model.is_multilingual:
+                        resolved_language = "en"
+                    else:
+                        resolved_language = self._detect_language_from_window(
+                            encoded_batch.slice(0)
+                        )
+                rules = self._get_rule_cache(
+                    resolved_language, task, suppress_spec, max_init_ts
+                )
+                tokenizer = rules.tokenizer
+                if initial_prompt is not None:
+                    prompt_tokens = tokenizer.encode(" " + initial_prompt.strip())
+
+            assert resolved_language is not None and tokenizer is not None
+            results = self._decode_batch_with_fallback(
+                encoded_batch,
+                rules,
+                language=resolved_language,
+                temperatures=temperatures,
+                prompt=prompt_tokens,
+                without_timestamps=without_timestamps,
+                repetition_penalty=repetition_penalty,
+                sample_len=sample_len,
+                compression_ratio_threshold=compression_ratio_threshold,
+                logprob_threshold=logprob_threshold,
+                no_speech_threshold=no_speech_threshold,
+            )
+
+            for index, (chunk, frames, result) in enumerate(
+                zip(group, frame_counts, results, strict=True)
+            ):
+                if no_speech_threshold is not None:
+                    should_skip = result.no_speech_prob > no_speech_threshold
+                    if (
+                        logprob_threshold is not None
+                        and result.avg_logprob > logprob_threshold
+                    ):
+                        should_skip = False
+                    if should_skip:
+                        continue
+                current = self._chunk_segments(
+                    tokenizer,
+                    chunk=chunk,
+                    frames=frames,
+                    result=result,
+                    time_precision=time_precision,
+                )
+                if word_timestamps and current:
+                    self._add_word_timestamps(
+                        segments=current,
+                        window=encoded_batch.slice(index),
+                        tokenizer=tokenizer,
+                        num_frames=frames,
+                        prepend_punctuations=prepend_punctuations,
+                        append_punctuations=append_punctuations,
+                        last_speech_timestamp=last_speech_timestamp,
+                    )
+                    words = [
+                        word for segment in current for word in segment.get("words", [])
+                    ]
+                    if words:
+                        last_speech_timestamp = float(words[-1]["end"])
+                for segment in current:
+                    if (
+                        segment["start"] == segment["end"]
+                        or not segment["text"].strip()
+                    ):
+                        segment["text"] = ""
+                        segment["tokens"] = []
+                        segment["words"] = []
+                all_segments.extend(
+                    {"id": seg_id, **segment}
+                    for seg_id, segment in enumerate(current, start=len(all_segments))
+                )
+
+        assert tokenizer is not None and resolved_language is not None
+        text_tokens = [
+            token
+            for segment in all_segments
+            for token in segment["tokens"]
+            if token < tokenizer.eot
+        ]
+        return STTOutput(
+            text=tokenizer.decode(text_tokens),
+            segments=all_segments,
+            language=resolved_language,
+        )
+
     def _find_alignment(
         self,
         window: _EncodedWindow,
@@ -1611,6 +2661,56 @@ class FastWhisperModel:
         without_timestamps = not return_timestamps
 
         samples = load_audio(audio) if isinstance(audio, str) else audio
+        raw_suppress = decode_options.get("suppress_tokens", "-1")
+        suppress_spec: str | tuple[int, ...] | None
+        if raw_suppress is None or raw_suppress == "":
+            suppress_spec = None
+        elif isinstance(raw_suppress, str):
+            suppress_spec = raw_suppress
+        else:
+            suppress_spec = tuple(int(tok) for tok in raw_suppress)
+        max_init_ts = decode_options.get("max_initial_timestamp", 1.0)
+        repetition_penalty = decode_options.get("repetition_penalty")
+        sample_len = decode_options.get("sample_len")
+        temperatures = (
+            (float(temperature),)
+            if isinstance(temperature, (int, float))
+            else tuple(float(t) for t in temperature)
+        )
+
+        if (
+            (self._vad_model is not None or self._vad_loader is not None)
+            and clip_timestamps == "0"
+            and hallucination_silence_threshold is None
+        ):
+            samples_np = np.asarray(samples, dtype=np.float32).reshape(-1)
+            if samples_np.size > _N_SAMPLES:
+                vad_model = self._get_vad_model()
+                if vad_model is not None:
+                    if word_timestamps and task == "translate":
+                        warnings.warn(
+                            "Word-level timestamps on translations may not be reliable."
+                        )
+                    return self._generate_chunked(
+                        samples_np,
+                        vad_model=vad_model,
+                        language=language,
+                        task=task,
+                        temperatures=temperatures,
+                        initial_prompt=initial_prompt,
+                        without_timestamps=without_timestamps,
+                        word_timestamps=word_timestamps,
+                        prepend_punctuations=prepend_punctuations,
+                        append_punctuations=append_punctuations,
+                        suppress_spec=suppress_spec,
+                        max_init_ts=max_init_ts,
+                        repetition_penalty=repetition_penalty,
+                        sample_len=sample_len,
+                        compression_ratio_threshold=compression_ratio_threshold,
+                        logprob_threshold=logprob_threshold,
+                        no_speech_threshold=no_speech_threshold,
+                    )
+
         mel = self.log_mel_spectrogram(samples, padding=_N_SAMPLES)
         content_frames = int(mel.shape[-2]) - _N_FRAMES
         content_duration = float(content_frames * _HOP_LENGTH / _SAMPLE_RATE)
@@ -1628,17 +2728,6 @@ class FastWhisperModel:
                 language = self._detect_language_from_window(first_window)
                 first_window_cache = (first_size, first_window)
 
-        raw_suppress = decode_options.get("suppress_tokens", "-1")
-        suppress_spec: str | tuple[int, ...] | None
-        if raw_suppress is None or raw_suppress == "":
-            suppress_spec = None
-        elif isinstance(raw_suppress, str):
-            suppress_spec = raw_suppress
-        else:
-            suppress_spec = tuple(int(tok) for tok in raw_suppress)
-        max_init_ts = decode_options.get("max_initial_timestamp", 1.0)
-        repetition_penalty = decode_options.get("repetition_penalty")
-        sample_len = decode_options.get("sample_len")
         rules = self._get_rule_cache(language, task, suppress_spec, max_init_ts)
         tokenizer = rules.tokenizer
 
@@ -1660,12 +2749,6 @@ class FastWhisperModel:
 
         if word_timestamps and task == "translate":
             warnings.warn("Word-level timestamps on translations may not be reliable.")
-
-        temperatures = (
-            (float(temperature),)
-            if isinstance(temperature, (int, float))
-            else tuple(float(t) for t in temperature)
-        )
 
         input_stride = _N_FRAMES // self.dims.n_audio_ctx
         time_precision = input_stride * _HOP_LENGTH / _SAMPLE_RATE

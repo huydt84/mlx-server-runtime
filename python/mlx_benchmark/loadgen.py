@@ -12,6 +12,9 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from mlx_benchmark.prompts import Prompt, prompt_messages
+from mlx_benchmark.speech import word_errors
+
+_MULTIPART_BOUNDARY = "----mlx-air-benchmark-audio"
 
 
 class LoadGenerationError(RuntimeError):
@@ -39,10 +42,39 @@ class _HttpConnection:
     async def post_json(
         self, path: str, payload: dict[str, Any], streaming: bool
     ) -> tuple[dict[str, Any], bool]:
-        return await self._post_json(path, payload, streaming)
+        body = json.dumps(payload, separators=(",", ":")).encode()
+        accept = "text/event-stream" if streaming else "application/json"
+        return await self._post(
+            path,
+            body=body,
+            content_type="application/json",
+            accept=accept,
+            reader_fn=_read_stream_response if streaming else _read_json_response,
+        )
 
-    async def _post_json(
-        self, path: str, payload: dict[str, Any], streaming: bool
+    async def post_transcription(
+        self, path: str, model: str, audio: bytes
+    ) -> tuple[dict[str, Any], bool]:
+        body = transcription_body(model, audio)
+        return await self._post(
+            path,
+            body=body,
+            content_type=f"multipart/form-data; boundary={_MULTIPART_BOUNDARY}",
+            accept="application/json",
+            reader_fn=_read_transcription_response,
+        )
+
+    async def _post(
+        self,
+        path: str,
+        *,
+        body: bytes,
+        content_type: str,
+        accept: str,
+        reader_fn: Callable[
+            [int, dict[str, str], asyncio.StreamReader, int],
+            Awaitable[dict[str, Any]],
+        ],
     ) -> tuple[dict[str, Any], bool]:
         if self.reader is None or self.writer is None:
             context = ssl.create_default_context() if self.use_tls else None
@@ -52,12 +84,10 @@ class _HttpConnection:
                 ssl=context,
                 server_hostname=self.host if self.use_tls else None,
             )
-        body = json.dumps(payload, separators=(",", ":")).encode()
-        accept = "text/event-stream" if streaming else "application/json"
         request = (
             f"POST {path} HTTP/1.1\r\n"
             f"Host: {self.host}:{self.port}\r\n"
-            "Content-Type: application/json\r\n"
+            f"Content-Type: {content_type}\r\n"
             f"Accept: {accept}\r\n"
             f"Content-Length: {len(body)}\r\n"
             "Connection: keep-alive\r\n\r\n"
@@ -99,14 +129,7 @@ class _HttpConnection:
                 or "chunked" in headers.get("transfer-encoding", "").lower()
             )
         )
-        if streaming:
-            response = await _read_stream_response(
-                status, headers, self.reader, first_byte_ns
-            )
-        else:
-            response = await _read_json_response(
-                status, headers, self.reader, first_byte_ns
-            )
+        response = await reader_fn(status, headers, self.reader, first_byte_ns)
         return response, reusable
 
 
@@ -119,6 +142,7 @@ class _AsyncHttpPool:
         self.port = parsed.port or (443 if parsed.scheme == "https" else 80)
         self.use_tls = parsed.scheme == "https"
         self.path = f"{parsed.path.rstrip('/')}/v1/chat/completions"
+        self.transcription_path = f"{parsed.path.rstrip('/')}/v1/audio/transcriptions"
         self._available: list[_HttpConnection] = []
         self._all: list[_HttpConnection] = []
         self._semaphore = asyncio.Semaphore(maximum_connections)
@@ -130,6 +154,29 @@ class _AsyncHttpPool:
     async def post_json(
         self, payload: dict[str, Any], streaming: bool, timeout_seconds: int
     ) -> dict[str, Any]:
+        return await self._run_pooled(
+            lambda connection: connection.post_json(self.path, payload, streaming),
+            timeout_seconds,
+        )
+
+    async def post_transcription(
+        self, model: str, prompt: Prompt, timeout_seconds: int
+    ) -> dict[str, Any]:
+        if prompt.audio is None:
+            raise LoadGenerationError(f"speech prompt {prompt.name!r} has no audio")
+        audio = prompt.audio
+        return await self._run_pooled(
+            lambda connection: connection.post_transcription(
+                self.transcription_path, model, audio
+            ),
+            timeout_seconds,
+        )
+
+    async def _run_pooled(
+        self,
+        action: Callable[[_HttpConnection], Awaitable[tuple[dict[str, Any], bool]]],
+        timeout_seconds: int,
+    ) -> dict[str, Any]:
         await self._semaphore.acquire()
         async with self._lock:
             if self._available:
@@ -140,7 +187,7 @@ class _AsyncHttpPool:
         reusable = False
         try:
             response, reusable = await asyncio.wait_for(
-                connection.post_json(self.path, payload, streaming),
+                action(connection),
                 timeout=timeout_seconds,
             )
             return response
@@ -220,6 +267,7 @@ async def execute_setup_prompts(
     *,
     output_tokens: int,
     concurrency: int,
+    endpoint: str = "chat",
 ) -> list[dict[str, Any]]:
     """Execute non-measured warmup or prefix-priming prompts."""
 
@@ -232,6 +280,20 @@ async def execute_setup_prompts(
         async with semaphore:
             model = configuration["models"][0]
             sampling = configuration["sampling"]
+            if endpoint == "transcription":
+                target_model = str(
+                    model.get("transcription_model") or model["checkpoint"]
+                )
+                await pool.post_transcription(
+                    target_model,
+                    prompt,
+                    int(sampling["request_timeout_seconds"]),
+                )
+                return {
+                    "prompt_name": prompt.name,
+                    "prompt_sha256": prompt.sha256,
+                    "audio_seconds": float(prompt.audio_seconds or 0.0),
+                }
             payload = {
                 "model": model["checkpoint"],
                 "messages": prompt_messages(prompt),
@@ -328,6 +390,9 @@ async def _execute_trial(
     window_end = max(request["completed_monotonic_ns"] for request in requests)
     elapsed_seconds = max(1, window_end - window_start) / 1_000_000_000
     completion_tokens = sum(request["completion_tokens"] for request in requests)
+    audio_seconds = sum(
+        float(request.get("audio_seconds", 0.0)) for request in requests
+    )
     return (
         {
             "workload_name": workload["name"],
@@ -341,6 +406,7 @@ async def _execute_trial(
             "completed_monotonic_ns": window_end,
             "declared_window_ns": window_end - window_start,
             "aggregate_output_tokens_per_second": completion_tokens / elapsed_seconds,
+            "audio_seconds_per_second": audio_seconds / elapsed_seconds,
             "maximum_observed_in_flight": state.maximum_in_flight,
             "in_flight_observations": state.observations,
             "submission_gaps_ns": [
@@ -435,6 +501,10 @@ async def _execute_request(
         "status": "running",
         "error": None,
     }
+    if workload.get("endpoint", "chat") == "transcription":
+        return await _execute_transcription_request(
+            pool, model, sampling, prompt, record, request_index, state
+        )
     payload = {
         "model": model["checkpoint"],
         "messages": prompt_messages(prompt),
@@ -471,6 +541,98 @@ async def _execute_request(
         record["error"] = f"{type(error).__name__}: {error}"
     state.completed(request_index, int(record["completed_monotonic_ns"]))
     return record
+
+
+async def _execute_transcription_request(
+    pool: _AsyncHttpPool,
+    model: dict[str, Any],
+    sampling: dict[str, Any],
+    prompt: Prompt,
+    record: dict[str, Any],
+    request_index: int,
+    state: _TrialState,
+) -> dict[str, Any]:
+    record["audio_seconds"] = float(prompt.audio_seconds or 0.0)
+    target_model = str(model.get("transcription_model") or model["checkpoint"])
+    try:
+        response = await pool.post_transcription(
+            target_model,
+            prompt,
+            int(sampling["request_timeout_seconds"]),
+        )
+        record.update(response)
+        errors, words = word_errors(prompt.text, str(record["transcript_text"]))
+        record["reference_word_errors"] = errors
+        record["reference_words"] = words
+        record["status"] = "succeeded"
+    except Exception as error:
+        now = time.monotonic_ns()
+        for key in (
+            "first_byte_monotonic_ns",
+            "first_token_monotonic_ns",
+            "final_token_monotonic_ns",
+        ):
+            record[key] = record[key] or now
+        record["completed_monotonic_ns"] = now
+        record["output_sha256"] = hashlib.sha256(b"").hexdigest()
+        record["status"] = "failed"
+        record["error"] = f"{type(error).__name__}: {error}"
+    state.completed(request_index, int(record["completed_monotonic_ns"]))
+    return record
+
+
+def transcription_body(model: str, audio: bytes) -> bytes:
+    """Encode a ``multipart/form-data`` transcription upload.
+
+    Args:
+        model: Transcription model id sent in the ``model`` field.
+        audio: WAV bytes sent as the ``file`` field.
+
+    Returns:
+        The request body, delimited by the benchmark multipart boundary.
+    """
+
+    boundary = _MULTIPART_BOUNDARY.encode()
+    return b"".join(
+        [
+            b"--" + boundary + b"\r\n",
+            b'Content-Disposition: form-data; name="model"\r\n\r\n',
+            model.encode(),
+            b"\r\n--" + boundary + b"\r\n",
+            b'Content-Disposition: form-data; name="response_format"\r\n\r\n',
+            b"json",
+            b"\r\n--" + boundary + b"\r\n",
+            b'Content-Disposition: form-data; name="file"; filename="speech.wav"\r\n',
+            b"Content-Type: audio/wav\r\n\r\n",
+            audio,
+            b"\r\n--" + boundary + b"--\r\n",
+        ]
+    )
+
+
+async def _read_transcription_response(
+    status: int,
+    headers: dict[str, str],
+    reader: asyncio.StreamReader,
+    first_byte_ns: int,
+) -> dict[str, Any]:
+    body = b"".join([chunk async for chunk in _body_chunks(headers, reader)])
+    if status != 200:
+        raise LoadGenerationError(f"HTTP {status}: {body.decode(errors='replace')}")
+    payload = json.loads(body)
+    text = payload.get("text")
+    if not isinstance(text, str):
+        raise LoadGenerationError("transcription response contains no text")
+    completed_ns = time.monotonic_ns()
+    return {
+        "first_byte_monotonic_ns": first_byte_ns,
+        "first_token_monotonic_ns": completed_ns,
+        "final_token_monotonic_ns": completed_ns,
+        "completed_monotonic_ns": completed_ns,
+        "output_sha256": hashlib.sha256(text.encode()).hexdigest(),
+        "transcript_text": text,
+        "finish_reason": "stop",
+    }
 
 
 async def _read_stream_response(

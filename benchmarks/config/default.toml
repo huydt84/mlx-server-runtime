@@ -58,6 +58,20 @@ kind = "mail-assistant"
 count = 48
 target_tokens = 2400
 
+# Synthesized English speech (macOS `say`, 16 kHz mono WAV) for transcription
+# workloads. `target_tokens` is the transcript length in words; `pause_ms`
+# inserts silence between sentences so voice activity detection sees pauses.
+[prompts.speech_short]
+kind = "speech"
+count = 6
+target_tokens = 36
+
+[prompts.speech_long]
+kind = "speech"
+count = 2
+target_tokens = 540
+pause_ms = 700
+
 # `tokenizer` defaults to `checkpoint`; `revision` defaults to the revision
 # the server reports at readiness. `cold_cache_allowance_tokens` (default 0) is
 # how many cached tokens a cold-cache request may reuse from a chat-template
@@ -102,6 +116,10 @@ checkpoint = "shinmegamiboson/Inkling-2-Mini-LookAtMyQuant-12.8GB"
 # Neutrino-2: the Inkling-2-Mini graph with tiled level and trellis weights.
 [models.packed_tiled]
 checkpoint = "FermionResearch/Neutrino-2"
+
+# Standalone Whisper speech-to-text instance.
+[models.transcription]
+checkpoint = "mlx-community/whisper-large-v3-turbo-asr-fp16"
 
 # These configurations pin the KV pool and the prefix-cache entry limit so
 # their results stay comparable across versions; native-mlx's own defaults size
@@ -152,6 +170,21 @@ environment = {}
 [runtime_configurations.mail_native]
 backend = "native-mlx"
 environment = { MLX_RUNTIME_CONTINUOUS_BATCHING = "1" }
+
+# Whisper serving modes: the default (voice activity detection splits audio
+# longer than 30 s into batched chunks), sequential 30 s windows without voice
+# activity detection, and the default with 8-bit weights.
+[runtime_configurations.transcription_default]
+backend = "native-mlx"
+environment = {}
+
+[runtime_configurations.transcription_sequential]
+backend = "native-mlx"
+environment = { MLX_RUNTIME_TRANSCRIPTION_VAD = "off" }
+
+[runtime_configurations.transcription_8bit]
+backend = "native-mlx"
+environment = { MLX_RUNTIME_TRANSCRIPTION_QUANTIZATION = "8bit" }
 
 # load_mode: sequential (concurrency 1), burst (all requests at once), or
 # closed-loop (keep `concurrency` requests in flight).
@@ -279,6 +312,31 @@ requests_per_trial = 6
 cache_state = "primed"
 primary_metric = "end_to_end_latency"
 
+# `endpoint = "transcription"` uploads each speech prompt to
+# /v1/audio/transcriptions (response_format=json, no language hint). Only
+# end_to_end_latency and audio_seconds_per_second apply; output_tokens is unused.
+[workloads.transcribe_short_c1]
+endpoint = "transcription"
+prompt_group = "speech_short"
+output_tokens = 1
+streaming = false
+load_mode = "sequential"
+concurrency = 1
+requests_per_trial = 6
+cache_state = "cold"
+primary_metric = "end_to_end_latency"
+
+[workloads.transcribe_long_c1]
+endpoint = "transcription"
+prompt_group = "speech_long"
+output_tokens = 1
+streaming = false
+load_mode = "sequential"
+concurrency = 1
+requests_per_trial = 2
+cache_state = "cold"
+primary_metric = "end_to_end_latency"
+
 # A focus narrows any suite to the listed models and workloads.
 
 [focuses.gateway]
@@ -304,6 +362,10 @@ workloads = ["cold_prefill_2k_c1", "shared_prefix_warm_c16", "cache_pressure_c4"
 [focuses.mail_assistant]
 models = ["mail"]
 workloads = ["mail_assistant_c1", "mail_assistant_c2"]
+
+[focuses.transcription]
+models = ["transcription"]
+workloads = ["transcribe_short_c1", "transcribe_long_c1"]
 
 # Diagnostics run after measurement in separate processes and never produce
 # benchmark rows. `--profile representative` runs the first target of each
@@ -422,3 +484,11 @@ trials = 2
 runtime_configurations = ["overlap"]
 diagnostics = []
 coverage = { hybrid_loyal_gguf = ["interactive_stream_c1", "decode_128_c1", "steady_short_c4", "cold_prefill_2k_c1"] }
+
+# Whisper transcription across its serving modes.
+[suites.transcription]
+rounds = 2
+trials = 2
+runtime_configurations = ["transcription_default", "transcription_sequential", "transcription_8bit"]
+diagnostics = []
+coverage = { transcription = ["transcribe_short_c1", "transcribe_long_c1"] }

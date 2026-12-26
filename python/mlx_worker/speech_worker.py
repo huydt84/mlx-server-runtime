@@ -22,6 +22,8 @@ from .command_stream import (
 )
 from .config import WorkerConfig
 from .ipc import (
+    BenchmarkResetRequest,
+    BenchmarkResetState,
     CancelRequest,
     ModelError,
     ModelKind,
@@ -81,9 +83,7 @@ def run_speech_worker(
         _limit_mlx_cache(getattr(config, "native_mlx_cache_limit_bytes", None), kind)
         started = time.perf_counter()
         if kind == "speech-to-text":
-            handler = _load_transcription(
-                config.model, transcription_engine_factory, status
-            )
+            handler = _load_transcription(config, transcription_engine_factory, status)
         else:
             handler = _load_speech(config.model, speech_engine_factory, status)
         status.send_ready(int((time.perf_counter() - started) * 1000))
@@ -116,19 +116,22 @@ def _limit_mlx_cache(limit_bytes: int | None, kind: ModelKind) -> None:
 
 
 def _load_transcription(
-    model_ref: str,
+    config: WorkerConfig,
     engine_factory: Callable[[str], Any] | None,
     status: _StatusReporter,
 ) -> CommandHandler:
     from .transcription import TranscriptionService
 
+    model_ref = config.model
     if not ensure_ffmpeg_on_path():
         print(
             "ffmpeg not found: only WAV, MP3, and FLAC uploads can be transcribed",
             file=sys.stderr,
             flush=True,
         )
-    service = TranscriptionService(model_ref, engine_factory=engine_factory)
+    service = TranscriptionService.from_config(
+        config, model_ref=model_ref, engine_factory=engine_factory
+    )
     status.send("warming_up")
     _require_success(
         service.handle(
@@ -210,6 +213,14 @@ def _serve(client: socket.socket, handler: CommandHandler, kind: ModelKind) -> N
             )
         else:
             if isinstance(command, CancelRequest):
+                continue
+            if isinstance(command, BenchmarkResetRequest):
+                event: object = BenchmarkResetState(
+                    request_id=command.request_id,
+                    scheduler_idle=True,
+                    cache_state={},
+                )
+                client.sendall(encode_event(event))
                 continue
             drain_commands(client, read_buffer, pending_lines)
             if command is None:

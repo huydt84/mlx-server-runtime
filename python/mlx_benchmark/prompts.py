@@ -7,7 +7,7 @@ import random
 from dataclasses import dataclass
 from typing import Any
 
-from mlx_benchmark import mail_assistant
+from mlx_benchmark import mail_assistant, speech
 
 _WORDS = (
     "amber",
@@ -40,6 +40,8 @@ class Prompt:
     text: str
     sha256: str
     system: str | None = None
+    audio: bytes | None = None
+    audio_seconds: float | None = None
 
 
 def prompt_messages(prompt: Prompt) -> list[dict[str, str]]:
@@ -155,6 +157,27 @@ def _generate_group(
     tasks = mail_assistant.task_names()
     for index in range(count):
         system: str | None = None
+        if kind == "speech":
+            sentences = speech.speech_transcript(rng, target_tokens)
+            text = " ".join(sentences)
+            audio = speech.synthesize_speech(
+                sentences,
+                voice=str(definition.get("voice", speech.DEFAULT_VOICE)),
+                pause_ms=int(definition.get("pause_ms", 0)),
+            )
+            prompts.append(
+                Prompt(
+                    group=name,
+                    name=f"{name}-{index:04d}",
+                    index=index,
+                    target_tokens=target_tokens,
+                    text=text,
+                    sha256=speech.audio_digest(audio),
+                    audio=audio,
+                    audio_seconds=speech.wav_duration_seconds(audio),
+                )
+            )
+            continue
         if kind == "mail-assistant":
             task = tasks[index % len(tasks)]
             system = mail_assistant.system_message(task)

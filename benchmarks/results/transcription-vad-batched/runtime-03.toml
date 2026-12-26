@@ -1,0 +1,27 @@
+[server]
+host = "127.0.0.1"
+port = 59278
+
+[worker]
+python = "/Users/huydinhtrong/Desktop/project/mlx-server-runtime/python/.venv/bin/python3"
+module = "mlx_worker.main"
+backend = "native-mlx"
+model = "mlx-community/whisper-large-v3-turbo-asr-fp16"
+ipc_path = "/tmp/mlx-air-501/benchmark-92638-d14fa2977453.sock"
+
+[generation]
+temperature = 0.0
+top_p = 1.0
+max_tokens = 16
+
+[limits]
+max_pending_requests = 8
+max_active_requests = 1
+max_prompt_tokens = 768
+max_completion_tokens = 16
+max_total_tokens_per_request = 784
+request_timeout_seconds = 300
+
+[telemetry]
+enable_prometheus = true
+metrics_path = "/metrics"

@@ -799,6 +799,15 @@ fn worker_env(config: &RuntimeConfig) -> Vec<(&'static str, String)> {
     if let Some(drafter) = &config.worker.drafter {
         values.push(("MLX_RUNTIME_DRAFTER", drafter.clone()));
     }
+    if let Some(quantization) = &config.worker.transcription_quantization {
+        values.push((
+            "MLX_RUNTIME_TRANSCRIPTION_QUANTIZATION",
+            quantization.clone(),
+        ));
+    }
+    if let Some(vad) = &config.worker.transcription_vad {
+        values.push(("MLX_RUNTIME_TRANSCRIPTION_VAD", vad.clone()));
+    }
     if let Some(bytes) = config.memory.kv_cache_bytes {
         values.push(("MLX_RUNTIME_KV_CACHE_BYTES", bytes.to_string()));
     }
@@ -1168,5 +1177,25 @@ mod tests {
         assert!(env.iter().any(|(key, value)| {
             *key == "MLX_RUNTIME_NATIVE_EXECUTION_MODE" && value == "overlap"
         }));
+    }
+
+    #[test]
+    fn worker_env_forwards_transcription_modes_only_when_configured() {
+        let env = worker_env(&RuntimeConfig::default());
+        assert!(!env.iter().any(|(key, _)| {
+            key.starts_with("MLX_RUNTIME_TRANSCRIPTION_")
+                && *key != "MLX_RUNTIME_TRANSCRIPTION_MODEL"
+        }));
+
+        let mut config = RuntimeConfig::default();
+        config.worker.transcription_quantization = Some("8bit".to_string());
+        config.worker.transcription_vad = Some("off".to_string());
+        let env = worker_env(&config);
+        assert!(env.iter().any(|(key, value)| {
+            *key == "MLX_RUNTIME_TRANSCRIPTION_QUANTIZATION" && value == "8bit"
+        }));
+        assert!(env
+            .iter()
+            .any(|(key, value)| *key == "MLX_RUNTIME_TRANSCRIPTION_VAD" && value == "off"));
     }
 }

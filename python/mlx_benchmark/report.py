@@ -34,9 +34,9 @@ def _run_lines(results: dict[str, Any]) -> list[str]:
                 "## Results",
                 "",
                 (
-                    "Lower ms is better; higher tokens/s is better. Statistics are over "
-                    "trial means; p95 pools individual requests. **Bold** rows are each "
-                    "workload's primary metric."
+                    "Lower ms is better; higher tokens/s and audio s/s are better. "
+                    "Statistics are over trial means; p95 pools individual requests. "
+                    "**Bold** rows are each workload's primary metric."
                 ),
                 "",
                 "| model | runtime | workload | metric | trials | mean | median | min–max | CV | request p95 |",
@@ -56,6 +56,32 @@ def _run_lines(results: dict[str, Any]) -> list[str]:
                 f"{_percent(summary['coefficient_of_variation_percent'])} | "
                 f"{'—' if p95 is None else _number(p95)} |"
             )
+        accuracy = analysis.get("transcription_accuracy") or []
+        if accuracy:
+            lines.extend(
+                [
+                    "",
+                    "## Transcription Accuracy",
+                    "",
+                    (
+                        "Word error rate against the synthesized transcript; lower is "
+                        "better. Distinct outputs counts different transcripts returned "
+                        "for the same audio input (1 means deterministic)."
+                    ),
+                    "",
+                    "| model | runtime | workload | requests | reference words | word errors | WER | distinct outputs |",
+                    "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |",
+                ]
+            )
+            for row in accuracy:
+                rate = row["word_error_rate"]
+                lines.append(
+                    f"| {row['model']} | {row['runtime_configuration']} | "
+                    f"{row['workload']} | {row['request_count']} | "
+                    f"{row['reference_words']} | {row['word_errors']} | "
+                    f"{'—' if rate is None else f'{rate * 100:.2f}%'} | "
+                    f"{row['distinct_outputs_per_input']} |"
+                )
 
     lines.extend(
         [

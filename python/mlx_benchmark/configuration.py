@@ -8,7 +8,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from mlx_benchmark.statistics import METRICS, STREAMING_ONLY_METRICS
+from mlx_benchmark.statistics import (
+    METRICS,
+    STREAMING_ONLY_METRICS,
+    endpoint_metrics,
+)
 
 SCHEMA_VERSION = 2
 _PROMPT_KINDS = {
@@ -19,7 +23,9 @@ _PROMPT_KINDS = {
     "shared-prefix",
     "cache-pressure",
     "mail-assistant",
+    "speech",
 }
+_ENDPOINTS = {"chat", "transcription"}
 _LOAD_MODES = {"sequential", "burst", "closed-loop"}
 _CACHE_STATES = {"cold", "warm-prefix", "primed", "cache-pressure"}
 _BACKENDS = {"v1", "native-mlx"}
@@ -210,6 +216,11 @@ def _validate(check: _Checker, raw: dict[str, Any]) -> None:
         kind = check.string(prompt, "kind", f"{field}.kind", choices=_PROMPT_KINDS)
         count = check.integer(prompt, "count", f"{field}.count", 1, 10_000)
         check.integer(prompt, "target_tokens", f"{field}.target_tokens", 1, 65_536)
+        if kind == "speech":
+            if "voice" in prompt:
+                check.string(prompt, "voice", f"{field}.voice")
+            if "pause_ms" in prompt:
+                check.integer(prompt, "pause_ms", f"{field}.pause_ms", 0, 5_000)
         if kind == "shared-prefix":
             groups = check.integer(
                 prompt, "prefix_groups", f"{field}.prefix_groups", 1, count
@@ -229,6 +240,8 @@ def _validate(check: _Checker, raw: dict[str, Any]) -> None:
         for key in ("tokenizer", "revision"):
             if key in model:
                 check.string(model, key, f"{field}.{key}")
+        if "transcription_model" in model:
+            check.string(model, "transcription_model", f"{field}.transcription_model")
         if "cold_cache_allowance_tokens" in model:
             check.integer(
                 model,
@@ -283,9 +296,24 @@ def _validate_workload(
     workload: dict[str, Any],
     prompts: dict[str, Any],
 ) -> None:
-    check.string(workload, "prompt_group", f"{field}.prompt_group", choices=prompts)
+    group = check.string(
+        workload, "prompt_group", f"{field}.prompt_group", choices=prompts
+    )
+    endpoint = workload.get("endpoint", "chat")
+    if "endpoint" in workload:
+        check.string(workload, "endpoint", f"{field}.endpoint", choices=_ENDPOINTS)
     check.integer(workload, "output_tokens", f"{field}.output_tokens", 1, 4_096)
     streaming = check.boolean(workload, "streaming", f"{field}.streaming")
+    speech_group = prompts[group]["kind"] == "speech"
+    if endpoint == "transcription" and not speech_group:
+        check.fail(f"{field}.prompt_group", "transcription needs a speech prompt group")
+    if endpoint == "chat" and speech_group:
+        check.fail(
+            f"{field}.prompt_group",
+            "speech prompt groups need endpoint = 'transcription'",
+        )
+    if endpoint == "transcription" and streaming:
+        check.fail(f"{field}.streaming", "transcription workloads do not stream")
     mode = check.string(
         workload, "load_mode", f"{field}.load_mode", choices=_LOAD_MODES
     )
@@ -297,6 +325,12 @@ def _validate_workload(
     metric = check.string(
         workload, "primary_metric", f"{field}.primary_metric", choices=METRICS
     )
+    allowed = endpoint_metrics(endpoint)
+    if metric not in allowed:
+        check.fail(
+            f"{field}.primary_metric",
+            f"{metric!r} is not measured for {endpoint} workloads",
+        )
     if not streaming and metric in STREAMING_ONLY_METRICS:
         check.fail(f"{field}.primary_metric", f"{metric!r} requires streaming = true")
     if mode == "sequential" and concurrency != 1:
@@ -328,7 +362,12 @@ def _suite_coverage(
         if model not in models:
             check.fail(entry, f"unknown model {model!r}")
         if selected == "all":
-            expanded[model] = list(workloads)
+            expanded[model] = [
+                name
+                for name, workload in workloads.items()
+                if workload.get("endpoint", "chat") == "chat"
+                or "transcription_model" in models[model]
+            ]
         else:
             expanded[model] = check.names(coverage, model, entry, workloads)
     return expanded

@@ -12,9 +12,30 @@ METRICS = {
     "tpot": ("ms", "lower"),
     "end_to_end_latency": ("ms", "lower"),
     "aggregate_output_tokens_per_second": ("tokens/s", "higher"),
+    "audio_seconds_per_second": ("audio s/s", "higher"),
 }
 STREAMING_ONLY_METRICS = frozenset({"ttft", "tpot"})
-_TRIAL_METRICS = frozenset({"aggregate_output_tokens_per_second"})
+_TRANSCRIPTION_METRICS = ("end_to_end_latency", "audio_seconds_per_second")
+_TRIAL_METRICS = frozenset(
+    {"aggregate_output_tokens_per_second", "audio_seconds_per_second"}
+)
+
+
+def endpoint_metrics(endpoint: str) -> tuple[str, ...]:
+    """Return the metrics a workload on ``endpoint`` can measure.
+
+    Args:
+        endpoint: ``chat`` or ``transcription``.
+
+    Returns:
+        Metric names in report order.
+    """
+
+    if endpoint == "transcription":
+        return _TRANSCRIPTION_METRICS
+    return tuple(
+        metric for metric in METRICS if metric not in _TRANSCRIPTION_METRICS[1:]
+    )
 
 
 def workload_metrics(workload: dict[str, Any]) -> list[str]:
@@ -22,7 +43,7 @@ def workload_metrics(workload: dict[str, Any]) -> list[str]:
     primary = str(workload["primary_metric"])
     available = [
         metric
-        for metric in METRICS
+        for metric in endpoint_metrics(str(workload.get("endpoint", "chat")))
         if workload["streaming"] or metric not in STREAMING_ONLY_METRICS
     ]
     return [primary] + [metric for metric in available if metric != primary]
@@ -64,7 +85,48 @@ def analyze_run(results: dict[str, Any]) -> dict[str, Any]:
                 }
             )
             summaries[-1].update(summarize(summaries[-1]["trial_values"]))
-    return {"metrics": summaries}
+    return {"metrics": summaries, "transcription_accuracy": _accuracy(grouped)}
+
+
+def _accuracy(
+    grouped: dict[tuple[str, str, str], list[dict[str, Any]]],
+) -> list[dict[str, Any]]:
+    """Pool word errors per transcription workload; lower is better."""
+
+    rows = []
+    for (model, runtime, workload_name), trials in sorted(grouped.items()):
+        requests = [
+            request
+            for trial in trials
+            for request in trial["requests"]
+            if request["status"] == "succeeded" and "reference_words" in request
+        ]
+        if not requests:
+            continue
+        errors = sum(int(request["reference_word_errors"]) for request in requests)
+        words = sum(int(request["reference_words"]) for request in requests)
+        rows.append(
+            {
+                "model": model,
+                "runtime_configuration": runtime,
+                "workload": workload_name,
+                "request_count": len(requests),
+                "reference_words": words,
+                "word_errors": errors,
+                "word_error_rate": errors / words if words else None,
+                "distinct_outputs_per_input": max(
+                    len(
+                        {
+                            request["output_sha256"]
+                            for request in requests
+                            if request["prompt_sha256"] == digest
+                        }
+                    )
+                    for digest in {request["prompt_sha256"] for request in requests}
+                ),
+            }
+        )
+    return rows
 
 
 def analyze_calibration(
