@@ -106,6 +106,7 @@ def _build_windowed(
             max_append_tokens=geometry.max_append_tokens,
             dtype=geometry.dtype,
             global_bits=geometry.kv_bits,
+            max_window_requests=geometry.max_window_requests,
         ),
         attention_backend=WindowedMetalAttentionBackend(),
     )

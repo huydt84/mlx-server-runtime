@@ -42,10 +42,13 @@ _LEVEL_BITS = {LEVELS3: 3, LEVELS4: 4, LEVELS5: 5}
 _LEVEL_GROUP = {LEVELS3: 128, LEVELS4: 128, LEVELS5: 64}
 _CODE_ALIGNMENT = 64
 _BLOCKED_TOKENS = 32
+_DUAL_TOKENS = 64
+_DUAL_THREADS = 64
 _PRODUCT_ROWS = 4
 _ROTATION_SIMDGROUPS = 3
 _ROTATION_THREADS = _ROTATION_SIMDGROUPS * 32
 _PLAIN, _SIGMOID, _SOFT = range(3)
+_TRELLIS_MASK = sum(1 << bits for bits in TRELLIS_BITS)
 
 _DENSE_SOURCE = """
     threadgroup half4 staged[MAX_TOKENS > 8 ? 512 : 1];
@@ -58,6 +61,18 @@ _DENSE_SOURCE = """
         thread_index_in_simdgroup);
 """
 
+_DENSE_DUAL_SOURCE = """
+    threadgroup half4 staged0[512];
+    threadgroup half4 staged1[512];
+    mlx_air::tiled_dense_dual<FORMATS, N>(
+        reinterpret_cast<const device uchar*>(codes), scales, descriptors,
+        mlx_air::TiledTurnedBook{reinterpret_cast<const device half4*>(book)},
+        x, meta, y, reinterpret_cast<threadgroup half*>(staged0),
+        reinterpret_cast<threadgroup half*>(staged1), EXTRA,
+        threadgroup_position_in_grid.x, threadgroup_position_in_grid.y,
+        simdgroup_index_in_threadgroup, thread_index_in_simdgroup);
+"""
+
 _EXPERT_SOURCE = """
     threadgroup half4 staged[MAX_TOKENS > 8 ? 512 : 1];
     mlx_air::tiled_expert<FORMATS, N, MAX_TOKENS, SIDE>(
@@ -67,6 +82,19 @@ _EXPERT_SOURCE = """
         units_shape[0], meta, y, reinterpret_cast<threadgroup half*>(staged),
         threadgroup_position_in_grid.x, threadgroup_position_in_grid.y,
         thread_index_in_simdgroup);
+"""
+
+_EXPERT_DUAL_SOURCE = """
+    threadgroup half4 staged0[512];
+    threadgroup half4 staged1[512];
+    mlx_air::tiled_expert_dual<FORMATS, N, SIDE>(
+        reinterpret_cast<const device uchar*>(codes), scales, layout,
+        mlx_air::TiledTurnedBook{reinterpret_cast<const device half4*>(book)},
+        x, experts, order, units, units_shape[0], meta, y,
+        reinterpret_cast<threadgroup half*>(staged0),
+        reinterpret_cast<threadgroup half*>(staged1),
+        threadgroup_position_in_grid.x, threadgroup_position_in_grid.y,
+        simdgroup_index_in_threadgroup, thread_index_in_simdgroup);
 """
 
 _PLAIN_EXTRA = "mlx_air::TiledPlain{}"
@@ -268,11 +296,46 @@ class TiledBank:
         """
 
         tokens = int(x.shape[1])
-        max_tokens = _BLOCKED_TOKENS if tokens > MAX_ROW_TOKENS else _row_tokens(tokens)
-        units = math.ceil(tokens / max_tokens)
         if correction is not None and int(correction[0].shape[1]) % TILE_ROWS:
             raise ValueError(f"correction rank must be a multiple of {TILE_ROWS}")
-        fused = correction is not None and max_tokens <= MAX_ROW_TOKENS
+        can_dual = (
+            tokens > _BLOCKED_TOKENS
+            and self.tiles >= 128
+            and self.input_width % 128 == 0
+            and (
+                not (self.formats & _TRELLIS_MASK)
+                or self.input_width % (2 * STREAM_COLUMNS) == 0
+            )
+        )
+        fused = correction is not None
+        if can_dual:
+            units = math.ceil(tokens / _DUAL_TOKENS)
+            inputs = [
+                self.codes,
+                self.scales,
+                self.descriptors,
+                self.book,
+                x,
+                _meta(tokens, self.output_rows, self.tiles),
+            ]
+            template: list[tuple[str, Any]] = [
+                ("FORMATS", self.formats),
+                ("N", self.input_width),
+            ]
+            if fused:
+                assert correction is not None
+                inputs += correction
+                template.append(("U", correction[0].dtype))
+            return _dense_dual_kernel(fused)(
+                inputs=inputs,
+                template=template,
+                grid=(units * _DUAL_THREADS, self.tiles, 1),
+                threadgroup=(_DUAL_THREADS, 1, 1),
+                output_shapes=[(tokens, self.output_rows)],
+                output_dtypes=[mx.float32],
+            )[0]
+        max_tokens = _BLOCKED_TOKENS if tokens > MAX_ROW_TOKENS else _row_tokens(tokens)
+        units = math.ceil(tokens / max_tokens)
         inputs = [
             self.codes,
             self.scales,
@@ -281,15 +344,16 @@ class TiledBank:
             x,
             _meta(tokens, self.output_rows, self.tiles),
         ]
-        template: list[tuple[str, Any]] = [
+        template = [
             ("FORMATS", self.formats),
             ("N", self.input_width),
             ("MAX_TOKENS", max_tokens),
         ]
         if fused:
+            assert correction is not None
             inputs += correction
             template.append(("U", correction[0].dtype))
-        y = _dense_kernel(fused)(
+        return _dense_kernel(fused)(
             inputs=inputs,
             template=template,
             grid=(units * TILE_ROWS, self.tiles, 1),
@@ -297,10 +361,6 @@ class TiledBank:
             output_shapes=[(tokens, self.output_rows)],
             output_dtypes=[mx.float32],
         )[0]
-        if correction is None or fused:
-            return y
-        up, low = correction
-        return y.at[:, : int(up.shape[0])].add(low @ up.T)
 
 
 class TiledExperts:
@@ -353,6 +413,9 @@ class TiledExperts:
         self.layout = layout
         self.side = side
         self.book = book
+        self.block_tokens = (
+            _DUAL_TOKENS if input_width % (2 * STREAM_COLUMNS) == 0 else _BLOCKED_TOKENS
+        )
 
     def arrays(self) -> list[mx.array]:
         """Return the arrays the experts keep alive."""
@@ -375,6 +438,36 @@ class TiledExperts:
         """
 
         slots = int(experts.shape[0])
+        if (
+            plan.max_tokens == _DUAL_TOKENS
+            and self.input_width % (2 * STREAM_COLUMNS) == 0
+        ):
+            return _expert_dual_kernel()(
+                inputs=[
+                    self.codes,
+                    self.scales,
+                    self.layout,
+                    self.book,
+                    x,
+                    experts,
+                    plan.order,
+                    plan.units,
+                    _meta(slots, self.output_rows, x_div),
+                ],
+                template=[
+                    ("FORMATS", self.formats),
+                    ("N", self.input_width),
+                    ("SIDE", self.side),
+                ],
+                grid=(
+                    plan.unit_count * _DUAL_THREADS,
+                    self.output_rows // TILE_ROWS,
+                    1,
+                ),
+                threadgroup=(_DUAL_THREADS, 1, 1),
+                output_shapes=[(slots, self.output_rows)],
+                output_dtypes=[mx.float32],
+            )[0]
         return _expert_kernel()(
             inputs=[
                 self.codes,
@@ -591,6 +684,19 @@ def _dense_kernel(corrected: bool) -> Any:
     )
 
 
+@lru_cache(maxsize=2)
+def _dense_dual_kernel(corrected: bool) -> Any:
+    names = ["codes", "scales", "descriptors", "book", "x", "meta"]
+    extra = _CORRECTION_EXTRA if corrected else _PLAIN_EXTRA
+    return mx.fast.metal_kernel(
+        name="native_tiled_dense_dual" + ("_corrected" if corrected else ""),
+        input_names=[*names, "up", "low"] if corrected else names,
+        output_names=["y"],
+        source=_DENSE_DUAL_SOURCE.replace("EXTRA", extra),
+        header=metal_header("tiled_matmul.metal"),
+    )
+
+
 @lru_cache(maxsize=1)
 def _gate_kernel() -> Any:
     return mx.fast.metal_kernel(
@@ -630,6 +736,27 @@ def _expert_kernel() -> Any:
         ],
         output_names=["y"],
         source=_EXPERT_SOURCE,
+        header=metal_header("tiled_matmul.metal"),
+    )
+
+
+@lru_cache(maxsize=1)
+def _expert_dual_kernel() -> Any:
+    return mx.fast.metal_kernel(
+        name="native_tiled_expert_dual",
+        input_names=[
+            "codes",
+            "scales",
+            "layout",
+            "book",
+            "x",
+            "experts",
+            "order",
+            "units",
+            "meta",
+        ],
+        output_names=["y"],
+        source=_EXPERT_DUAL_SOURCE,
         header=metal_header("tiled_matmul.metal"),
     )
 

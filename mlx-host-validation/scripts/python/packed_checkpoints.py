@@ -36,7 +36,7 @@ _SPECULATION_PROMPTS = (
 )
 _LONG_TOKENS = 1500
 _BUFFER_CACHE_BYTES = 256 << 20
-_MAX_MEAN_KL = {16: 0.01, 4: 0.03}
+_MAX_MEAN_KL = {16: 0.01, 4: 0.03, 3: 0.05}
 _LAYOUT_ERRORS = {
     "Inkling2LoopForConditionalGeneration": ("INVALID_WEIGHT_ARTIFACTS", "LookAtMyQuant"),
     "Neutrino2": ("INVALID_MODEL_CONFIG", "neutrino-2-mac.weights"),
@@ -51,7 +51,7 @@ def main() -> None:
     parser.add_argument("--checkpoint", required=True)
     parser.add_argument("--drafter", default="")
     parser.add_argument("--kv-cache-mib", type=int, required=True)
-    parser.add_argument("--kv-bits", type=int, choices=(4, 16), default=16)
+    parser.add_argument("--kv-bits", type=int, choices=(3, 4, 16), default=16)
     parser.add_argument("--tokens", type=int, required=True)
     args = parser.parse_args()
     mx.set_cache_limit(_BUFFER_CACHE_BYTES)

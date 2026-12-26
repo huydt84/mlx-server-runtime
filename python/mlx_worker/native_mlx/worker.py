@@ -258,6 +258,7 @@ def create_native_worker(
         max_total_tokens_explicit=getattr(config, "max_total_tokens_explicit", False),
         prefill_tokens=prefill_rows * prefill_chunk,
         prefill_rows=prefill_rows,
+        max_active_requests=getattr(config, "max_active_requests", 16),
         buffer_cache_limit_bytes=config.native_mlx_cache_limit_bytes,
     )
     artifacts = build_native_artifacts(

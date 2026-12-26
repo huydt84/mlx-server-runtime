@@ -14,13 +14,26 @@ and versions follow [Semantic Versioning](https://semver.org/).
   benchmark suite covers both.
 - `mlx-air bench run --resume` continues a failed or interrupted run in its output
   directory and measures only the missing trials.
-- `MLX_RUNTIME_NATIVE_KV_BITS=4` stores the full-context keys and values of
-  Inkling-2-Mini and Neutrino-2 in 4 bits with a hybrid page layout (row-major
-  keys, transposed values for 128-bit coalesced loads): 9 KiB per token instead
-  of 32 KiB. On an M4 Pro running Neutrino-2 at 58,081 prompt tokens, decode
-  TPOT fell from 37.74 ms to 32.84 ms (-13.0%) and active KV memory fell from
-  1,979 MiB to 672 MiB (-66.1%), with 40/40 exact forced recall across four
-  60,237-token prompts. It changes outputs, so 16 bits stays the default.
+- `MLX_RUNTIME_NATIVE_KV_BITS=4` and `MLX_RUNTIME_NATIVE_KV_BITS=3` store the
+  full-context keys and values of Inkling-2-Mini and Neutrino-2 using zero-memory
+  RHT-128 Walsh-Hadamard rotation (`8.25 KiB/token` uniform 4-bit or
+  `6.25 KiB/token` Gaussian Lloyd-Max 3-bit with a 64-entry `half2` pair LUT)
+  in a hybrid page layout (row-major keys, transposed values for 128-bit
+  coalesced loads), paired with head-first INT8 sliding windows (`81.25 KiB/token`)
+  dispatched through the non-blocked `relative_paged_attention` kernel. At
+  131,072 tokens, active KV shrinks from 4.465 GB (FP16) to 1.194 GB (4-bit) and
+  0.925 GB (3-bit), with 40/40 exact forced recall across four 60,236-token
+  prompts for both formats. Both remain opt-in because they change outputs.
+- The Rust gateway forwards `limits.max_active_requests` via
+  `MLX_RUNTIME_MAX_ACTIVE_REQUESTS`, bounding `WindowedPagedKVCacheBackend`
+  sliding-window pool reservation by configured concurrency rather than always
+  reserving up to 16 full windows.
+- Neutrino-2 prefill (`tokens > 8`) uses dual-stream 2-simdgroup `BM=64`
+  `tiled_matmul` tiles with fused blocked low-rank corrections and split
+  `MessageGates` projections, cutting the 48-visit linear prefill core from
+  2,223.6 ms to 1,960.2 ms per 1,024-token chunk in diagnostic M4 Pro
+  measurements while keeping short steps (`tokens <= 8`) bit-identical for
+  speculative decoding.
 
 ### Changed
 

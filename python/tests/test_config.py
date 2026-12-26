@@ -97,6 +97,9 @@ def test_load_config_parses_native_kv_bits(monkeypatch) -> None:
     monkeypatch.setenv("MLX_RUNTIME_NATIVE_KV_BITS", "4")
     assert load_config().native_kv_bits == 4
 
+    monkeypatch.setenv("MLX_RUNTIME_NATIVE_KV_BITS", "3")
+    assert load_config().native_kv_bits == 3
+
     monkeypatch.setenv("MLX_RUNTIME_NATIVE_KV_BITS", "8")
     with pytest.raises(ValueError, match="MLX_RUNTIME_NATIVE_KV_BITS"):
         load_config()
@@ -252,6 +255,7 @@ _MEMORY_ENV = (
     "MLX_RUNTIME_TEXT_CACHE_BUDGET_BYTES",
     "MLX_RUNTIME_MAX_TOTAL_TOKENS_PER_REQUEST",
     "MLX_RUNTIME_MAX_TOTAL_TOKENS_EXPLICIT",
+    "MLX_RUNTIME_MAX_ACTIVE_REQUESTS",
 )
 
 
@@ -265,6 +269,7 @@ def test_load_config_defaults_memory_sizing(monkeypatch) -> None:
     assert config.kv_cache_bytes is None
     assert config.max_total_tokens_per_request == 65_536
     assert config.max_total_tokens_explicit is False
+    assert config.max_active_requests == 16
 
 
 def test_load_config_parses_memory_sizing(monkeypatch) -> None:
@@ -273,6 +278,7 @@ def test_load_config_parses_memory_sizing(monkeypatch) -> None:
     monkeypatch.setenv("MLX_RUNTIME_TEXT_CACHE_BUDGET_BYTES", "4096")
     monkeypatch.setenv("MLX_RUNTIME_MAX_TOTAL_TOKENS_PER_REQUEST", "8192")
     monkeypatch.setenv("MLX_RUNTIME_MAX_TOTAL_TOKENS_EXPLICIT", "1")
+    monkeypatch.setenv("MLX_RUNTIME_MAX_ACTIVE_REQUESTS", "2")
 
     config = load_config()
 
@@ -280,6 +286,7 @@ def test_load_config_parses_memory_sizing(monkeypatch) -> None:
     assert config.kv_cache_bytes == 1 << 30
     assert config.max_total_tokens_per_request == 8192
     assert config.max_total_tokens_explicit is True
+    assert config.max_active_requests == 2
 
 
 def test_load_config_accepts_legacy_kv_budget_variable(monkeypatch) -> None:
@@ -308,6 +315,7 @@ def test_legacy_zero_budget_disables_v1_cache_without_pinning_native_pool(
         ("MLX_RUNTIME_MEMORY_UTILIZATION", "1.2"),
         ("MLX_RUNTIME_KV_CACHE_BYTES", "-1"),
         ("MLX_RUNTIME_MAX_TOTAL_TOKENS_PER_REQUEST", "0"),
+        ("MLX_RUNTIME_MAX_ACTIVE_REQUESTS", "0"),
     ],
 )
 def test_load_config_rejects_invalid_memory_sizing(monkeypatch, name, value) -> None:

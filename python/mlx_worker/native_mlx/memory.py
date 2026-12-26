@@ -42,6 +42,7 @@ class KVMemorySettings:
         max_total_tokens_explicit: Whether the operator set that limit.
         prefill_tokens: Tokens in the largest prefill step.
         prefill_rows: Requests in the largest prefill step.
+        max_active_requests: Maximum concurrent active requests admitted by the gateway.
         buffer_cache_limit_bytes: Freed buffers MLX may retain.
     """
 
@@ -51,6 +52,7 @@ class KVMemorySettings:
     max_total_tokens_explicit: bool = False
     prefill_tokens: int = 1024
     prefill_rows: int = 4
+    max_active_requests: int = 16
     buffer_cache_limit_bytes: int = _GIB
 
 

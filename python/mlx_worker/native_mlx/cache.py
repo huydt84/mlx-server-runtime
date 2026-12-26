@@ -97,6 +97,8 @@ class KVCacheGeometry:
     """Largest append one request makes in a step."""
     kv_bits: int = 16
     """Bits per stored element of layers that keep the whole context."""
+    max_window_requests: int = 16
+    """Most concurrent requests the windowed pool reserves full windows for."""
 
 
 class RequestCache(Protocol):

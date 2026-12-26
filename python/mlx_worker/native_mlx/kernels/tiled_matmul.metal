@@ -222,7 +222,7 @@ inline void tiled_decode(
       w[i] = half4(
           TILED_TABLE3[(code & 3) | ((top & 1) << 2)],
           TILED_TABLE3[((code >> 2) & 3) | ((top & 2) << 1)],
-          TILED_TABLE3[((code >> 4) & 3) | (top & 4)],
+          TILED_TABLE3[((code >> 4) & 3) | ((top & 4))],
           TILED_TABLE3[((code >> 6) & 3) | ((top & 8) >> 1)]);
     }
   }
@@ -244,12 +244,37 @@ inline float tiled_row_scale(const device half* scales, uint lane) {
   return TiledTraits<FORMAT>::is_trellis ? float(scales[lane]) * TILED_BOOK_SCALE : 1.0f;
 }
 
+inline uint tiled_block_row(uint lane) {
+  return ((lane >> 4) & 1u) * 4u + ((lane >> 1) & 3u);
+}
+
+inline uint tiled_block_column(uint lane) {
+  return ((lane >> 3) & 1u) * 4u + (lane & 1u) * 2u;
+}
+
+template <typename T>
+inline thread vec<T, 2>& tiled_share(thread simdgroup_matrix<T, 8, 8>& block) {
+  return reinterpret_cast<thread vec<T, 2>&>(block.thread_elements());
+}
+
 struct TiledPlain {
+  static constexpr constant bool has_correction = false;
+
   float operator()(uint, uint) const { return 0.0f; }
+
+  void stage_up(uint, uint, threadgroup half*, uint, uint) const {}
+
+  half2 load_low(uint, uint, uint, uint) const { return half2(0.0h); }
+
+  bool active(uint) const { return false; }
+
+  uint rank_size() const { return 0u; }
 };
 
 template <typename U>
 struct TiledCorrection {
+  static constexpr constant bool has_correction = true;
+
   const device U* up;
   const device float* low;
   uint rank;
@@ -275,6 +300,31 @@ struct TiledCorrection {
       mine = r == lane ? total : mine;
     }
     return first + lane < rows ? mine : 0.0f;
+  }
+
+  bool active(uint offset) const { return (offset % output_rows) < rows; }
+
+  uint rank_size() const { return rank; }
+
+  void stage_up(
+      uint offset, uint kb, threadgroup half* staged, uint sg, uint lane) const {
+    if (sg != 0u) {
+      return;
+    }
+    const uint first = offset % output_rows;
+    const uint r_idx = first + lane;
+    const bool valid_r = r_idx < rows;
+    const device U* factors = up + min(r_idx, rows - 1u) * rank + kb;
+#pragma unroll
+    for (uint c = 0u; c < 32u; c++) {
+      staged[c * TILED_ROWS + lane] = valid_r ? half(factors[c]) : 0.0h;
+    }
+  }
+
+  half2 load_low(uint offset, uint kb, uint col, uint block_column) const {
+    const uint tok = offset / output_rows;
+    const device float* lv = low + ulong(tok) * rank + kb + col + block_column;
+    return half2(lv[0], lv[1]);
   }
 };
 
@@ -323,20 +373,7 @@ inline void tiled_rows(
   }
 }
 
-inline uint tiled_block_row(uint lane) {
-  return ((lane >> 4) & 1u) * 4u + ((lane >> 1) & 3u);
-}
-
-inline uint tiled_block_column(uint lane) {
-  return ((lane >> 3) & 1u) * 4u + (lane & 1u) * 2u;
-}
-
-template <typename T>
-inline thread vec<T, 2>& tiled_share(thread simdgroup_matrix<T, 8, 8>& block) {
-  return reinterpret_cast<thread vec<T, 2>&>(block.thread_elements());
-}
-
-template <int FORMAT, int N, int TOKEN_BLOCKS, typename Book>
+template <int FORMAT, int N, int TOKEN_BLOCKS, typename Book, typename Extra>
 inline void tiled_rows_blocked(
     const device uchar* tile,
     const device half* scales,
@@ -347,6 +384,7 @@ inline void tiled_rows_blocked(
     const thread uint* y_offsets,
     uint count,
     threadgroup half* staged,
+    Extra extra,
     uint lane) {
   constexpr uint ROW_BLOCKS = TILED_ROWS / TILED_BLOCK;
   const uint block_row = tiled_block_row(lane);
@@ -392,6 +430,47 @@ inline void tiled_rows_blocked(
     }
     simdgroup_barrier(mem_flags::mem_threadgroup);
   }
+  if constexpr (TiledTraits<FORMAT>::is_trellis) {
+#pragma unroll
+    for (int t = 0; t < TOKEN_BLOCKS; t++) {
+#pragma unroll
+      for (uint r = 0; r < ROW_BLOCKS; r++) {
+        const uint row = r * TILED_BLOCK + block_column;
+        float2 totals = tiled_share(acc[t][r]);
+        totals.x *= tiled_row_scale<FORMAT>(scales, row);
+        totals.y *= tiled_row_scale<FORMAT>(scales, row + 1);
+        tiled_share(acc[t][r]) = totals;
+      }
+    }
+  }
+  if constexpr (Extra::has_correction) {
+    if (extra.active(y_offsets[0])) {
+      for (uint kb = 0u; kb < extra.rank_size(); kb += 32u) {
+        extra.stage_up(y_offsets[0], kb, staged, 0u, lane);
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+#pragma unroll
+        for (uint c = 0u; c < 4u; c++) {
+          const uint col = c * TILED_BLOCK;
+          simdgroup_matrix<half, 8, 8> weights[ROW_BLOCKS];
+#pragma unroll
+          for (uint r = 0u; r < ROW_BLOCKS; r++) {
+            tiled_share(weights[r]) = *reinterpret_cast<threadgroup const half2*>(
+                staged + (col + block_row) * TILED_ROWS + r * TILED_BLOCK + block_column);
+          }
+#pragma unroll
+          for (int t = 0; t < TOKEN_BLOCKS; t++) {
+            simdgroup_matrix<half, 8, 8> input;
+            tiled_share(input) = extra.load_low(y_offsets[t], kb, col, block_column);
+#pragma unroll
+            for (uint r = 0u; r < ROW_BLOCKS; r++) {
+              simdgroup_multiply_accumulate(acc[t][r], input, weights[r], acc[t][r]);
+            }
+          }
+        }
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+      }
+    }
+  }
 #pragma unroll
   for (int t = 0; t < TOKEN_BLOCKS; t++) {
     if (uint(t) * TILED_BLOCK + block_row >= count) {
@@ -401,9 +480,311 @@ inline void tiled_rows_blocked(
     for (uint r = 0; r < ROW_BLOCKS; r++) {
       const float2 totals = tiled_share(acc[t][r]);
       const uint row = r * TILED_BLOCK + block_column;
-      y[y_offsets[t] + row] = totals.x * tiled_row_scale<FORMAT>(scales, row);
-      y[y_offsets[t] + row + 1] =
-          totals.y * tiled_row_scale<FORMAT>(scales, row + 1);
+      y[y_offsets[t] + row] = totals.x;
+      y[y_offsets[t] + row + 1] = totals.y;
+    }
+  }
+}
+
+template <int FORMAT, int N, int MY_TB, typename Book, typename Extra>
+inline void tiled_rows_dual_bm64(
+    const device uchar* tile,
+    const device half* scales,
+    Book book,
+    const device half* x,
+    const thread uint* x_rows_my,
+    device float* y,
+    const thread uint* y_offsets_my,
+    uint my_count,
+    threadgroup half* staged0,
+    threadgroup half* staged1,
+    Extra extra,
+    uint sg,
+    uint lane) {
+  constexpr uint ROW_BLOCKS = TILED_ROWS / TILED_BLOCK;
+  constexpr uint TOTAL_CHUNKS = uint(N) / TILED_COLUMNS;
+  constexpr bool IS_TRELLIS = TiledTraits<FORMAT>::is_trellis;
+  constexpr uint STREAM_LEN = IS_TRELLIS ? TILED_STREAM_CHUNKS : 1u;
+  constexpr uint PAIR_GROUPS = TOTAL_CHUNKS / (2u * STREAM_LEN);
+  const uint block_row = tiled_block_row(lane);
+  const uint block_column = tiled_block_column(lane);
+
+  simdgroup_matrix<float, 8, 8> acc[MY_TB][ROW_BLOCKS];
+#pragma unroll
+  for (int t = 0; t < MY_TB; t++) {
+#pragma unroll
+    for (uint r = 0u; r < ROW_BLOCKS; r++) {
+      acc[t][r] = simdgroup_matrix<float, 8, 8>(0.0f);
+    }
+  }
+
+  threadgroup half* my_staged = sg == 0u ? staged0 : staged1;
+
+  for (uint pg = 0u; pg < PAIR_GROUPS; pg++) {
+    const uint base0 = pg * (2u * STREAM_LEN);
+    const uint base1 = base0 + STREAM_LEN;
+    const uint my_base = sg == 0u ? base0 : base1;
+    ushort carry = 0;
+    for (uint s = 0u; s < STREAM_LEN; s++) {
+      const uint my_chunk = my_base + s;
+      half4 w[TILED_VECTORS];
+      tiled_decode<FORMAT>(tile, my_chunk, lane, book, carry, w);
+      const half scale = tiled_chunk_scale<FORMAT>(scales, my_chunk, lane);
+#pragma unroll
+      for (uint c = 0u; c < TILED_COLUMNS; c++) {
+        my_staged[c * TILED_ROWS + lane] = w[c / 4][c % 4] * scale;
+      }
+      threadgroup_barrier(mem_flags::mem_threadgroup);
+
+      const uint col0 = (base0 + s) * TILED_COLUMNS;
+      const uint col1 = (base1 + s) * TILED_COLUMNS;
+#pragma unroll
+      for (uint c = 0u; c < TILED_COLUMNS / TILED_BLOCK; c++) {
+        const uint column = c * TILED_BLOCK;
+        simdgroup_matrix<half, 8, 8> w0[ROW_BLOCKS];
+#pragma unroll
+        for (uint r = 0u; r < ROW_BLOCKS; r++) {
+          tiled_share(w0[r]) = *reinterpret_cast<threadgroup const half2*>(
+              staged0 + (column + block_row) * TILED_ROWS + r * TILED_BLOCK + block_column);
+        }
+#pragma unroll
+        for (int t = 0; t < MY_TB; t++) {
+          simdgroup_matrix<half, 8, 8> inp;
+          tiled_share(inp) = *reinterpret_cast<const device half2*>(
+              x + ulong(x_rows_my[t]) * uint(N) + col0 + column + block_column);
+#pragma unroll
+          for (uint r = 0u; r < ROW_BLOCKS; r++) {
+            simdgroup_multiply_accumulate(acc[t][r], inp, w0[r], acc[t][r]);
+          }
+        }
+      }
+#pragma unroll
+      for (uint c = 0u; c < TILED_COLUMNS / TILED_BLOCK; c++) {
+        const uint column = c * TILED_BLOCK;
+        simdgroup_matrix<half, 8, 8> w1[ROW_BLOCKS];
+#pragma unroll
+        for (uint r = 0u; r < ROW_BLOCKS; r++) {
+          tiled_share(w1[r]) = *reinterpret_cast<threadgroup const half2*>(
+              staged1 + (column + block_row) * TILED_ROWS + r * TILED_BLOCK + block_column);
+        }
+#pragma unroll
+        for (int t = 0; t < MY_TB; t++) {
+          simdgroup_matrix<half, 8, 8> inp;
+          tiled_share(inp) = *reinterpret_cast<const device half2*>(
+              x + ulong(x_rows_my[t]) * uint(N) + col1 + column + block_column);
+#pragma unroll
+          for (uint r = 0u; r < ROW_BLOCKS; r++) {
+            simdgroup_multiply_accumulate(acc[t][r], inp, w1[r], acc[t][r]);
+          }
+        }
+      }
+      threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+  }
+
+  if constexpr (IS_TRELLIS) {
+#pragma unroll
+    for (int t = 0; t < MY_TB; t++) {
+#pragma unroll
+      for (uint r = 0u; r < ROW_BLOCKS; r++) {
+        const uint row = r * TILED_BLOCK + block_column;
+        float2 totals = tiled_share(acc[t][r]);
+        totals.x *= tiled_row_scale<FORMAT>(scales, row);
+        totals.y *= tiled_row_scale<FORMAT>(scales, row + 1);
+        tiled_share(acc[t][r]) = totals;
+      }
+    }
+  }
+  if constexpr (Extra::has_correction) {
+    if (extra.active(y_offsets_my[0])) {
+      for (uint kb = 0u; kb < extra.rank_size(); kb += 32u) {
+        extra.stage_up(y_offsets_my[0], kb, staged0, sg, lane);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+#pragma unroll
+        for (uint c = 0u; c < 4u; c++) {
+          const uint col = c * TILED_BLOCK;
+          simdgroup_matrix<half, 8, 8> weights[ROW_BLOCKS];
+#pragma unroll
+          for (uint r = 0u; r < ROW_BLOCKS; r++) {
+            tiled_share(weights[r]) = *reinterpret_cast<threadgroup const half2*>(
+                staged0 + (col + block_row) * TILED_ROWS + r * TILED_BLOCK + block_column);
+          }
+#pragma unroll
+          for (int t = 0; t < MY_TB; t++) {
+            simdgroup_matrix<half, 8, 8> input;
+            tiled_share(input) = extra.load_low(y_offsets_my[t], kb, col, block_column);
+#pragma unroll
+            for (uint r = 0u; r < ROW_BLOCKS; r++) {
+              simdgroup_multiply_accumulate(acc[t][r], input, weights[r], acc[t][r]);
+            }
+          }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+      }
+    }
+  }
+
+#pragma unroll
+  for (int t = 0; t < MY_TB; t++) {
+    if (uint(t) * TILED_BLOCK + block_row >= my_count) {
+      continue;
+    }
+#pragma unroll
+    for (uint r = 0u; r < ROW_BLOCKS; r++) {
+      const float2 totals = tiled_share(acc[t][r]);
+      const uint row = r * TILED_BLOCK + block_column;
+      y[y_offsets_my[t] + row] = totals.x;
+      y[y_offsets_my[t] + row + 1] = totals.y;
+    }
+  }
+}
+
+template <int FORMAT, int N, int MY_TB, typename Book, typename Extra>
+inline void tiled_rows_dual_splitk(
+    const device uchar* tile,
+    const device half* scales,
+    Book book,
+    const device half* x,
+    const thread uint* x_rows_my,
+    device float* y,
+    const thread uint* y_offsets_my,
+    uint count,
+    threadgroup half* staged0,
+    threadgroup half* staged1,
+    Extra extra,
+    uint sg,
+    uint lane) {
+  constexpr uint ROW_BLOCKS = TILED_ROWS / TILED_BLOCK;
+  constexpr uint TOTAL_CHUNKS = uint(N) / TILED_COLUMNS;
+  constexpr bool IS_TRELLIS = TiledTraits<FORMAT>::is_trellis;
+  constexpr uint STREAM_LEN = IS_TRELLIS ? TILED_STREAM_CHUNKS : 1u;
+  constexpr uint PAIR_GROUPS = TOTAL_CHUNKS / (2u * STREAM_LEN);
+  const uint block_row = tiled_block_row(lane);
+  const uint block_column = tiled_block_column(lane);
+
+  simdgroup_matrix<float, 8, 8> acc[MY_TB][ROW_BLOCKS];
+#pragma unroll
+  for (int t = 0; t < MY_TB; t++) {
+#pragma unroll
+    for (uint r = 0u; r < ROW_BLOCKS; r++) {
+      acc[t][r] = simdgroup_matrix<float, 8, 8>(0.0f);
+    }
+  }
+
+  threadgroup half* my_staged = sg == 0u ? staged0 : staged1;
+
+  for (uint pg = 0u; pg < PAIR_GROUPS; pg++) {
+    const uint my_base = pg * (2u * STREAM_LEN) + sg * STREAM_LEN;
+    ushort carry = 0;
+    for (uint s = 0u; s < STREAM_LEN; s++) {
+      const uint my_chunk = my_base + s;
+      half4 w[TILED_VECTORS];
+      tiled_decode<FORMAT>(tile, my_chunk, lane, book, carry, w);
+      const half scale = tiled_chunk_scale<FORMAT>(scales, my_chunk, lane);
+#pragma unroll
+      for (uint c = 0u; c < TILED_COLUMNS; c++) {
+        my_staged[c * TILED_ROWS + lane] = w[c / 4][c % 4] * scale;
+      }
+      simdgroup_barrier(mem_flags::mem_threadgroup);
+      const uint col_base = my_chunk * TILED_COLUMNS;
+#pragma unroll
+      for (uint c = 0u; c < TILED_COLUMNS / TILED_BLOCK; c++) {
+        const uint column = c * TILED_BLOCK;
+        simdgroup_matrix<half, 8, 8> w0[ROW_BLOCKS];
+#pragma unroll
+        for (uint r = 0u; r < ROW_BLOCKS; r++) {
+          tiled_share(w0[r]) = *reinterpret_cast<threadgroup const half2*>(
+              my_staged + (column + block_row) * TILED_ROWS + r * TILED_BLOCK + block_column);
+        }
+#pragma unroll
+        for (int t = 0; t < MY_TB; t++) {
+          simdgroup_matrix<half, 8, 8> inp;
+          tiled_share(inp) = *reinterpret_cast<const device half2*>(
+              x + ulong(x_rows_my[t]) * uint(N) + col_base + column + block_column);
+#pragma unroll
+          for (uint r = 0u; r < ROW_BLOCKS; r++) {
+            simdgroup_multiply_accumulate(acc[t][r], inp, w0[r], acc[t][r]);
+          }
+        }
+      }
+      simdgroup_barrier(mem_flags::mem_threadgroup);
+    }
+  }
+
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  threadgroup float* merge_buf = reinterpret_cast<threadgroup float*>(staged0);
+  if (sg == 1u) {
+#pragma unroll
+    for (int t = 0; t < MY_TB; t++) {
+      const uint tok = uint(t) * TILED_BLOCK + block_row;
+#pragma unroll
+      for (uint r = 0u; r < ROW_BLOCKS; r++) {
+        const float2 totals = tiled_share(acc[t][r]);
+        const uint row = r * TILED_BLOCK + block_column;
+        merge_buf[tok * TILED_ROWS + row] = totals.x;
+        merge_buf[tok * TILED_ROWS + row + 1] = totals.y;
+      }
+    }
+  }
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  if (sg == 0u) {
+#pragma unroll
+    for (int t = 0; t < MY_TB; t++) {
+      const uint tok = uint(t) * TILED_BLOCK + block_row;
+#pragma unroll
+      for (uint r = 0u; r < ROW_BLOCKS; r++) {
+        const float2 totals = tiled_share(acc[t][r]);
+        const uint row = r * TILED_BLOCK + block_column;
+        const float sx =
+            (totals.x + merge_buf[tok * TILED_ROWS + row]) *
+            tiled_row_scale<FORMAT>(scales, row);
+        const float sy =
+            (totals.y + merge_buf[tok * TILED_ROWS + row + 1]) *
+            tiled_row_scale<FORMAT>(scales, row + 1);
+        tiled_share(acc[t][r]) = float2(sx, sy);
+      }
+    }
+    if constexpr (Extra::has_correction) {
+      if (extra.active(y_offsets_my[0])) {
+        for (uint kb = 0u; kb < extra.rank_size(); kb += 32u) {
+          extra.stage_up(y_offsets_my[0], kb, staged1, 0u, lane);
+          simdgroup_barrier(mem_flags::mem_threadgroup);
+#pragma unroll
+          for (uint c = 0u; c < 4u; c++) {
+            const uint col = c * TILED_BLOCK;
+            simdgroup_matrix<half, 8, 8> weights[ROW_BLOCKS];
+#pragma unroll
+            for (uint r = 0u; r < ROW_BLOCKS; r++) {
+              tiled_share(weights[r]) = *reinterpret_cast<threadgroup const half2*>(
+                  staged1 + (col + block_row) * TILED_ROWS + r * TILED_BLOCK + block_column);
+            }
+#pragma unroll
+            for (int t = 0; t < MY_TB; t++) {
+              simdgroup_matrix<half, 8, 8> input;
+              tiled_share(input) = extra.load_low(y_offsets_my[t], kb, col, block_column);
+#pragma unroll
+              for (uint r = 0u; r < ROW_BLOCKS; r++) {
+                simdgroup_multiply_accumulate(acc[t][r], input, weights[r], acc[t][r]);
+              }
+            }
+          }
+          simdgroup_barrier(mem_flags::mem_threadgroup);
+        }
+      }
+    }
+#pragma unroll
+    for (int t = 0; t < MY_TB; t++) {
+      const uint tok = uint(t) * TILED_BLOCK + block_row;
+      if (tok >= count) {
+        continue;
+      }
+#pragma unroll
+      for (uint r = 0u; r < ROW_BLOCKS; r++) {
+        const float2 totals = tiled_share(acc[t][r]);
+        const uint row = r * TILED_BLOCK + block_column;
+        y[y_offsets_my[t] + row] = totals.x;
+        y[y_offsets_my[t] + row + 1] = totals.y;
+      }
     }
   }
 }
@@ -440,13 +821,71 @@ inline void tiled_run(
         tile, scales, book, x, x_rows, y, y_offsets, count, extra, lane);
   } else if (count <= 8) {
     tiled_rows_blocked<FORMAT, N, 1>(
-        tile, scales, book, x, x_rows, y, y_offsets, count, staged, lane);
+        tile, scales, book, x, x_rows, y, y_offsets, count, staged, extra, lane);
   } else if (count <= 16) {
     tiled_rows_blocked<FORMAT, N, 2>(
-        tile, scales, book, x, x_rows, y, y_offsets, count, staged, lane);
+        tile, scales, book, x, x_rows, y, y_offsets, count, staged, extra, lane);
+  } else if (count <= 24) {
+    tiled_rows_blocked<FORMAT, N, 3>(
+        tile, scales, book, x, x_rows, y, y_offsets, count, staged, extra, lane);
   } else {
     tiled_rows_blocked<FORMAT, N, 4>(
-        tile, scales, book, x, x_rows, y, y_offsets, count, staged, lane);
+        tile, scales, book, x, x_rows, y, y_offsets, count, staged, extra, lane);
+  }
+}
+
+template <int FORMAT, int N, typename Book, typename Extra>
+inline void tiled_run_dual(
+    const device uchar* tile,
+    const device half* scales,
+    Book book,
+    const device half* x,
+    const thread uint* x_rows_my,
+    device float* y,
+    const thread uint* y_offsets_my,
+    uint count,
+    uint my_count,
+    threadgroup half* staged0,
+    threadgroup half* staged1,
+    Extra extra,
+    uint sg,
+    uint lane) {
+  if (count <= 32u) {
+    if (count <= 8u) {
+      tiled_rows_dual_splitk<FORMAT, N, 1>(
+          tile, scales, book, x, x_rows_my, y, y_offsets_my, count, staged0, staged1,
+          extra, sg, lane);
+    } else if (count <= 16u) {
+      tiled_rows_dual_splitk<FORMAT, N, 2>(
+          tile, scales, book, x, x_rows_my, y, y_offsets_my, count, staged0, staged1,
+          extra, sg, lane);
+    } else if (count <= 24u) {
+      tiled_rows_dual_splitk<FORMAT, N, 3>(
+          tile, scales, book, x, x_rows_my, y, y_offsets_my, count, staged0, staged1,
+          extra, sg, lane);
+    } else {
+      tiled_rows_dual_splitk<FORMAT, N, 4>(
+          tile, scales, book, x, x_rows_my, y, y_offsets_my, count, staged0, staged1,
+          extra, sg, lane);
+    }
+  } else {
+    if (my_count <= 8u) {
+      tiled_rows_dual_bm64<FORMAT, N, 1>(
+          tile, scales, book, x, x_rows_my, y, y_offsets_my, my_count, staged0,
+          staged1, extra, sg, lane);
+    } else if (my_count <= 16u) {
+      tiled_rows_dual_bm64<FORMAT, N, 2>(
+          tile, scales, book, x, x_rows_my, y, y_offsets_my, my_count, staged0,
+          staged1, extra, sg, lane);
+    } else if (my_count <= 24u) {
+      tiled_rows_dual_bm64<FORMAT, N, 3>(
+          tile, scales, book, x, x_rows_my, y, y_offsets_my, my_count, staged0,
+          staged1, extra, sg, lane);
+    } else {
+      tiled_rows_dual_bm64<FORMAT, N, 4>(
+          tile, scales, book, x, x_rows_my, y, y_offsets_my, my_count, staged0,
+          staged1, extra, sg, lane);
+    }
   }
 }
 
@@ -496,6 +935,48 @@ inline void tiled_dispatch(
 
 #undef MLX_AIR_TILED_CASE
 
+#define MLX_AIR_TILED_DUAL_CASE(FORMAT)                                         \
+  case FORMAT:                                                                  \
+    if ((FORMATS & (1 << FORMAT)) != 0) {                                       \
+      tiled_run_dual<FORMAT, N>(                                                \
+          tile, scales, book, x, x_rows_my, y, y_offsets_my, count, my_count,   \
+          staged0, staged1, extra, sg, lane);                                   \
+    }                                                                           \
+    break;
+
+template <int FORMATS, int N, typename Book, typename Extra>
+inline void tiled_dispatch_dual(
+    uint format,
+    const device uchar* tile,
+    const device half* scales,
+    Book book,
+    const device half* x,
+    const thread uint* x_rows_my,
+    device float* y,
+    const thread uint* y_offsets_my,
+    uint count,
+    uint my_count,
+    threadgroup half* staged0,
+    threadgroup half* staged1,
+    Extra extra,
+    uint sg,
+    uint lane) {
+  switch (int(format)) {
+    MLX_AIR_TILED_DUAL_CASE(TILED_LEVELS3)
+    MLX_AIR_TILED_DUAL_CASE(TILED_LEVELS4)
+    MLX_AIR_TILED_DUAL_CASE(TILED_LEVELS5)
+    MLX_AIR_TILED_DUAL_CASE(TILED_TRELLIS4)
+    MLX_AIR_TILED_DUAL_CASE(TILED_TRELLIS5)
+    MLX_AIR_TILED_DUAL_CASE(TILED_TRELLIS6)
+    MLX_AIR_TILED_DUAL_CASE(TILED_TRELLIS7)
+    MLX_AIR_TILED_DUAL_CASE(TILED_TRELLIS8)
+    default:
+      break;
+  }
+}
+
+#undef MLX_AIR_TILED_DUAL_CASE
+
 template <int FORMATS, int N, int MAX_TOKENS, typename Book, typename Meta, typename Extra>
 inline void tiled_dense(
     const device uchar* codes,
@@ -530,6 +1011,47 @@ inline void tiled_dense(
   tiled_dispatch<FORMATS, N, MAX_TOKENS>(
       descriptor[0], codes + ulong(descriptor[1]) * 64, scales + descriptor[2], book,
       x, x_rows, y, y_offsets, count, staged, extra, lane);
+}
+
+template <int FORMATS, int N, typename Book, typename Meta, typename Extra>
+inline void tiled_dense_dual(
+    const device uchar* codes,
+    const device half* scales,
+    const device uint* descriptors,
+    Book book,
+    const device half* x,
+    Meta meta,
+    device float* y,
+    threadgroup half* staged0,
+    threadgroup half* staged1,
+    Extra extra,
+    uint unit,
+    uint index,
+    uint sg,
+    uint lane) {
+  const uint tokens = meta[0];
+  const uint total_rows = meta[1];
+  if (index >= meta[2]) {
+    return;
+  }
+  const device uint* descriptor = descriptors + index * TILED_DESCRIPTOR;
+  const uint first = unit * 64u;
+  const uint count = min(64u, tokens - first);
+  const uint my_base = (count > 32u && sg == 1u) ? 32u : 0u;
+  const uint my_count = count > 32u ? (sg == 0u ? 32u : count - 32u) : count;
+  const uint br = tiled_block_row(lane);
+  uint x_rows_my[4];
+  uint y_offsets_my[4];
+#pragma unroll
+  for (uint i = 0u; i < 4u; i++) {
+    const uint token = first + my_base + min(i * TILED_BLOCK + br, my_count - 1u);
+    x_rows_my[i] = descriptor[4] * tokens + token;
+    y_offsets_my[i] = token * total_rows + descriptor[3];
+  }
+  tiled_dispatch_dual<FORMATS, N>(
+      descriptor[0], codes + ulong(descriptor[1]) * 64, scales + descriptor[2], book,
+      x, x_rows_my, y, y_offsets_my, count, my_count, staged0, staged1, extra, sg,
+      lane);
 }
 
 template <
@@ -589,6 +1111,65 @@ inline void tiled_expert(
   tiled_dispatch<FORMATS, N, MAX_TOKENS>(
       format, tile, scales + ulong(expert) * rows + index * TILED_ROWS, book, x, x_rows,
       y, y_offsets, count, staged, TiledPlain{}, lane);
+}
+
+template <
+    int FORMATS,
+    int N,
+    int SIDE,
+    typename Book,
+    typename Experts,
+    typename Order,
+    typename Units,
+    typename Layout,
+    typename Meta>
+inline void tiled_expert_dual(
+    const device uchar* codes,
+    const device half* scales,
+    Layout layout,
+    Book book,
+    const device half* x,
+    Experts experts,
+    Order order,
+    Units units,
+    uint unit_count,
+    Meta meta,
+    device float* y,
+    threadgroup half* staged0,
+    threadgroup half* staged1,
+    uint unit,
+    uint index,
+    uint sg,
+    uint lane) {
+  const uint slots = meta[0];
+  const uint rows = meta[1];
+  const uint x_div = meta[2];
+  const uint start = units[unit];
+  if (start >= slots || index * TILED_ROWS >= rows) {
+    return;
+  }
+  const uint end = unit + 1u < unit_count ? min(units[unit + 1u], slots) : slots;
+  const uint count = end - start;
+  const uint expert = experts[order[start]];
+  const uint format = layout[expert * 4u + uint(SIDE)];
+  const uint tile_bytes = format * uint(N) / 32u * TILED_ROWS;
+  const device uchar* tile =
+      codes + ulong(layout[expert * 4u + 2u + uint(SIDE)]) + ulong(index) * tile_bytes;
+  const uint my_base = (count > 32u && sg == 1u) ? 32u : 0u;
+  const uint my_count = count > 32u ? (sg == 0u ? 32u : count - 32u) : count;
+  const uint br = tiled_block_row(lane);
+  uint x_rows_my[4];
+  uint y_offsets_my[4];
+#pragma unroll
+  for (uint i = 0u; i < 4u; i++) {
+    const uint slot = order[start + my_base + min(i * TILED_BLOCK + br, my_count - 1u)];
+    x_rows_my[i] = slot / x_div;
+    y_offsets_my[i] = slot * rows + index * TILED_ROWS;
+  }
+  tiled_dispatch_dual<FORMATS, N>(
+      format, tile, scales + ulong(expert) * rows + index * TILED_ROWS, book, x,
+      x_rows_my, y, y_offsets_my, count, my_count, staged0, staged1, TiledPlain{},
+      sg, lane);
 }
 
 inline ushort tiled_byte_window(const device uchar* stream, uint bit, uint bytes) {

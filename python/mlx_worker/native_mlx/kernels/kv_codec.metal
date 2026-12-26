@@ -8,6 +8,38 @@ namespace mlx_air {
 
 constant constexpr uint KV_GROUP = 32u;
 constant constexpr uint KV_WORD = 4u;
+constant constexpr uint KV_RHT4_WIDTH = 33u;
+constant constexpr uint KV_RHT3_WIDTH = 25u;
+constant constexpr uint KV_INT8_WIDTH = 65u;
+
+constant constexpr half KV_LLOYD3[8] = {
+    -2.1519h, -1.3439h, -0.7560h, -0.2451h, 0.2451h, 0.7560h, 1.3439h, 2.1519h};
+
+inline float4 kv_rht_sign4(uint lane) {
+  uint h = (lane * 0x85EBCA6Bu) ^ 0xC2B2AE35u;
+  h ^= h >> 16;
+  h *= 0x7FEB352Du;
+  h ^= h >> 15;
+  return float4(
+      (h & 1u) ? -1.0f : 1.0f,
+      (h & 2u) ? -1.0f : 1.0f,
+      (h & 4u) ? -1.0f : 1.0f,
+      (h & 8u) ? -1.0f : 1.0f);
+}
+
+inline float4 kv_wht128_4(float4 v, uint lane) {
+  const float a0 = v.x + v.y;
+  const float a1 = v.x - v.y;
+  const float a2 = v.z + v.w;
+  const float a3 = v.z - v.w;
+  float4 r = float4(a0 + a2, a1 + a3, a0 - a2, a1 - a3);
+#pragma unroll
+  for (uint bit = 1u; bit < 32u; bit <<= 1) {
+    const float4 other = simd_shuffle_xor(r, ushort(bit));
+    r = (lane & bit) ? (other - r) : (r + other);
+  }
+  return r * 0.08838834764831845f;
+}
 
 inline void unpack_uint4_to_ushort8(uint4 v, thread ushort* out) {
   const ushort2 a = as_type<ushort2>(v.x);
@@ -39,7 +71,26 @@ inline void unpack_uint4_to_half8(uint4 v, thread half* out) {
   out[7] = d.y;
 }
 
-template <typename P, int HEAD_DIM>
+inline uint kv_lloyd3_code(float x) {
+  uint c = uint(x >= -1.7479f);
+  c += uint(x >= -1.04995f);
+  c += uint(x >= -0.50055f);
+  c += uint(x >= 0.0f);
+  c += uint(x >= 0.50055f);
+  c += uint(x >= 1.04995f);
+  c += uint(x >= 1.7479f);
+  return c;
+}
+
+inline half4 kv_decode_rht3_quad(uint q12) {
+  return half4(
+      KV_LLOYD3[q12 & 7u],
+      KV_LLOYD3[(q12 >> 3u) & 7u],
+      KV_LLOYD3[(q12 >> 6u) & 7u],
+      KV_LLOYD3[(q12 >> 9u) & 7u]);
+}
+
+template <typename P, int HEAD_DIM, int POOL_WIDTH = HEAD_DIM>
 struct KVRow {
   static constexpr constant uint width = uint(HEAD_DIM);
 
@@ -87,11 +138,14 @@ struct KVRow {
   }
 };
 
-template <int HEAD_DIM>
-struct KVRow<ushort, HEAD_DIM> {
+template <int HEAD_DIM, int POOL_WIDTH>
+struct KVRow<ushort, HEAD_DIM, POOL_WIDTH> {
   static constexpr constant uint codes = uint(HEAD_DIM) / KV_WORD;
   static constexpr constant uint groups = uint(HEAD_DIM) / KV_GROUP;
-  static constexpr constant uint width = codes + groups;
+  static constexpr constant uint width = uint(POOL_WIDTH);
+  static constexpr constant bool is_rht4 = (HEAD_DIM == 128 && POOL_WIDTH == 33);
+  static constexpr constant bool is_rht3 = (HEAD_DIM == 128 && POOL_WIDTH == 25);
+  static constexpr constant bool is_int8 = (HEAD_DIM == 128 && POOL_WIDTH == 65);
 
   static inline half scale(const device ushort* row, uint first) {
     return as_type<half>(row[codes + first / KV_GROUP]);
@@ -122,14 +176,58 @@ struct KVRow<ushort, HEAD_DIM> {
     constexpr uint SLICE = width * uint(PAGE_SIZE);
     const device ushort* slice =
         pages + ((ulong(page) * 2u + kind) * uint(KV_HEADS) + kv_head) * SLICE;
-    if (kind == 0u) {
-      return load4(slice + slot * width, first);
+    if constexpr (is_int8) {
+      const device ushort* row = slice + slot * KV_INT8_WIDTH;
+      const half step = as_type<half>(row[64]);
+      const char4 c = char4(reinterpret_cast<const device packed_char4*>(row)[first / 4u]);
+      return half4(c) * step;
+    } else if constexpr (is_rht4) {
+      const uint w_idx = first / KV_WORD;
+      const ushort raw = kind == 0u
+          ? slice[slot * KV_RHT4_WIDTH + w_idx]
+          : slice[w_idx * uint(PAGE_SIZE) + slot];
+      const half step = as_type<half>(
+          kind == 0u
+              ? slice[slot * KV_RHT4_WIDTH + 32u]
+              : slice[32u * uint(PAGE_SIZE) + slot]);
+      const ushort4 code = (ushort4(raw) >> ushort4(0, 4, 8, 12)) & 15;
+      return (half4(code) - 7.5h) * step;
+    } else if constexpr (is_rht3) {
+      const uint quad = first / 4u;
+      const uint word = (quad * 3u) >> 2u;
+      const uint shift = (quad * 12u) & 15u;
+      uint w0;
+      uint w1 = 0u;
+      if (kind == 0u) {
+        const device ushort* row = slice + slot * KV_RHT3_WIDTH;
+        w0 = uint(row[word]);
+        if (shift > 4u) {
+          w1 = uint(row[word + 1u]);
+        }
+      } else {
+        w0 = uint(slice[word * uint(PAGE_SIZE) + slot]);
+        if (shift > 4u) {
+          w1 = uint(slice[(word + 1u) * uint(PAGE_SIZE) + slot]);
+        }
+      }
+      const uint q12 = (shift <= 4u)
+          ? ((w0 >> shift) & 0xFFFu)
+          : (((w0 >> shift) | (w1 << (16u - shift))) & 0xFFFu);
+      const half step = as_type<half>(
+          kind == 0u
+              ? slice[slot * KV_RHT3_WIDTH + 24u]
+              : slice[24u * uint(PAGE_SIZE) + slot]);
+      return kv_decode_rht3_quad(q12) * step;
+    } else {
+      if (kind == 0u) {
+        return load4(slice + slot * width, first);
+      }
+      const ushort raw = slice[(first / KV_WORD) * uint(PAGE_SIZE) + slot];
+      const half step = as_type<half>(
+          slice[(codes + first / KV_GROUP) * uint(PAGE_SIZE) + slot]);
+      const ushort4 code = (ushort4(raw) >> ushort4(0, 4, 8, 12)) & 15;
+      return (half4(code) - 7.5h) * step;
     }
-    const ushort raw = slice[(first / KV_WORD) * uint(PAGE_SIZE) + slot];
-    const half step = as_type<half>(
-        slice[(codes + first / KV_GROUP) * uint(PAGE_SIZE) + slot]);
-    const ushort4 code = (ushort4(raw) >> ushort4(0, 4, 8, 12)) & 15;
-    return (half4(code) - 7.5h) * step;
   }
 
   template <int QUERIES>
@@ -198,9 +296,10 @@ struct KVRow<ushort, HEAD_DIM> {
 template <typename T, int HEAD_DIM>
 inline void quantize_kv_group(const device T* kv, device ushort* out, uint index) {
   constexpr uint GROUPS = uint(HEAD_DIM) / KV_GROUP;
+  constexpr uint WIDTH = uint(HEAD_DIM) / KV_WORD + GROUPS;
   const uint group = index % GROUPS;
   const device T* values = kv + ulong(index) * KV_GROUP;
-  device ushort* row = out + ulong(index / GROUPS) * KVRow<ushort, HEAD_DIM>::width;
+  device ushort* row = out + ulong(index / GROUPS) * WIDTH;
   float peak = 0.0f;
   for (uint i = 0; i < KV_GROUP; i++) {
     peak = max(peak, abs(float(values[i])));
@@ -215,7 +314,96 @@ inline void quantize_kv_group(const device T* kv, device ushort* out, uint index
     }
     row[group * (KV_GROUP / KV_WORD) + word] = ushort(packed);
   }
-  row[KVRow<ushort, HEAD_DIM>::codes + group] = as_type<ushort>(step);
+  row[uint(HEAD_DIM) / KV_WORD + group] = as_type<ushort>(step);
+}
+
+template <typename T>
+inline void quantize_rht4_g128_row(
+    const device T* kv, device ushort* out, uint row, uint lane) {
+  const device T* src = kv + ulong(row) * 128u + lane * 4u;
+  const float4 v = float4(float(src[0]), float(src[1]), float(src[2]), float(src[3]));
+  const float4 r = kv_wht128_4(v * kv_rht_sign4(lane), lane);
+  const float peak = simd_max(max(max(abs(r.x), abs(r.y)), max(abs(r.z), abs(r.w))));
+  const half step = half(peak / 7.5f);
+  const float inv = step > 0.0h ? 1.0f / float(step) : 0.0f;
+  const uint4 q = uint4(clamp(floor(r * inv) + 8.0f, 0.0f, 15.0f));
+  device ushort* dst = out + ulong(row) * KV_RHT4_WIDTH;
+  dst[lane] = ushort(q.x | (q.y << 4u) | (q.z << 8u) | (q.w << 12u));
+  if (lane == 0u) {
+    dst[32] = as_type<ushort>(step);
+  }
+}
+
+template <typename T>
+inline void quantize_rht3_g128_row(
+    const device T* kv, device ushort* out, uint row, uint lane) {
+  const device T* src = kv + ulong(row) * 128u + lane * 4u;
+  const float4 v = float4(float(src[0]), float(src[1]), float(src[2]), float(src[3]));
+  const float4 r = kv_wht128_4(v * kv_rht_sign4(lane), lane);
+  const float ss = simd_sum(dot(r, r));
+  const float rms = sqrt(ss / 128.0f + 1e-12f);
+  const float4 normed = r / rms;
+  const uint c0 = kv_lloyd3_code(normed.x);
+  const uint c1 = kv_lloyd3_code(normed.y);
+  const uint c2 = kv_lloyd3_code(normed.z);
+  const uint c3 = kv_lloyd3_code(normed.w);
+  const float4 cval = float4(
+      float(KV_LLOYD3[c0]),
+      float(KV_LLOYD3[c1]),
+      float(KV_LLOYD3[c2]),
+      float(KV_LLOYD3[c3]));
+  const float num = simd_sum(dot(r, cval));
+  const float den = simd_sum(dot(cval, cval)) + 1e-12f;
+  const half step = ss > 0.0f ? half(num / den) : 0.0h;
+  const uint q12 = c0 | (c1 << 3u) | (c2 << 6u) | (c3 << 9u);
+  const uint base = lane & ~3u;
+  const uint q0 = simd_shuffle(q12, ushort(base + 0u));
+  const uint q1 = simd_shuffle(q12, ushort(base + 1u));
+  const uint q2 = simd_shuffle(q12, ushort(base + 2u));
+  const uint q3 = simd_shuffle(q12, ushort(base + 3u));
+  device ushort* dst = out + ulong(row) * KV_RHT3_WIDTH;
+  const uint sub = lane & 3u;
+  const uint out_base = (lane >> 2u) * 3u;
+  if (sub == 0u) {
+    dst[out_base + 0u] = ushort(q0 | (q1 << 12u));
+  } else if (sub == 1u) {
+    dst[out_base + 1u] = ushort((q1 >> 4u) | (q2 << 8u));
+  } else if (sub == 2u) {
+    dst[out_base + 2u] = ushort((q2 >> 8u) | (q3 << 4u));
+  }
+  if (lane == 0u) {
+    dst[24] = as_type<ushort>(step);
+  }
+}
+
+template <typename T>
+inline void quantize_int8_g128_row(
+    const device T* kv, device ushort* out, uint row, uint lane) {
+  const device T* src = kv + ulong(row) * 128u + lane * 4u;
+  const float4 v = float4(float(src[0]), float(src[1]), float(src[2]), float(src[3]));
+  const float peak = simd_max(max(max(abs(v.x), abs(v.y)), max(abs(v.z), abs(v.w))));
+  const half step = half(peak / 127.0f);
+  const float inv = step > 0.0h ? 1.0f / float(step) : 0.0f;
+  const char4 q = char4(clamp(rint(v * inv), -127.0f, 127.0f));
+  device ushort* dst = out + ulong(row) * KV_INT8_WIDTH;
+  reinterpret_cast<device char4*>(dst)[lane] = q;
+  if (lane == 0u) {
+    dst[64] = as_type<ushort>(step);
+  }
+}
+
+template <bool INVERSE>
+inline void rht128_transform_row(
+    const device float* x, device float* y, uint row, uint lane) {
+  const float4 s = kv_rht_sign4(lane);
+  const float4 v = reinterpret_cast<const device float4*>(x + ulong(row) * 128u)[lane];
+  float4 out;
+  if constexpr (INVERSE) {
+    out = kv_wht128_4(v, lane) * s;
+  } else {
+    out = kv_wht128_4(v * s, lane);
+  }
+  reinterpret_cast<device float4*>(y + ulong(row) * 128u)[lane] = out;
 }
 
 }

@@ -229,6 +229,9 @@ class MessageGates:
 
     def __init__(self, gates: Sequence[tuple[mx.array, mx.array, mx.array]]):
         self.down = mx.stack([down.T for down, _, _ in gates]).astype(_GATE_DTYPE)
+        width = int(self.down.shape[1]) // 2
+        self.down_hidden = mx.contiguous(self.down[:, :width, :])
+        self.down_message = mx.contiguous(self.down[:, width:, :])
         self.up = mx.stack(
             [mx.concatenate([forget, message]).T for _, forget, message in gates]
         ).astype(_GATE_DTYPE)
@@ -241,11 +244,12 @@ class MessageGates:
 
         if int(messages.shape[1]) <= _FUSED_GATE_TOKENS:
             return blend_messages(hidden, messages, self.down, self.up)
-        normed = rms_norm(hidden)
-        if int(hidden.shape[0]) != int(messages.shape[0]):
-            normed = mx.broadcast_to(normed, messages.shape)
-        joined = mx.concatenate([normed, rms_norm(messages)], axis=-1)
-        gate = joined.astype(_GATE_DTYPE) @ self.down
+        normed_h = rms_norm(hidden).astype(_GATE_DTYPE)
+        normed_m = rms_norm(messages).astype(_GATE_DTYPE)
+        gate = (
+            (normed_h @ self.down_hidden).astype(mx.float32)
+            + (normed_m @ self.down_message).astype(mx.float32)
+        ).astype(_GATE_DTYPE)
         forget, keep = mx.split(gate @ self.up, 2, axis=-1)
         return _blend(hidden, messages, forget, keep)
 
@@ -535,6 +539,10 @@ class Inkling2Experts:
             (config.gate_softcap, config.up_softcap), dtype=mx.float32
         )
         self.gate_up, self.down = weights.expert_sides(config, layer)
+        self._block_tokens = min(
+            getattr(self.gate_up, "block_tokens", 32),
+            getattr(self.down, "block_tokens", 32),
+        )
 
     def arrays(self) -> list[mx.array]:
         """Return the arrays the experts keep alive."""
@@ -555,7 +563,9 @@ class Inkling2Experts:
         plan = (
             single_token_plan(top)
             if tokens == 1
-            else plan_experts(experts, config.num_experts, tokens)
+            else plan_experts(
+                experts, config.num_experts, tokens, block_tokens=self._block_tokens
+            )
         )
         gate_up = self.gate_up(x, experts, plan, x_div=top)
         down = self.down(gate_up, experts, plan, x_div=1, soft_caps=self.soft_caps)
@@ -641,7 +651,11 @@ class Inkling2Layer:
             self.attention_conv,
             self.mlp_conv,
             *(self.dynamic or ()),
-            *(array for gate in self.gates or () for array in (gate.down, gate.up)),
+            *(
+                array
+                for gate in self.gates or ()
+                for array in (gate.down, gate.down_hidden, gate.down_message, gate.up)
+            ),
             *self.projections.arrays(),
             *self.output.arrays(),
             *self.experts.arrays(),

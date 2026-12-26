@@ -110,7 +110,8 @@ Useful native-v2 environment variables:
 | `MLX_RUNTIME_NATIVE_EXECUTION_MODE` | `overlap`, `serial` | Startup execution coordinator; `overlap` (the default) pipelines decode on the owner thread, `serial` resolves every step before building the next |
 | `MLX_RUNTIME_DRAFTER` | model ID or local directory | Drafter for [speculative decoding](#speculative-decoding); off when unset. Set from `[worker] drafter` / `--drafter` |
 | `MLX_RUNTIME_NATIVE_KV_PAGE_SIZE` | `8`, `16`, `32` | Native paged-KV page size |
-| `MLX_RUNTIME_NATIVE_KV_BITS` | `16`, `4` | Bits per stored key and value element of [layers that keep the whole context](#four-bit-kv); `16` is the default |
+| `MLX_RUNTIME_NATIVE_KV_BITS` | `16`, `4`, `3` | Bits per stored key and value element of [layers that keep the whole context](#quantized-kv); `16` is the default. Setting `4` or `3` on `head_dim == 128` windowed models also stores sliding-window KV in 8-bit |
+| `MLX_RUNTIME_MAX_ACTIVE_REQUESTS` | positive integer | Maximum concurrent active requests forwarded from `[limits] max_active_requests` (default `16`); bounds windowed KV pool reservation so single-user long contexts keep more of the budget for global pages |
 | `MLX_RUNTIME_NATIVE_PREFIX_CACHE_STRATEGY` | `radix`, `block-hash` | Prefix-cache strategy; `radix` is the native-v2 default |
 | `MLX_RUNTIME_NATIVE_SCHEDULING_POLICY` | `fcfs`, `lpm`, `lof`, `priority` | Python scheduler waiting-queue policy |
 | `MLX_RUNTIME_NATIVE_GRAPH_PROFILE` | `0`, `1` | Enables diagnostic graph-profile metrics; keep off for fair benchmarks |
@@ -256,8 +257,8 @@ serving it on that machine.
   page pools at startup. Global visits use one; sliding-window visits use the
   other, and their pages return to the pool once they fall behind the window.
   A request is admitted when both pools can hold it. The windowed pool gets at
-  most half the budget and at most 16 full windows. The global pool can store
-  [four-bit values](#four-bit-kv).
+  most half the budget and at most `max_active_requests` full windows (up to 16
+  by default). The global pool can store [3-bit or 4-bit values](#quantized-kv).
 - **Other memory**: the worker keeps 1 GiB plus 0.5 MiB per prefill token for
   step activations, and at most 256 MiB of freed buffers. It keeps no freed
   buffers while loading, so loading peaks about 1 GiB above the weights.
@@ -296,39 +297,58 @@ mlx-air serve --model FermionResearch/Neutrino-2
 - **Weights** stay packed in memory. `tiled_matmul` decodes 32-row tiles of 3 to
   5-bit Gaussian levels (attention, frequent tokens) and of 1 to 2-bit trellis
   codes (experts, rare tokens) while it multiplies
-  ([ADR-0020](../adr/0020-neutrino-2-tiled-weights.md)). Steps of at most 8
-  tokens compute exactly what one-token steps compute.
+  ([ADR-0020](../adr/0020-neutrino-2-tiled-weights.md)). Steps of more than 8
+  tokens use dual-stream 2-simdgroup `BM=64` tiles with fused low-rank
+  corrections when `width % 1152 == 0`; steps of at most 8 tokens compute
+  exactly what one-token steps compute.
 - **Speculation** uses Fermion Research's draft head or the Inkling-2-Mini drafter
   ([below](#speculative-decoding)).
 
 Neutrino-2 is distributed under the Fermion Community License. Powered by
 Neutrino, Fermion Research.
 
-## Four-bit KV
+## Quantized KV
 
 Inkling-2-Mini and Neutrino-2 can store the keys and values of the 8 visits that
-keep the whole context in 4 bits:
+keep the whole context in 4 bits (RHT-128 uniform) or 3 bits (RHT-128 Gaussian
+Lloyd-Max), paired with 8-bit sliding-window KV on the 40 local visits:
 
 ```bash
 MLX_RUNTIME_NATIVE_KV_BITS=4 mlx-air serve --model FermionResearch/Neutrino-2
+MLX_RUNTIME_NATIVE_KV_BITS=3 mlx-air serve --model FermionResearch/Neutrino-2
 ```
 
-A token of context then takes 9 KiB instead of 32 KiB. On an M4 Pro running
-Neutrino-2 at 58,081 prompt tokens (`mlx-air bench run --suite long_context`),
-active KV memory drops from 1,979 MiB to 672 MiB (-66.1%) and decode TPOT drops
-from 37.74 ms to 32.84 ms (-13.0%, lower is better). Short prompts gain nothing
-(27.56 ms to 28.13 ms on ~104-token prompts).
+| Mode | Global KV / token | Sliding KV (1,040 tok) | Active KV at 131K | Direct 120K decode (M4 Pro, diagnostic) |
+| --- | ---: | ---: | ---: | ---: |
+| `16` (default) | 32.00 KiB | 162.5 MiB | 4.465 GB | 47.92 ms/tok (20.87 tok/s) |
+| `4` (RHT-128 4-bit + INT8 window) | 8.25 KiB | 82.5 MiB | 1.194 GB | 37.66 ms/tok (26.55 tok/s) |
+| `3` (RHT-128 3-bit Lloyd-Max + INT8 window) | 6.25 KiB | 82.5 MiB | 0.925 GB | 37.77 ms/tok (26.47 tok/s) |
 
-- **Long-context recall holds at 60,000 tokens.** Across four 60,237-token
-  prompts with ten hidden 6-digit codes each, 4 bits achieved 40/40 exact forced
-  recall at 0.0001 to 0.0010 nats per code token (matching 16 bits). Greedy
-  generation trajectories still diverge from 16 bits and either format can enter
-  repetition loops on fragile prompts.
-- **Outputs change.** Mean negative log-likelihood rose by 0.004 to 0.006 nats on
-  three 2,048-token texts ([ADR-0023](../adr/0023-four-bit-full-context-kv.md)).
-- **Prefill speed does not change** (184.8 s in 16 bits vs 182.9 s in 4 bits at
-  58,081 tokens).
-- **Speculative decoding** still returns the tokens of plain 4-bit decoding.
+The windowed pool reserves at most `limits.max_active_requests` full windows
+(forwarded via `MLX_RUNTIME_MAX_ACTIVE_REQUESTS`), so setting
+`max_active_requests = 1` lets a 131K 3-bit context fit in roughly 1.1 GiB of
+total KV pool memory instead of reserving half the budget for 16 concurrent
+windows.
+
+- **Long-context recall holds at 60,000 tokens for both 4-bit and 3-bit.**
+  Across four 60,236-token prompts with ten hidden 6-digit codes each, both
+  RHT-128 4-bit (`0.0003` raw / `0.0002` formatted mean NLL, `567.9 MiB` active
+  KV) and RHT-128 3-bit (`0.0006` raw / `0.0002` formatted mean NLL, `450.2 MiB`
+  active KV) achieved 40/40 exact forced recall. Greedy generation trajectories
+  still diverge from 16 bits and any format can enter repetition loops on
+  fragile prompts.
+- **Outputs change.** On 2,048-token Neutrino-2 checks, KL against float16 is
+  `0.0105` (96.7% top-1) for 4-bit and `0.0201` (92.2% top-1) for 3-bit
+  ([ADR-0023](../adr/0023-four-bit-full-context-kv.md)). Host validation
+  (`native_packed_checkpoints.sh --kv-bits 3|4`) allows mean KL ≤ 0.03 for
+  4-bit and ≤ 0.05 for 3-bit.
+- **Official serving re-measurement pending idle host.** The last stable
+  `mlx-air bench run --suite long_context` baseline on record is for the earlier
+  group-32 4-bit + FP16 window format (32.84 ms vs 37.74 ms TPOT at 58,081
+  tokens; 672 MiB vs 1,979 MiB active KV). Re-running `long_context` for the
+  RHT-128 + INT8 + dual-stream prefill kernels is pending an idle host.
+- **Speculative decoding** still returns the exact tokens of plain 4-bit or
+  3-bit decoding.
 - **Other model families** fail startup with `KV_BITS_UNSUPPORTED`.
 
 ## Speculative Decoding

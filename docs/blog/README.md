@@ -260,11 +260,25 @@ from 69 to 14.7 ms, and reranking 64 passages from 7.9 to 4.5 seconds.
 
 ---
 
+**Dec 27, 2026 · 11 min read**
+
+### [Closing the Gap to Fermion-KV: RHT-128 3-Bit & 4-Bit KV, Non-Blocked INT8 Windows, and the M4 Pro Prefill Roofline](2026-12-27-neutrino-2-rht-3bit-kv-and-prefill-roofline.md)
+
+Measuring the M4 Pro's 5.88 TFLOP/s GEMM and 4.88 TFLOP/s SDPA ceilings to prove
+why dense prefill cannot match an M5's 1.85× KV speedup, shrinking Neutrino-2's
+131K active KV from 1.378 GB to 1.194 GB (RHT-128 4-bit + INT8 window) and
+0.925 GB (RHT-128 3-bit Lloyd-Max + INT8 window) with 40/40 60K forced recall,
+fixing a 1.2 ms/tok sequential INT8 attention regression, bounding windowed-pool
+reservation by `max_active_requests`, and cutting the 48-visit linear prefill
+core 1.13× with dual-stream `BM=64` tiles and fused LoRA.
+
+---
+
 ## Reading paths
 
 - **New to LLM inference:** 2, 5, 3, 6, 8, 11, 18.
-- **Apple Silicon and MLX specifics:** 3, 4, 6, 9, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23.
-- **Running or operating MLX Air:** 1, 10, 11, 18, 23.
+- **Apple Silicon and MLX specifics:** 3, 4, 6, 9, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24.
+- **Running or operating MLX Air:** 1, 10, 11, 18, 23, 24.
 
 ## Writing a post
 

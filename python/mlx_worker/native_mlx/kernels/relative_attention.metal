@@ -65,6 +65,62 @@ inline void merge_simdgroups(
   }
 }
 
+template <int SIMDGROUPS, int SPLITS, int GQA, bool APPLY_RHT>
+inline void merge_simdgroups_128(
+    thread const OnlineSoftmax* state,
+    thread const float4* o,
+    device float* out,
+    device float* partial_out,
+    device float* partial_max,
+    device float* partial_sum,
+    threadgroup PagedDecodeScratch<SIMDGROUPS, GQA, 128>& scratch,
+    uint first_head,
+    uint split,
+    uint simd,
+    uint lane) {
+  for (int g = 0; g < GQA; g++) {
+    if (lane == 0) {
+      scratch.maxes[g * SIMDGROUPS + simd] = state[g].max_score;
+      scratch.sums[g * SIMDGROUPS + simd] = state[g].sum_exp;
+    }
+    reinterpret_cast<threadgroup float4*>(
+        scratch.outputs + (simd * GQA + g) * 128)[lane] = o[g];
+  }
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+
+  if (simd == 0) {
+    const float4 sv = APPLY_RHT ? kv_rht_sign4(lane) : float4(1.0f);
+    for (int g = 0; g < GQA; g++) {
+      float group_max = -INFINITY;
+      for (int s = 0; s < SIMDGROUPS; s++) {
+        group_max = max(group_max, scratch.maxes[g * SIMDGROUPS + s]);
+      }
+      float total = 0.0f;
+      float4 acc = float4(0.0f);
+      for (int s = 0; s < SIMDGROUPS; s++) {
+        const float factor =
+            online_softmax_rescale(scratch.maxes[g * SIMDGROUPS + s], group_max);
+        total += scratch.sums[g * SIMDGROUPS + s] * factor;
+        acc += reinterpret_cast<threadgroup float4*>(
+            scratch.outputs + (s * GQA + g) * 128)[lane] * factor;
+      }
+      const float4 out4 = APPLY_RHT ? (kv_wht128_4(acc, lane) * sv) : acc;
+      const uint head = first_head + uint(g);
+      if constexpr (SPLITS == 1) {
+        reinterpret_cast<device float4*>(out + head * 128u)[lane] =
+            total > 0.0f ? (out4 / total) : float4(0.0f);
+      } else {
+        reinterpret_cast<device float4*>(
+            partial_out + (head * uint(SPLITS) + split) * 128u)[lane] = out4;
+        if (lane == 0u) {
+          partial_max[head * uint(SPLITS) + split] = group_max;
+          partial_sum[head * uint(SPLITS) + split] = total;
+        }
+      }
+    }
+  }
+}
+
 template <
     typename P,
     int QUERY_HEADS,
@@ -103,9 +159,9 @@ inline void relative_paged_attention(
     uint simd,
     uint lane,
     uint tid) {
-  using Row = KVRow<P, HEAD_DIM>;
   constexpr int EPL = HEAD_DIM / 32;
   constexpr int GQA = QUERY_HEADS / KV_HEADS;
+  constexpr bool is_int8 = is_same_v<P, ushort>;
   const uint kv_head = group.x % KV_HEADS;
   const uint query = group.x / KV_HEADS;
   const uint row = uint(token_rows[query]);
@@ -146,14 +202,40 @@ inline void relative_paged_attention(
   for (int t = split_start + int(simd); t < split_end; t += SIMDGROUPS) {
     const uint slot = uint(t - base);
     const uint page = uint(table[slot / PAGE_SIZE]);
-    const device P* k_row = kv_row<P, KV_HEADS, HEAD_DIM, PAGE_SIZE>(
-        pages, page, slot % PAGE_SIZE, 0u, kv_head);
-    const device P* v_row = kv_row<P, KV_HEADS, HEAD_DIM, PAGE_SIZE>(
-        pages, page, slot % PAGE_SIZE, 1u, kv_head);
+    const uint off = slot % PAGE_SIZE;
     float k[EPL];
     float v[EPL];
-    Row::template load<EPL>(k_row, lane * EPL, k);
-    Row::template load<EPL>(v_row, lane * EPL, v);
+    if constexpr (is_int8) {
+      constexpr uint SLICE = KV_INT8_WIDTH * uint(PAGE_SIZE);
+      const device ushort* k_row =
+          pages + ((ulong(page) * 2u + 0u) * uint(KV_HEADS) + kv_head) * SLICE +
+          off * KV_INT8_WIDTH;
+      const device ushort* v_row =
+          pages + ((ulong(page) * 2u + 1u) * uint(KV_HEADS) + kv_head) * SLICE +
+          off * KV_INT8_WIDTH;
+      const float4 kf =
+          float4(char4(reinterpret_cast<const device packed_char4*>(k_row)[lane])) *
+          float(as_type<half>(k_row[64]));
+      const float4 vf =
+          float4(char4(reinterpret_cast<const device packed_char4*>(v_row)[lane])) *
+          float(as_type<half>(v_row[64]));
+      k[0] = kf.x;
+      k[1] = kf.y;
+      k[2] = kf.z;
+      k[3] = kf.w;
+      v[0] = vf.x;
+      v[1] = vf.y;
+      v[2] = vf.z;
+      v[3] = vf.w;
+    } else {
+      using Row = KVRow<P, HEAD_DIM>;
+      const device P* k_row = kv_row<P, KV_HEADS, HEAD_DIM, PAGE_SIZE>(
+          pages, page, off, 0u, kv_head);
+      const device P* v_row = kv_row<P, KV_HEADS, HEAD_DIM, PAGE_SIZE>(
+          pages, page, off, 1u, kv_head);
+      Row::template load<EPL>(k_row, lane * EPL, k);
+      Row::template load<EPL>(v_row, lane * EPL, v);
+    }
     const int distance = position - t;
     const float proj = distance < EXTENT && int(lane) < REL_DIM
         ? rel_proj[distance * REL_DIM + int(lane)]
@@ -180,6 +262,7 @@ template <
     int QUERY_HEADS,
     int KV_HEADS,
     int HEAD_DIM,
+    int POOL_WIDTH,
     int PAGE_SIZE,
     int REL_DIM,
     int EXTENT,
@@ -212,11 +295,12 @@ inline void blocked_relative_paged_attention(
     threadgroup float4* query_words,
     threadgroup float* query_sums,
     threadgroup float* w_tg,
+    threadgroup half2* lut_tg,
     uint2 group,
     uint simd,
     uint lane,
     uint tid) {
-  using Row = KVRow<ushort, HEAD_DIM>;
+  using Row = KVRow<ushort, HEAD_DIM, POOL_WIDTH>;
   constexpr int EPL = HEAD_DIM / 32;
   constexpr int GQA = QUERY_HEADS / KV_HEADS;
   constexpr int KEYS = 32;
@@ -228,6 +312,255 @@ inline void blocked_relative_paged_attention(
   const uint row = uint(token_rows[query]);
   const uint split = group.y;
   const uint first_head = query * QUERY_HEADS + kv_head * GQA;
+
+  const int position = int(positions[query]);
+  const int base = int(bases[row]);
+  const int length = position + 1;
+  const int start = window > 0 ? max(base, length - window) : base;
+  int splits = SPLITS;
+  while (splits > 1 && length - start < splits * MIN_KEYS) {
+    splits /= 2;
+  }
+  const int total_blocks = (length - base + KEYS - 1) / KEYS;
+  const int start_block = (start - base) / KEYS;
+  const int span_blocks = (total_blocks - start_block + splits - 1) / splits;
+  const int block_begin = start_block + min(int(split), splits) * span_blocks;
+  const int block_end = min(total_blocks, block_begin + span_blocks);
+  auto table = block_tables + row * table_width;
+  threadgroup float* my_w = w_tg + simd * uint(KEYS * GQA);
+
+  if constexpr (Row::is_rht4 || Row::is_rht3) {
+    threadgroup half4* q_words_h = reinterpret_cast<threadgroup half4*>(query_words);
+    if constexpr (Row::is_rht3) {
+      for (uint i = tid; i < 64u; i += uint(SIMDGROUPS * 32)) {
+        lut_tg[i] = half2(KV_LLOYD3[i & 7u], KV_LLOYD3[(i >> 3u) & 7u]);
+      }
+    }
+    if (simd == 0u) {
+      const float4 sk = kv_rht_sign4(lane);
+      for (int g = 0; g < GQA; g++) {
+        const device float4* qp = reinterpret_cast<const device float4*>(
+            queries + (first_head + uint(g)) * 128u);
+        const float4 qv = kv_wht128_4(qp[lane] * sk, lane) * scale;
+        q_words_h[lane * uint(GQA) + uint(g)] = half4(qv);
+        if constexpr (Row::is_rht4) {
+          const float s = simd_sum(qv.x + qv.y + qv.z + qv.w);
+          if (lane == 0u) {
+            query_sums[g] = -7.5f * s;
+          }
+        }
+      }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    float4 o[GQA];
+    OnlineSoftmax state[GQA];
+    for (int g = 0; g < GQA; g++) {
+      o[g] = float4(0.0f);
+      state[g] = simd == 0u && split == 0u
+          ? OnlineSoftmax{sinks[first_head + uint(g)], 1.0f}
+          : online_softmax_init();
+    }
+
+    const uint v_w0_row = (lane * 3u) >> 2u;
+    const uint v_shift = (lane * 12u) & 15u;
+
+    for (int blk = block_begin + int(simd); blk < block_end; blk += SIMDGROUPS) {
+      const int p0_idx = blk * PAGES_PER_BLOCK;
+      const int t0 = base + blk * KEYS;
+      const int t = t0 + int(lane);
+      uint page_ids[PAGES_PER_BLOCK];
+#pragma unroll
+      for (int p = 0; p < PAGES_PER_BLOCK; p++) {
+        const bool has_page = (t0 + p * PAGE_SIZE) < length;
+        page_ids[p] = has_page ? uint(table[p0_idx + p]) : uint(table[p0_idx]);
+      }
+
+      float score[GQA];
+      if (t >= start && t < length) {
+        const uint pg = page_ids[lane / uint(PAGE_SIZE)];
+        const uint off = lane % uint(PAGE_SIZE);
+        const device ushort* ks =
+            pages + ((ulong(pg) * 2u + 0u) * uint(KV_HEADS) + kv_head) * SLICE;
+        float4 acc[GQA];
+        for (int g = 0; g < GQA; g++) {
+          acc[g] = float4(0.0f);
+        }
+        if constexpr (Row::is_rht4) {
+          const device ushort* k_row = ks + off * KV_RHT4_WIDTH;
+          const device packed_ushort4* kw =
+              reinterpret_cast<const device packed_ushort4*>(k_row);
+          for (uint sub = 0u; sub < 8u; sub++) {
+            const ushort4 w = ushort4(kw[sub]);
+            const uint wb = sub * 4u;
+            const half4 c0 = half4((ushort4(w.x) >> ushort4(0, 4, 8, 12)) & 15);
+            const half4 c1 = half4((ushort4(w.y) >> ushort4(0, 4, 8, 12)) & 15);
+            const half4 c2 = half4((ushort4(w.z) >> ushort4(0, 4, 8, 12)) & 15);
+            const half4 c3 = half4((ushort4(w.w) >> ushort4(0, 4, 8, 12)) & 15);
+#pragma unroll
+            for (int g = 0; g < GQA; g++) {
+              half4 part = q_words_h[(wb + 0u) * uint(GQA) + uint(g)] * c0;
+              part = fma(q_words_h[(wb + 1u) * uint(GQA) + uint(g)], c1, part);
+              part = fma(q_words_h[(wb + 2u) * uint(GQA) + uint(g)], c2, part);
+              part = fma(q_words_h[(wb + 3u) * uint(GQA) + uint(g)], c3, part);
+              acc[g] += float4(part);
+            }
+          }
+          const float step = float(as_type<half>(k_row[32]));
+          for (int g = 0; g < GQA; g++) {
+            score[g] =
+                ((acc[g].x + acc[g].y + acc[g].z + acc[g].w) + query_sums[g]) * step;
+          }
+        } else if constexpr (Row::is_rht3) {
+          const device ushort* k_row = ks + off * KV_RHT3_WIDTH;
+          const device packed_ushort2* kw =
+              reinterpret_cast<const device packed_ushort2*>(k_row);
+          for (uint grp = 0u; grp < 4u; grp++) {
+            const ushort2 p0 = ushort2(kw[grp * 3u + 0u]);
+            const ushort2 p1 = ushort2(kw[grp * 3u + 1u]);
+            const ushort2 p2 = ushort2(kw[grp * 3u + 2u]);
+            const uint w0 = uint(p0.x) | (uint(p0.y) << 16u);
+            const uint w1 = uint(p1.x) | (uint(p1.y) << 16u);
+            const uint w2 = uint(p2.x) | (uint(p2.y) << 16u);
+            const uint wb = grp * 8u;
+            const half4 c0 = half4(lut_tg[w0 & 63u], lut_tg[(w0 >> 6u) & 63u]);
+            const half4 c1 =
+                half4(lut_tg[(w0 >> 12u) & 63u], lut_tg[(w0 >> 18u) & 63u]);
+            const half4 c2 = half4(
+                lut_tg[(w0 >> 24u) & 63u],
+                lut_tg[((w0 >> 30u) | (w1 << 2u)) & 63u]);
+            const half4 c3 =
+                half4(lut_tg[(w1 >> 4u) & 63u], lut_tg[(w1 >> 10u) & 63u]);
+#pragma unroll
+            for (int g = 0; g < GQA; g++) {
+              half4 part = q_words_h[(wb + 0u) * uint(GQA) + uint(g)] * c0;
+              part = fma(q_words_h[(wb + 1u) * uint(GQA) + uint(g)], c1, part);
+              part = fma(q_words_h[(wb + 2u) * uint(GQA) + uint(g)], c2, part);
+              part = fma(q_words_h[(wb + 3u) * uint(GQA) + uint(g)], c3, part);
+              acc[g] += float4(part);
+            }
+            const half4 c4 =
+                half4(lut_tg[(w1 >> 16u) & 63u], lut_tg[(w1 >> 22u) & 63u]);
+            const half4 c5 = half4(
+                lut_tg[((w1 >> 28u) | (w2 << 4u)) & 63u],
+                lut_tg[(w2 >> 2u) & 63u]);
+            const half4 c6 =
+                half4(lut_tg[(w2 >> 8u) & 63u], lut_tg[(w2 >> 14u) & 63u]);
+            const half4 c7 =
+                half4(lut_tg[(w2 >> 20u) & 63u], lut_tg[(w2 >> 26u) & 63u]);
+#pragma unroll
+            for (int g = 0; g < GQA; g++) {
+              half4 part = q_words_h[(wb + 4u) * uint(GQA) + uint(g)] * c4;
+              part = fma(q_words_h[(wb + 5u) * uint(GQA) + uint(g)], c5, part);
+              part = fma(q_words_h[(wb + 6u) * uint(GQA) + uint(g)], c6, part);
+              part = fma(q_words_h[(wb + 7u) * uint(GQA) + uint(g)], c7, part);
+              acc[g] += float4(part);
+            }
+          }
+          const float step = float(as_type<half>(k_row[24]));
+          for (int g = 0; g < GQA; g++) {
+            score[g] = (acc[g].x + acc[g].y + acc[g].z + acc[g].w) * step;
+          }
+        }
+        const int distance = position - t;
+        if (distance < EXTENT) {
+          const device float* proj = rel_proj + distance * REL_DIM;
+          for (int g = 0; g < GQA; g++) {
+            const device float* r = rel + (first_head + uint(g)) * REL_DIM;
+            for (int i = 0; i < REL_DIM; i++) {
+              score[g] += r[i] * proj[i];
+            }
+          }
+        }
+      } else {
+        for (int g = 0; g < GQA; g++) {
+          score[g] = -INFINITY;
+        }
+      }
+
+      for (int g = 0; g < GQA; g++) {
+        const float peak = max(state[g].max_score, simd_max(score[g]));
+        const float decay = online_softmax_rescale(state[g].max_score, peak);
+        const float w = score[g] > -INFINITY ? fast::exp(score[g] - peak) : 0.0f;
+        state[g].sum_exp = state[g].sum_exp * decay + simd_sum(w);
+        state[g].max_score = peak;
+        o[g] *= decay;
+        my_w[lane * uint(GQA) + uint(g)] = w;
+      }
+      simdgroup_barrier(mem_flags::mem_threadgroup);
+
+      for (int p = 0; p < PAGES_PER_BLOCK; p++) {
+        const int p_tok0 = t0 + p * PAGE_SIZE;
+        if (p_tok0 >= length) {
+          break;
+        }
+        const uint pg = page_ids[p];
+        const device ushort* vp =
+            pages + ((ulong(pg) * 2u + 1u) * uint(KV_HEADS) + kv_head) * SLICE;
+        if constexpr (Row::is_rht4) {
+          for (int chunk = 0; chunk < PAGE_SIZE; chunk += 8) {
+            const uint base_lane = uint(p * PAGE_SIZE + chunk);
+            const uint4 vw = *reinterpret_cast<const device uint4*>(
+                vp + lane * uint(PAGE_SIZE) + uint(chunk));
+            const uint4 vs = *reinterpret_cast<const device uint4*>(
+                vp + 32u * uint(PAGE_SIZE) + uint(chunk));
+            ushort v_w[8];
+            half v_s[8];
+            unpack_uint4_to_ushort8(vw, v_w);
+            unpack_uint4_to_half8(vs, v_s);
+#pragma unroll
+            for (int u = 0; u < 8; u++) {
+              const float step = float(v_s[u]);
+              threadgroup const float* wt = my_w + (base_lane + uint(u)) * uint(GQA);
+              const float4 vf = float4(
+                  half4((ushort4(v_w[u]) >> ushort4(0, 4, 8, 12)) & 15) - 7.5h);
+#pragma unroll
+              for (int g = 0; g < GQA; g++) {
+                o[g] = fma(wt[g] * step, vf, o[g]);
+              }
+            }
+          }
+        } else if constexpr (Row::is_rht3) {
+          for (int chunk = 0; chunk < PAGE_SIZE; chunk += 8) {
+            const uint base_lane = uint(p * PAGE_SIZE + chunk);
+            const uint4 vw0 = *reinterpret_cast<const device uint4*>(
+                vp + v_w0_row * uint(PAGE_SIZE) + uint(chunk));
+            ushort u0[8];
+            unpack_uint4_to_ushort8(vw0, u0);
+            ushort u1[8];
+            if (v_shift > 4u) {
+              const uint4 vw1 = *reinterpret_cast<const device uint4*>(
+                  vp + (v_w0_row + 1u) * uint(PAGE_SIZE) + uint(chunk));
+              unpack_uint4_to_ushort8(vw1, u1);
+            }
+            const uint4 vs = *reinterpret_cast<const device uint4*>(
+                vp + 24u * uint(PAGE_SIZE) + uint(chunk));
+            half v_s[8];
+            unpack_uint4_to_half8(vs, v_s);
+#pragma unroll
+            for (int u = 0; u < 8; u++) {
+              const uint q12 = v_shift <= 4u
+                  ? ((uint(u0[u]) >> v_shift) & 0xFFFu)
+                  : (((uint(u0[u]) >> v_shift) | (uint(u1[u]) << (16u - v_shift))) & 0xFFFu);
+              const float4 vf =
+                  float4(half4(lut_tg[q12 & 63u], lut_tg[(q12 >> 6u) & 63u]));
+              const float step = float(v_s[u]);
+              threadgroup const float* wt = my_w + (base_lane + uint(u)) * uint(GQA);
+#pragma unroll
+              for (int g = 0; g < GQA; g++) {
+                o[g] = fma(wt[g] * step, vf, o[g]);
+              }
+            }
+          }
+        }
+      }
+    }
+
+    merge_simdgroups_128<SIMDGROUPS, SPLITS, GQA, true>(
+        state, o, out, partial_out, partial_max, partial_sum, scratch, first_head,
+        split, simd, lane);
+    return;
+  }
 
   for (uint i = tid; i < uint(GQA * HEAD_DIM / 4); i += SIMDGROUPS * 32) {
     const uint g = i % uint(GQA);
@@ -246,7 +579,6 @@ inline void blocked_relative_paged_attention(
     query_sums[i] = -7.5f * sum * scale;
   }
   threadgroup_barrier(mem_flags::mem_threadgroup);
-  threadgroup float* my_w = w_tg + simd * uint(KEYS * GQA);
 
   float o[GQA][EPL];
   OnlineSoftmax state[GQA];
@@ -257,21 +589,6 @@ inline void blocked_relative_paged_attention(
     state[g] = simd == 0 && split == 0 ? OnlineSoftmax{sinks[first_head + g], 1.0f}
                                        : online_softmax_init();
   }
-
-  const int position = int(positions[query]);
-  const int base = int(bases[row]);
-  const int length = position + 1;
-  const int start = window > 0 ? max(base, length - window) : base;
-  int splits = SPLITS;
-  while (splits > 1 && length - start < splits * MIN_KEYS) {
-    splits /= 2;
-  }
-  const int total_blocks = (length - base + KEYS - 1) / KEYS;
-  const int start_block = (start - base) / KEYS;
-  const int span_blocks = (total_blocks - start_block + splits - 1) / splits;
-  const int block_begin = start_block + min(int(split), splits) * span_blocks;
-  const int block_end = min(total_blocks, block_begin + span_blocks);
-  auto table = block_tables + row * table_width;
 
   const uint v_word = (lane * uint(EPL)) / KV_WORD;
   const uint v_shift = 4u * ((lane * uint(EPL)) % KV_WORD);
@@ -413,6 +730,7 @@ template <
     int QUERY_HEADS,
     int KV_HEADS,
     int HEAD_DIM,
+    int POOL_WIDTH,
     int PAGE_SIZE,
     int REL_DIM,
     int EXTENT,
@@ -441,7 +759,7 @@ inline void flash_relative_paged_attention(
     uint sg,
     uint lane,
     uint tid) {
-  using Row = KVRow<P, HEAD_DIM>;
+  using Row = KVRow<P, HEAD_DIM, POOL_WIDTH>;
   constexpr uint BK = 32u;
   constexpr uint GQA = uint(QUERY_HEADS) / uint(KV_HEADS);
   constexpr uint THREADS = uint(Q_GROUPS) * GQA * 32u;

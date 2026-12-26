@@ -170,6 +170,7 @@ class Neutrino2ExpertSide:
             _SIDES.index(side),
             weights.expert_book,
         )
+        self.block_tokens = self.experts.block_tokens
 
     def arrays(self) -> list[mx.array]:
         """Return the arrays the experts keep alive."""

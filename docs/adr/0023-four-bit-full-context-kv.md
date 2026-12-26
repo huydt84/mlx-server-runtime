@@ -1,7 +1,7 @@
-# 0023. Four-bit KV for layers that keep the whole context
+# 0023. Quantized KV (4-bit and 3-bit RHT-128 + INT8 window) for windowed models
 
 - Status: Accepted
-- Date: 2026-12-26
+- Date: 2026-12-26 (amended 2026-12-27)
 
 ## Context
 
@@ -111,3 +111,76 @@ Pro, vs 3.41 ms for the chosen hybrid layout):
   while 16-bit looped; on seed 3, 16-bit finished cleanly while 4-bit looped on
   safety-policy phrasing). 4-bit stays opt-in because it changes outputs, not
   because of a long-context recall defect.
+
+## Amendment (2026-12-27): RHT-128 4-bit and 3-bit Lloyd-Max global KV, INT8 sliding windows, and concurrency-bounded window sizing
+
+To close the remaining ~200–350 MB memory gap against Fermion-KV at 131K tokens
+(1.378 GB in the original group-32 4-bit + FP16 window format vs Fermion-KV
+Balanced 1.01 GB and Compact 0.85 GB) and eliminate unnecessary windowed-pool
+over-reservation for low-concurrency long-context serving, the `head_dim == 128`
+quantized path was extended as follows:
+
+- **Zero-memory RHT-128 rotation for `head_dim == 128` global KV**
+  (`kv_rht_sign4`, `kv_wht128_4`, `rht128_transform_row` in
+  `python/mlx_worker/native_mlx/kernels/kv_codec.metal`): a deterministic
+  32-lane Rademacher sign hash plus an in-register 128-point normalized
+  Walsh-Hadamard transform spreads channel outliers uniformly across all 128
+  dimensions, allowing a single `float16` scale per 128-element row instead of
+  four per-32 scales. Small `head_dim != 128` models retain the group-32 4-bit
+  format.
+  - `MLX_RUNTIME_NATIVE_KV_BITS=4` (`KV_RHT4_WIDTH = 33` `uint16`s = 66 B/row =
+    **8.25 KiB/token** global, 3.88× compression): `packed_ushort4` row-major K
+    loads with `half4` threadgroup queries (`q_words_h`) and transposed `uint4`
+    V loads.
+  - `MLX_RUNTIME_NATIVE_KV_BITS=3` (`KV_RHT3_WIDTH = 25` `uint16`s = 50 B/row =
+    **6.25 KiB/token** global, 5.12× compression): 4-lane 12-bit quad packing of
+    the 8 Gaussian Lloyd-Max 3-bit centroids (`KV_LLOYD3`) with least-squares
+    `float16` scale, decoded via a 64-entry `half2` threadgroup pair LUT
+    (`lut_tg`, 256 bytes) with `packed_ushort2` K loads and transposed `uint4` V
+    loads.
+- **Head-first INT8 sliding windows when global KV is quantized and
+  `head_dim == 128`** (`KV_INT8_WIDTH = 65` `uint16`s = 130 B/row = **81.25
+  KiB/token** across 40 sliding visits, vs 160 KiB/token in FP16):
+  - 4-bit sliding windows tripled KL on Neutrino-2 (`0.01014 -> 0.02985`) and
+    were rejected.
+  - Routing INT8 sliding-window decode through `blocked_relative_paged_attention`
+    regressed sequential 40-layer attention to `2.71 ms` vs `1.54 ms` in FP16
+    because `SIMDGROUPS` was capped at 4 and every key hit the uncoalesced
+    `distance < EXTENT` `rel_proj` scalar loop. Routing INT8 decode through the
+    non-blocked `relative_paged_attention` kernel (`SIMDGROUPS = 8`, coalesced
+    `packed_char4` K/V loads, coalesced `rel_proj` loads) recovered `~1.2–1.3 ms`
+    per token across 2K–120K contexts.
+  - Combined 131K active KV footprint drops from **4.465 GB** (FP16) and
+    **1.378 GB** (group-32 4-bit + FP16 window) to **1.194 GB** (`kv_bits=4`,
+    3.74×) and **0.925 GB** (`kv_bits=3`, 4.83× — below Fermion-KV Balanced's
+    1.01 GB and within 75 MB of Compact's 0.85 GB).
+- **Concurrency-bounded windowed-pool reservation** (`MLX_RUNTIME_MAX_ACTIVE_REQUESTS`
+  forwarded from Rust `limits.max_active_requests` in `supervisor.rs` through
+  `WorkerConfig`, `KVMemorySettings`, `KVCacheGeometry`, and
+  `WindowedPagedKVCacheBackend.max_window_requests`): `_window_pages()` reserves
+  at most `single * max_window_requests` pages (capped at half the KV budget)
+  instead of always reserving up to 16 full windows. At `max_active_requests = 1`
+  inside the 4.50 GiB `long_context` pool, global capacity rises from `73,776`
+  to `137,136` tokens in 16-bit and from `262,304` to `551,616` tokens in 4-bit.
+- **Verification (diagnostic and host-only):**
+  - On the 4-seed 60,236-token forced-recall gate (40 hidden 6-digit codes),
+    both formats achieved **40/40 (100%)** exact recall: `kv_bits=4` at
+    `0.0003` raw / `0.0002` formatted mean NLL (worst `0.002`, `567.9 MiB`
+    active KV), and `kv_bits=3` at `0.0006` raw / `0.0002` formatted mean NLL
+    (worst `0.007`, `450.2 MiB` active KV).
+  - In isolated 8-visit global decode microbenchmarks on M4 Pro, RHT4 cut
+    attention latency to `3.02 ms` at 60K (`2.76×` vs FP16 `8.33 ms`, `-11.4%`
+    vs group-32 `3.41 ms`) and `5.74 ms` at 120K (`2.94×` vs FP16 `16.85 ms`);
+    RHT3 reached `3.32 ms` at 60K (`2.51×`) and `6.14 ms` at 120K (`2.74×`).
+  - In clean 25-token full-model Neutrino-2 direct decode sweeps, 120K decode
+    dropped from `47.92 ms/tok` (FP16) to `37.66 ms/tok` (RHT4+INT8, `-21.4%`,
+    `1.27×`) and `37.77 ms/tok` (RHT3+INT8, `-21.2%`, `1.27×`).
+  - Host-only checkpoint validation (`native_packed_checkpoints.sh`, allowing
+    mean KL ≤ 0.05 for 3-bit) passed on `FermionResearch/Neutrino-2` with
+    `Neutrino-2-Draft` (`kv_bits=4`: KL `0.0229`, `2.72` tok/step; `kv_bits=3`:
+    KL `0.0210`, `2.49` tok/step) and `Inkling-2-Mini-LookAtMyQuant-5.4GB`
+    (`kv_bits=4`: KL `0.0044`, `argmax=1.0000`; `kv_bits=3`: KL `0.0097`,
+    `argmax=1.0000`, `2.01` tok/step).
+  - Official `mlx-air bench run --suite long_context` re-measurement for the
+    amended kernels is pending an idle host (prior attempts hit concurrent
+    Playwright/VM swap contention).

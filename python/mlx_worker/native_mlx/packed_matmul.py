@@ -644,17 +644,24 @@ class ExpertPlan:
     max_tokens: int
 
 
-def plan_experts(experts: mx.array, num_experts: int, tokens: int) -> ExpertPlan:
+def plan_experts(
+    experts: mx.array,
+    num_experts: int,
+    tokens: int,
+    *,
+    block_tokens: int = _BLOCKED_TOKENS,
+) -> ExpertPlan:
     """Group slots that use the same expert into units.
 
     A unit holds at most eight slots when the step has at most eight tokens, and
-    at most 32 otherwise.
+    at most ``block_tokens`` otherwise.
 
     Args:
         experts: ``(slots,)`` uint32 expert per slot.
         num_experts: Experts in the bank.
         tokens: Tokens the slots belong to. A token's experts are distinct, so
             no expert owns more slots than this.
+        block_tokens: Maximum slots grouped per unit on long steps.
 
     Returns:
         The grouping used by :meth:`PackedBank.expert`.
@@ -676,11 +683,11 @@ def plan_experts(experts: mx.array, num_experts: int, tokens: int) -> ExpertPlan
     positions = mx.arange(slots, dtype=mx.uint32)
     first = mx.concatenate([mx.array([True]), ordered[1:] != ordered[:-1]])
     run_start = mx.cummax(mx.where(first, positions, mx.array(0, dtype=mx.uint32)))
-    leads = (positions - run_start) % _BLOCKED_TOKENS == 0
+    leads = (positions - run_start) % block_tokens == 0
     starts = mx.where(leads, positions, mx.array(slots, dtype=mx.uint32))
-    unit_count = min(slots, slots // _BLOCKED_TOKENS + num_experts)
+    unit_count = min(slots, slots // block_tokens + num_experts)
     units = mx.sort(starts)[:unit_count]
-    return ExpertPlan(order, units, unit_count, _BLOCKED_TOKENS)
+    return ExpertPlan(order, units, unit_count, block_tokens)
 
 
 _NO_PLAN: dict[int, ExpertPlan] = {}

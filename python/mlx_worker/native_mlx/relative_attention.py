@@ -12,7 +12,12 @@ from typing import Any
 
 import mlx.core as mx
 
-from .kv_codec import QUANTIZED_DTYPE, quantized_width
+from .kv_codec import (
+    QUANTIZED_DTYPE,
+    WINDOW_QUANTIZED_BITS,
+    quantized_width,
+    rht128_transform,
+)
 from .metal_source import metal_header
 from .paged_decode import (
     _MIN_KEYS_PER_SPLIT,
@@ -29,6 +34,7 @@ _FLASH_BK = 32
 _BLOCKED_MIN_KEYS_PER_SPLIT = 256
 _BLOCKED_TARGET_THREADGROUPS = 128
 _TILED_DTYPES = (mx.float16, QUANTIZED_DTYPE)
+_RHT_WIDTHS = (25, 33)
 
 _SOURCE = """
     threadgroup mlx_air::PagedDecodeScratch<
@@ -48,12 +54,13 @@ _BLOCKED_SOURCE = """
     threadgroup float4 query_words[QUERY_HEADS / KV_HEADS * HEAD_DIM / 4];
     threadgroup float query_sums[QUERY_HEADS / KV_HEADS * HEAD_DIM / 32];
     threadgroup float w_tg[SIMDGROUPS * 32 * (QUERY_HEADS / KV_HEADS)];
+    threadgroup half2 lut_tg[POOL_WIDTH == 25 ? 64 : 1];
     mlx_air::blocked_relative_paged_attention<
-        P, QUERY_HEADS, KV_HEADS, HEAD_DIM, PAGE_SIZE, REL_DIM, EXTENT,
-        SIMDGROUPS, SPLITS, MIN_KEYS>(
+        P, QUERY_HEADS, KV_HEADS, HEAD_DIM, POOL_WIDTH, PAGE_SIZE, REL_DIM,
+        EXTENT, SIMDGROUPS, SPLITS, MIN_KEYS>(
         queries, pages, block_tables, block_tables_shape[1], bases, token_rows,
         positions, rel, rel_proj, sinks, scale[0], window[0], out, partial_out,
-        partial_max, partial_sum, scratch, query_words, query_sums, w_tg,
+        partial_max, partial_sum, scratch, query_words, query_sums, w_tg, lut_tg,
         threadgroup_position_in_grid.xy, simdgroup_index_in_threadgroup,
         thread_index_in_simdgroup, thread_position_in_threadgroup.x);
 """
@@ -63,7 +70,8 @@ _FLASH_SOURCE = """
     threadgroup half v_tile[32 * (HEAD_DIM + 8)];
     threadgroup half rp_tile[(Q_GROUPS * 8 + 32) * REL_DIM];
     mlx_air::flash_relative_paged_attention<
-        P, QUERY_HEADS, KV_HEADS, HEAD_DIM, PAGE_SIZE, REL_DIM, EXTENT, Q_GROUPS>(
+        P, QUERY_HEADS, KV_HEADS, HEAD_DIM, POOL_WIDTH, PAGE_SIZE, REL_DIM,
+        EXTENT, Q_GROUPS>(
         queries, pages, block_tables, block_tables_shape[1], bases, q_blocks,
         rel, rel_proj, sinks, scale[0], window[0], out, k_tile, v_tile, rp_tile,
         threadgroup_position_in_grid.xy, simdgroup_index_in_threadgroup,
@@ -137,6 +145,18 @@ def attends_in_tiles(tokens: int, pages: mx.array) -> bool:
     return tokens > _EXACT_TOKENS and pages.dtype in _TILED_DTYPES
 
 
+def _supported_quantized_widths(head_dim: int) -> tuple[int, ...]:
+    if head_dim == 128:
+        return (
+            quantized_width(head_dim, 3),
+            quantized_width(head_dim, 4),
+            quantized_width(head_dim, WINDOW_QUANTIZED_BITS),
+        )
+    if head_dim > 0 and head_dim % 32 == 0:
+        return (quantized_width(head_dim, 4),)
+    return ()
+
+
 def _build_query_blocks(
     token_rows: mx.array, positions: mx.array, block_size: int
 ) -> mx.array:
@@ -181,9 +201,9 @@ def relative_paged_attention(
 
     Args:
         queries: ``(tokens, query_heads, head_dim)`` float32 queries of all rows.
-        pages: ``(pages, page_size, 2, kv_heads, head_dim)`` pool holding keys
-            then values, including this step's append. Pools of four-bit rows
-            have ``quantized_width(head_dim)`` words in the last axis.
+        pages: Page pool holding keys then values, including this step's append.
+            Plain pools have shape ``(pages, page_size, 2, kv_heads, head_dim)``
+            and quantized pools have ``(pages, 2, kv_heads, page_size, width)``.
         block_tables: ``(rows, width)`` int32 page ids.
         bases: ``(rows,)`` int32 position of each table's first entry.
         token_rows: ``(tokens,)`` int32 row of each query token.
@@ -212,18 +232,29 @@ def relative_paged_attention(
         _, page_size, kinds, kv_heads, pool_width = (int(size) for size in pages.shape)
     extent, rel_dim = (int(size) for size in rel_proj.shape)
     simdgroups = simdgroups_for(query_heads, kv_heads, head_dim)
-    width = quantized_width(head_dim) if quantized else head_dim
-    if kinds != 2 or pool_width != width or not simdgroups:
+    valid_widths = _supported_quantized_widths(head_dim) if quantized else (head_dim,)
+    if kinds != 2 or pool_width not in valid_widths or not simdgroups:
         raise ValueError("relative paged attention geometry is unsupported")
     if not 0 < rel_dim <= _SIMD_WIDTH:
         raise ValueError("relative paged attention distance width is unsupported")
     gqa = query_heads // kv_heads
-    if quantized:
+    is_int8 = (
+        quantized
+        and head_dim == 128
+        and pool_width == quantized_width(128, WINDOW_QUANTIZED_BITS)
+    )
+    blocked = quantized and not is_int8
+    if blocked:
         while simdgroups > 1:
-            blocked_bytes = 4 * (
-                simdgroups * gqa * (head_dim + 34)
-                + gqa * head_dim
-                + gqa * head_dim // 32
+            lut_bytes = 256 if pool_width == 25 else 4
+            blocked_bytes = (
+                4
+                * (
+                    simdgroups * gqa * (head_dim + 34)
+                    + gqa * head_dim
+                    + gqa * head_dim // 32
+                )
+                + lut_bytes
             )
             if blocked_bytes <= 32 * 1024 and simdgroups <= 4:
                 break
@@ -244,9 +275,11 @@ def relative_paged_attention(
         )
         num_blocks = int(blocks.shape[0])
         threads = q_groups * gqa * _SIMD_WIDTH
-        return _flash_kernel()(
+        use_rht = quantized and head_dim == 128 and pool_width in _RHT_WIDTHS
+        flash_queries = rht128_transform(queries) if use_rht else queries
+        out = _flash_kernel()(
             inputs=[
-                queries,
+                flash_queries,
                 pages,
                 block_tables,
                 bases,
@@ -262,6 +295,7 @@ def relative_paged_attention(
                 ("QUERY_HEADS", query_heads),
                 ("KV_HEADS", kv_heads),
                 ("HEAD_DIM", head_dim),
+                ("POOL_WIDTH", pool_width),
                 ("PAGE_SIZE", page_size),
                 ("REL_DIM", rel_dim),
                 ("EXTENT", extent),
@@ -272,9 +306,9 @@ def relative_paged_attention(
             output_shapes=[(tokens, query_heads * head_dim)],
             output_dtypes=[mx.float32],
         )[0]
+        return rht128_transform(out, inverse=True) if use_rht else out
     max_keys = min(max_length, window_size) if window_size else max_length
     split_rows = 1 if tokens <= _EXACT_TOKENS else tokens
-    blocked = pages.dtype == QUANTIZED_DTYPE
     min_keys = _BLOCKED_MIN_KEYS_PER_SPLIT if blocked else _MIN_KEYS_PER_SPLIT
     splits = splits_for(
         split_rows,
@@ -287,6 +321,20 @@ def relative_paged_attention(
     )
     partial_rows = tokens * query_heads * splits if splits > 1 else 1
     out_shape = (tokens, query_heads * head_dim)
+    template: list[tuple[str, Any]] = [
+        ("P", pages.dtype),
+        ("QUERY_HEADS", query_heads),
+        ("KV_HEADS", kv_heads),
+        ("HEAD_DIM", head_dim),
+        ("PAGE_SIZE", page_size),
+        ("REL_DIM", rel_dim),
+        ("EXTENT", extent),
+        ("SIMDGROUPS", simdgroups),
+        ("SPLITS", splits),
+        ("MIN_KEYS", min_keys),
+    ]
+    if blocked:
+        template.insert(4, ("POOL_WIDTH", pool_width))
     out, partial_out, partial_max, partial_sum = _kernel(blocked)(
         inputs=[
             queries,
@@ -301,18 +349,7 @@ def relative_paged_attention(
             _scalar(float(scale), mx.float32),
             _scalar(int(window_size or 0), mx.int32),
         ],
-        template=[
-            ("P", pages.dtype),
-            ("QUERY_HEADS", query_heads),
-            ("KV_HEADS", kv_heads),
-            ("HEAD_DIM", head_dim),
-            ("PAGE_SIZE", page_size),
-            ("REL_DIM", rel_dim),
-            ("EXTENT", extent),
-            ("SIMDGROUPS", simdgroups),
-            ("SPLITS", splits),
-            ("MIN_KEYS", min_keys),
-        ],
+        template=template,
         grid=(tokens * kv_heads * simdgroups * _SIMD_WIDTH, splits, 1),
         threadgroup=(simdgroups * _SIMD_WIDTH, 1, 1),
         output_shapes=[

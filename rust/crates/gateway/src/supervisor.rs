@@ -792,6 +792,10 @@ fn worker_env(config: &RuntimeConfig) -> Vec<(&'static str, String)> {
             u8::from(config.memory.max_total_tokens_explicit).to_string(),
         ),
         (
+            "MLX_RUNTIME_MAX_ACTIVE_REQUESTS",
+            config.limits.max_active_requests.to_string(),
+        ),
+        (
             "MLX_RUNTIME_TOOL_CALL_PARSER",
             config.worker.tool_call_parser.clone(),
         ),
@@ -946,11 +950,16 @@ mod tests {
             get("MLX_RUNTIME_MAX_TOTAL_TOKENS_EXPLICIT").as_deref(),
             Some("0")
         );
+        assert_eq!(
+            get("MLX_RUNTIME_MAX_ACTIVE_REQUESTS").as_deref(),
+            Some("16")
+        );
         assert_eq!(get("MLX_RUNTIME_KV_CACHE_BYTES"), None);
 
         let mut config = RuntimeConfig::default();
         config.memory.kv_cache_bytes = Some(1 << 30);
         config.memory.max_total_tokens_explicit = true;
+        config.limits.max_active_requests = 4;
         let env = worker_env(&config);
         assert!(env
             .iter()
@@ -958,6 +967,9 @@ mod tests {
         assert!(env
             .iter()
             .any(|(key, value)| *key == "MLX_RUNTIME_MAX_TOTAL_TOKENS_EXPLICIT" && value == "1"));
+        assert!(env
+            .iter()
+            .any(|(key, value)| *key == "MLX_RUNTIME_MAX_ACTIVE_REQUESTS" && value == "4"));
     }
 
     #[test]

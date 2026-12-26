@@ -72,6 +72,7 @@ class WorkerConfig:
     kv_cache_bytes: int | None = None
     max_total_tokens_per_request: int = 65_536
     max_total_tokens_explicit: bool = False
+    max_active_requests: int = 16
     native_kv_page_size: int = 16
     native_kv_bits: int = 16
     native_mlx_cache_limit_bytes: int = 1024 * 1024 * 1024
@@ -184,12 +185,15 @@ def load_config() -> WorkerConfig:
     if max_total_tokens_per_request <= 0:
         raise ValueError("MLX_RUNTIME_MAX_TOTAL_TOKENS_PER_REQUEST must be positive")
     max_total_tokens_explicit = _load_bool("MLX_RUNTIME_MAX_TOTAL_TOKENS_EXPLICIT", "0")
+    max_active_requests = int(os.environ.get("MLX_RUNTIME_MAX_ACTIVE_REQUESTS", "16"))
+    if max_active_requests <= 0:
+        raise ValueError("MLX_RUNTIME_MAX_ACTIVE_REQUESTS must be positive")
     native_kv_page_size = int(os.environ.get("MLX_RUNTIME_NATIVE_KV_PAGE_SIZE", "16"))
     if native_kv_page_size not in (8, 16, 32):
         raise ValueError("MLX_RUNTIME_NATIVE_KV_PAGE_SIZE must be one of 8, 16, or 32")
     native_kv_bits = int(os.environ.get("MLX_RUNTIME_NATIVE_KV_BITS", "16"))
-    if native_kv_bits not in (4, 16):
-        raise ValueError("MLX_RUNTIME_NATIVE_KV_BITS must be 4 or 16")
+    if native_kv_bits not in (3, 4, 16):
+        raise ValueError("MLX_RUNTIME_NATIVE_KV_BITS must be 3, 4, or 16")
     native_mlx_cache_limit_bytes = int(
         os.environ.get("MLX_RUNTIME_NATIVE_MLX_CACHE_LIMIT_BYTES", str(1024**3))
     )
@@ -297,6 +301,7 @@ def load_config() -> WorkerConfig:
         kv_cache_bytes=kv_cache_bytes,
         max_total_tokens_per_request=max_total_tokens_per_request,
         max_total_tokens_explicit=max_total_tokens_explicit,
+        max_active_requests=max_active_requests,
         native_kv_page_size=native_kv_page_size,
         native_kv_bits=native_kv_bits,
         native_mlx_cache_limit_bytes=native_mlx_cache_limit_bytes,

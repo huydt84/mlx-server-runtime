@@ -11,8 +11,9 @@ This backend keeps two page pools with the same page size:
   fell behind the window, so a request never holds more than its window plus
   one step.
 
-The global pool dominates long contexts, so it can store four-bit rows
-(``kv_codec.py``). The windowed pool always stores ``dtype``.
+The global pool dominates long contexts, so it can store three- or four-bit
+rows (``kv_codec.py``). When the global pool is quantized and ``head_dim`` is
+128, the windowed pool stores eight-bit rows; otherwise it stores ``dtype``.
 
 Every layer also keeps request-local convolution history. A committed step
 stores the batched history tensor and the request's row, so an unchanged batch
@@ -37,7 +38,13 @@ import mlx.core as mx
 
 from .cache import RequestCache
 from .causal_conv import CONV_LAGS, TokenLayout
-from .kv_codec import KV_BITS, QUANTIZED_DTYPE, quantize_kv, quantized_width
+from .kv_codec import (
+    KV_BITS,
+    QUANTIZED_DTYPE,
+    WINDOW_QUANTIZED_BITS,
+    quantize_kv,
+    quantized_width,
+)
 
 _CAPACITY_ERROR = "native paged KV capacity exhausted before model execution"
 _WINDOW_CAPACITY_ERROR = "native windowed KV capacity exhausted before model execution"
@@ -241,7 +248,10 @@ class WindowedBatchReservation:
         table = self.step_table(layer_index)
         pool = backend.kv_pages[layer_index]
         if pool.dtype == QUANTIZED_DTYPE:
-            pool = self._stage_quantized_layer(layer_index, kv, table)
+            if layer_index in backend.window_layers:
+                pool = self._stage_window_quantized_layer(layer_index, kv, table)
+            else:
+                pool = self._stage_quantized_layer(layer_index, kv, table)
         else:
             if kv.dtype != pool.dtype:
                 kv = kv.astype(pool.dtype)
@@ -259,7 +269,7 @@ class WindowedBatchReservation:
         self, layer_index: int, kv: mx.array, table: _StepTable
     ) -> mx.array:
         backend = self.backend
-        encoded = quantize_kv(kv)
+        encoded = quantize_kv(kv, bits=backend.global_bits)
         tokens = self.layout.tokens
         page_size = backend.page_size
         kv_heads = backend.num_kv_heads
@@ -312,6 +322,48 @@ class WindowedBatchReservation:
                 )
                 v_flat[v_idx.reshape(-1)] = encoded[:, 1].reshape(-1)
                 pool = v_flat.reshape(num_pages, 2, kv_heads, page_size, width)
+        finally:
+            backend.kv_pages[layer_index] = pool
+        return pool
+
+    def _stage_window_quantized_layer(
+        self, layer_index: int, kv: mx.array, table: _StepTable
+    ) -> mx.array:
+        backend = self.backend
+        encoded = quantize_kv(kv, bits=backend.window_bits)
+        tokens = self.layout.tokens
+        page_size = backend.page_size
+        kv_heads = backend.num_kv_heads
+        width = int(encoded.shape[-1])
+        num_pages = backend.num_window_pages
+        pool = backend.kv_pages[layer_index]
+        backend.kv_pages[layer_index] = _EMPTY_QUANTIZED_POOL
+        try:
+            if tokens == 1 and table.slot_start is not None:
+                page, offset = divmod(table.slot_start, page_size)
+                pool[page, :, :, offset, :] = encoded[0]
+            elif (
+                table.slot_start is not None
+                and table.slot_start % page_size == 0
+                and tokens % page_size == 0
+            ):
+                p0 = table.slot_start // page_size
+                count = tokens // page_size
+                pool[p0 : p0 + count] = encoded.reshape(
+                    count, page_size, 2, kv_heads, width
+                ).transpose(0, 2, 3, 1, 4)
+            else:
+                flat = pool.reshape(-1, width)
+                idx = (
+                    (
+                        table.slot_pages[:, None, None] * 2
+                        + backend._kind_indices[None, :, None]
+                    )
+                    * kv_heads
+                    + backend._head_indices[None, None, :]
+                ) * page_size + table.slot_offsets[:, None, None]
+                flat[idx.reshape(-1)] = encoded.reshape(-1, width)
+                pool = flat.reshape(num_pages, 2, kv_heads, page_size, width)
         finally:
             backend.kv_pages[layer_index] = pool
         return pool
@@ -429,6 +481,7 @@ class WindowedPagedKVCacheBackend:
         max_append_tokens: Largest append one request makes in a step.
         dtype: Stored K/V dtype.
         global_bits: Bits per element of the global pool; 16 stores ``dtype``.
+        max_window_requests: Most concurrent requests reserved in the windowed pool.
     """
 
     num_layers: int
@@ -441,6 +494,7 @@ class WindowedPagedKVCacheBackend:
     max_append_tokens: int = 1024
     dtype: Any = mx.float16
     global_bits: int = 16
+    max_window_requests: int = _MAX_FULL_WINDOWS
     _caches: dict[str, WindowedRequestCache] = field(default_factory=dict, init=False)
     _allocation_failures: int = field(default=0, init=False)
 
@@ -459,11 +513,20 @@ class WindowedPagedKVCacheBackend:
             raise ValueError("windowed KV needs both windowed and global layers")
         if self.global_bits not in KV_BITS:
             raise ValueError(f"native KV bits must be one of {KV_BITS}")
-        window_row = (self.head_dim, self.dtype)
+        self.window_bits = (
+            WINDOW_QUANTIZED_BITS
+            if self.global_bits != 16 and self.head_dim == 128
+            else 16
+        )
+        window_row = (
+            (quantized_width(self.head_dim, self.window_bits), QUANTIZED_DTYPE)
+            if self.window_bits != 16
+            else (self.head_dim, self.dtype)
+        )
         global_row = (
-            (quantized_width(self.head_dim), QUANTIZED_DTYPE)
-            if self.global_bits == 4
-            else window_row
+            (quantized_width(self.head_dim, self.global_bits), QUANTIZED_DTYPE)
+            if self.global_bits != 16
+            else (self.head_dim, self.dtype)
         )
         self.window_bytes_per_page = self._page_bytes(*window_row) * len(
             self.window_layers
@@ -477,10 +540,11 @@ class WindowedPagedKVCacheBackend:
         ) // self.bytes_per_page
         self._global = _PagePool(self.num_pages)
         self._window = _PagePool(self.num_window_pages)
+        self._kind_indices = mx.arange(2, dtype=mx.int32)
         self._head_indices = mx.arange(self.num_kv_heads, dtype=mx.int32)
         self._quantized_width_indices = (
             mx.arange(global_row[0], dtype=mx.int32)
-            if self.global_bits == 4
+            if self.global_bits != 16
             else mx.zeros((0,), dtype=mx.int32)
         )
         self.kv_pages = [
@@ -529,7 +593,8 @@ class WindowedPagedKVCacheBackend:
 
         single = self.window_pages_for(self.window_size + self.max_append_tokens)
         half = self.budget_bytes // 2 // self.window_bytes_per_page
-        pages = max(single, min(half, single * _MAX_FULL_WINDOWS))
+        limit = max(1, self.max_window_requests)
+        pages = max(single, min(half, single * limit))
         needed = pages * self.window_bytes_per_page + self.bytes_per_page
         if needed > self.budget_bytes:
             raise ValueError(

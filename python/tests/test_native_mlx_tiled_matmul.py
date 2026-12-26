@@ -38,7 +38,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 _WIDTH = 1152
-_TOKENS = (1, 3, 8, 9, 12, 45)
+_TOKENS = (1, 3, 8, 9, 12, 20, 45, 70)
 
 
 def _inputs(rng: np.random.Generator, *shape: int) -> np.ndarray:
@@ -93,7 +93,7 @@ def test_short_steps_do_not_depend_on_their_token_count() -> None:
         assert mx.array_equal(whole, mx.concatenate(parts)).item()
 
 
-@pytest.mark.parametrize("tokens", (1, 4, 8, 40))
+@pytest.mark.parametrize("tokens", (1, 4, 8, 40, 120))
 @pytest.mark.parametrize("side", (0, 1))
 def test_experts_multiply_their_own_slots(tokens: int, side: int) -> None:
     rng = np.random.default_rng(2)
@@ -121,7 +121,11 @@ def test_experts_multiply_their_own_slots(tokens: int, side: int) -> None:
     )
     chosen = np.stack([rng.permutation(count)[:top] for _ in range(tokens)])
     slots = mx.array(chosen.reshape(-1).astype(np.uint32))
-    plan = single_token_plan(top) if tokens == 1 else plan_experts(slots, count, tokens)
+    plan = (
+        single_token_plan(top)
+        if tokens == 1
+        else plan_experts(slots, count, tokens, block_tokens=experts.block_tokens)
+    )
     x = _inputs(rng, tokens, _WIDTH)
 
     y = np.array(experts(mx.array(x), slots, plan, x_div=top))
@@ -135,7 +139,7 @@ def test_experts_multiply_their_own_slots(tokens: int, side: int) -> None:
     np.testing.assert_allclose(y, expected, atol=4e-3 * np.abs(expected).max())
 
 
-@pytest.mark.parametrize("tokens", (1, 3, 8, 20))
+@pytest.mark.parametrize("tokens", (1, 3, 8, 20, 70))
 def test_bank_adds_a_low_rank_correction_of_the_gated_input(tokens: int) -> None:
     rng = np.random.default_rng(7)
     rank, rows = 32, 96

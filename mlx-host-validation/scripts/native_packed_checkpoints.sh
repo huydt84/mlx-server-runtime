@@ -46,7 +46,7 @@ cli_option DRAFTER --drafter MLX_PACKED_CHECKPOINTS_DRAFTER string \
 cli_option KV_CACHE_MIB --kv-cache-mib MLX_PACKED_CHECKPOINTS_KV_CACHE_MIB int 768 \
     "KV page budget in MiB, split across both page pools."
 cli_option KV_BITS --kv-bits MLX_PACKED_CHECKPOINTS_KV_BITS int 16 \
-    "Bits per KV element of the full-context layers: 4 or 16."
+    "Bits per KV element of the full-context layers: 3, 4, or 16."
 cli_option TOKENS --tokens MLX_PACKED_CHECKPOINTS_TOKENS int 64 \
     "Generated tokens per run."
 cli_option SKIP_SYNC --skip-sync MLX_PACKED_CHECKPOINTS_SKIP_SYNC bool 0 \
