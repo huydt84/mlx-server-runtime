@@ -8,6 +8,10 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `POST /v1/embeddings` (OpenAI-compatible) and `POST /v1/rerank` (Cohere- and
+  Jina-compatible) on instances that serve a Qwen3 embedder or reranker, such as
+  `mlx-air serve --model mlx-community/Qwen3-Embedding-0.6B-bf16`. The `retrieval`
+  benchmark suite covers both.
 - `mlx-air bench run --resume` continues a failed or interrupted run in its output
   directory and measures only the missing trials.
 - `MLX_RUNTIME_NATIVE_KV_BITS=4` stores the full-context keys and values of
@@ -17,6 +21,11 @@ and versions follow [Semantic Versioning](https://semver.org/).
   TPOT fell from 37.74 ms to 32.84 ms (-13.0%) and active KV memory fell from
   1,979 MiB to 672 MiB (-66.1%), with 40/40 exact forced recall across four
   60,237-token prompts. It changes outputs, so 16 bits stays the default.
+
+### Changed
+
+- New connections are accepted without a delay of up to 20 ms, and responses that
+  are not streamed no longer wait up to 50 ms for the client-disconnect check.
 
 ## [0.7.0] - 2026-12-26
 

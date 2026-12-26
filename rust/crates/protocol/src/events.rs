@@ -1,7 +1,10 @@
-use super::request::{ChatCompletionRequest, SpeechRequest, TranscriptionRequest};
+use super::request::{
+    ChatCompletionRequest, EmbeddingRequest, RerankRequest, SpeechRequest, TranscriptionRequest,
+};
 use super::response::{
-    BenchmarkResetState, ChatCompletionDelta, ChatCompletionResponse, SchedulerMetricsEvent,
-    SpeechResponse, TranscriptionResponse, WorkerError, WorkerReady,
+    BenchmarkResetState, ChatCompletionDelta, ChatCompletionResponse, EmbeddingResponse,
+    RerankResponse, SchedulerMetricsEvent, SpeechResponse, TranscriptionResponse, WorkerError,
+    WorkerReady,
 };
 use super::status::ModelStatus;
 use core::fmt;
@@ -80,6 +83,10 @@ pub enum GatewayCommand {
     Transcription { request: TranscriptionRequest },
     /// A text-to-speech request.
     Speech { request: SpeechRequest },
+    /// A text embedding request.
+    Embedding { request: EmbeddingRequest },
+    /// A request to score documents against a query.
+    Rerank { request: RerankRequest },
     /// Reset idle worker state for an authorized benchmark process.
     BenchmarkReset {
         request_id: String,
@@ -184,6 +191,10 @@ pub enum WorkerEvent {
     Transcription { response: TranscriptionResponse },
     /// A synthesized clip.
     Speech { response: SpeechResponse },
+    /// The embeddings of one request.
+    Embedding { response: EmbeddingResponse },
+    /// The relevance scores of one request.
+    Rerank { response: RerankResponse },
     /// A worker-side request failure.
     Error {
         /// Machine-readable failure code.
@@ -488,6 +499,60 @@ mod tests {
         let rendered = format!("{request:?}");
         assert!(!rendered.contains("private"));
         assert!(rendered.contains("input_characters: 13"));
+    }
+
+    #[test]
+    fn retrieval_commands_and_events_round_trip() {
+        let embedding = crate::EmbeddingRequest {
+            request_id: "req-embed".to_string(),
+            model: "embedder".to_string(),
+            inputs: vec!["private words".to_string()],
+            dimensions: Some(256),
+        };
+        let rerank = crate::RerankRequest {
+            request_id: "req-rerank".to_string(),
+            model: "ranker".to_string(),
+            query: "private question".to_string(),
+            documents: vec!["private words".to_string()],
+            instruction: None,
+        };
+        assert!(!format!("{embedding:?} {rerank:?}").contains("private"));
+        for (command, kind) in [
+            (
+                GatewayCommand::Embedding { request: embedding },
+                "embedding",
+            ),
+            (GatewayCommand::Rerank { request: rerank }, "rerank"),
+        ] {
+            let encoded = encode_gateway_command(&command).unwrap();
+            assert!(encoded.contains(&format!("\"type\":\"{kind}\"")));
+            assert_eq!(decode_gateway_command(&encoded).unwrap(), command);
+        }
+        for event in [
+            WorkerEvent::Embedding {
+                response: EmbeddingResponse {
+                    request_id: "req-embed".to_string(),
+                    model: "embedder".to_string(),
+                    embeddings: vec!["AACAPw==".to_string()],
+                    prompt_tokens: 3,
+                    tokenize_latency_ms: Some(1),
+                    inference_latency_ms: Some(9),
+                },
+            },
+            WorkerEvent::Rerank {
+                response: RerankResponse {
+                    request_id: "req-rerank".to_string(),
+                    model: "ranker".to_string(),
+                    scores: vec![0.75],
+                    prompt_tokens: 80,
+                    tokenize_latency_ms: None,
+                    inference_latency_ms: None,
+                },
+            },
+        ] {
+            let encoded = encode_worker_event(&event).unwrap();
+            assert_eq!(decode_worker_event(&encoded).unwrap(), event);
+        }
     }
 
     #[test]

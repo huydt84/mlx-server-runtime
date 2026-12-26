@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from mlx_benchmark.retrieval import EMBEDDINGS, PROMPT_KIND, RERANK, RETRIEVAL_ENDPOINTS
 from mlx_benchmark.statistics import (
     METRICS,
     STREAMING_ONLY_METRICS,
@@ -24,8 +25,9 @@ _PROMPT_KINDS = {
     "cache-pressure",
     "mail-assistant",
     "speech",
+    PROMPT_KIND,
 }
-_ENDPOINTS = {"chat", "transcription"}
+_ENDPOINTS = {"chat", "transcription", *RETRIEVAL_ENDPOINTS}
 _LOAD_MODES = {"sequential", "burst", "closed-loop"}
 _CACHE_STATES = {"cold", "warm-prefix", "primed", "cache-pressure"}
 _BACKENDS = {"v1", "native-mlx"}
@@ -221,6 +223,17 @@ def _validate(check: _Checker, raw: dict[str, Any]) -> None:
                 check.string(prompt, "voice", f"{field}.voice")
             if "pause_ms" in prompt:
                 check.integer(prompt, "pause_ms", f"{field}.pause_ms", 0, 5_000)
+        if kind == PROMPT_KIND:
+            check.integer(prompt, "texts", f"{field}.texts", 1, 2_048)
+            check.integer(
+                prompt,
+                "shortest_tokens",
+                f"{field}.shortest_tokens",
+                1,
+                int(prompt["target_tokens"]),
+            )
+            if "query_tokens" in prompt:
+                check.integer(prompt, "query_tokens", f"{field}.query_tokens", 1, 4_096)
         if kind == "shared-prefix":
             groups = check.integer(
                 prompt, "prefix_groups", f"{field}.prefix_groups", 1, count
@@ -312,8 +325,19 @@ def _validate_workload(
             f"{field}.prompt_group",
             "speech prompt groups need endpoint = 'transcription'",
         )
-    if endpoint == "transcription" and streaming:
-        check.fail(f"{field}.streaming", "transcription workloads do not stream")
+    if (endpoint in RETRIEVAL_ENDPOINTS) != (prompts[group]["kind"] == PROMPT_KIND):
+        check.fail(
+            f"{field}.prompt_group",
+            f"{PROMPT_KIND} prompt groups and retrieval endpoints need each other",
+        )
+    if endpoint in (EMBEDDINGS, RERANK) and (endpoint == RERANK) != (
+        "query_tokens" in prompts[group]
+    ):
+        check.fail(
+            f"{field}.prompt_group", "only rerank prompt groups set query_tokens"
+        )
+    if endpoint != "chat" and streaming:
+        check.fail(f"{field}.streaming", f"{endpoint} workloads do not stream")
     mode = check.string(
         workload, "load_mode", f"{field}.load_mode", choices=_LOAD_MODES
     )
@@ -365,8 +389,11 @@ def _suite_coverage(
             expanded[model] = [
                 name
                 for name, workload in workloads.items()
-                if workload.get("endpoint", "chat") == "chat"
-                or "transcription_model" in models[model]
+                if (endpoint := workload.get("endpoint", "chat")) == "chat"
+                or (
+                    endpoint == "transcription"
+                    and "transcription_model" in models[model]
+                )
             ]
         else:
             expanded[model] = check.names(coverage, model, entry, workloads)

@@ -66,6 +66,13 @@ def main(
     signal.signal(signal.SIGINT, handle_signal)
 
     model_kind = detect_model_kind(config.model)
+    if model_kind in ("embedding", "rerank"):
+        from .retrieval_worker import run_retrieval_worker
+
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.connect(config.socket_path)
+            return run_retrieval_worker(client, config, model_kind)
+
     if model_kind != "chat":
         from .speech_worker import run_speech_worker
 

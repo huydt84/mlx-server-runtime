@@ -64,7 +64,7 @@ Status JSON fields:
 | `warmup_passed` | bool | Warmup result |
 | `last_warmup_at` | int or null | Unix timestamp |
 | `last_warmup_latency_ms` | int or null | Warmup duration |
-| `kind` | string or null | What the model does: `chat`, `speech-to-text`, or `text-to-speech`. Decides the HTTP endpoints; null counts as `chat` once the model is ready |
+| `kind` | string or null | What the model does: `chat`, `speech-to-text`, `text-to-speech`, `embedding`, or `rerank`. Decides the HTTP endpoints; null counts as `chat` once the model is ready |
 
 When `last_error` is present, it may include:
 
@@ -169,6 +169,35 @@ unset; `response_format` is `opus` or `wav`.
 }
 ```
 
+**Embedding:** texts for the embedding model. `dimensions` is omitted when unset.
+
+```json
+{
+  "type": "embedding",
+  "request": {
+    "request_id": "embedding-1",
+    "model": "mlx-community/Qwen3-Embedding-0.6B-bf16",
+    "inputs": ["def add(a, b): return a + b"],
+    "dimensions": 256
+  }
+}
+```
+
+**Rerank:** a query and the documents to score against it. `instruction` is
+omitted when unset.
+
+```json
+{
+  "type": "rerank",
+  "request": {
+    "request_id": "rerank-1",
+    "model": "mlx-community/Qwen3-Reranker-0.6B-4bit",
+    "query": "What is the capital of China?",
+    "documents": ["The capital of China is Beijing."]
+  }
+}
+```
+
 ### Worker → Gateway Events
 
 **ChatCompletionResponse** (non-streaming response or final response):
@@ -265,6 +294,44 @@ input: `INVALID_REQUEST` for an unknown voice or language or a text with nothing
 to speak, and `WORKER_ERROR` for model failures and cancelled requests. A
 speech worker answers a request with `WORKER_ERROR` without running it when its
 `cancel_request` has already arrived.
+
+**Embedding** (result of an embedding command): one vector per input, in order.
+Each is a base64 string of little-endian 32-bit floats.
+
+```json
+{
+  "type": "embedding",
+  "response": {
+    "request_id": "embedding-1",
+    "model": "mlx-community/Qwen3-Embedding-0.6B-bf16",
+    "embeddings": ["AACAPw..."],
+    "prompt_tokens": 10,
+    "tokenize_latency_ms": 0,
+    "inference_latency_ms": 12
+  }
+}
+```
+
+**Rerank** (result of a rerank command): one score per document, in request
+order. The gateway sorts them.
+
+```json
+{
+  "type": "rerank",
+  "response": {
+    "request_id": "rerank-1",
+    "model": "mlx-community/Qwen3-Reranker-0.6B-4bit",
+    "scores": [0.99],
+    "prompt_tokens": 91,
+    "tokenize_latency_ms": 0,
+    "inference_latency_ms": 24
+  }
+}
+```
+
+An embedding or rerank failure is an `error` event that never quotes the texts:
+`INVALID_REQUEST` for a text longer than the context or `dimensions` above the
+model width, and `WORKER_ERROR` for model failures and cancelled requests.
 
 **Error:**
 

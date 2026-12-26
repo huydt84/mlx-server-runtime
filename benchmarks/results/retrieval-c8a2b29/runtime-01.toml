@@ -1,0 +1,27 @@
+[server]
+host = "127.0.0.1"
+port = 62324
+
+[worker]
+python = "/private/tmp/claude-501/s/802919508754/scratchpad/home/Library/Application Support/mlx-air/environments/benchmark/0.7.0/1f63bb01ce54f83282e773b655df3f1b1d4e9b08c1b5d272882e15bb90f798a4/bin/python3"
+module = "mlx_worker.main"
+backend = "native-mlx"
+model = "mlx-community/Qwen3-Reranker-0.6B-4bit"
+ipc_path = "/tmp/mlx-air-501/benchmark-8877-275f4d0c2b4c.sock"
+
+[generation]
+temperature = 0.0
+top_p = 1.0
+max_tokens = 16
+
+[limits]
+max_pending_requests = 8
+max_active_requests = 1
+max_prompt_tokens = 768
+max_completion_tokens = 16
+max_total_tokens_per_request = 784
+request_timeout_seconds = 300
+
+[telemetry]
+enable_prometheus = true
+metrics_path = "/metrics"

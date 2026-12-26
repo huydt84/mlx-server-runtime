@@ -7,17 +7,37 @@ import statistics as stdlib_statistics
 from collections import defaultdict
 from typing import Any
 
+from mlx_benchmark.retrieval import RETRIEVAL_ENDPOINTS
+
 METRICS = {
     "ttft": ("ms", "lower"),
     "tpot": ("ms", "lower"),
     "end_to_end_latency": ("ms", "lower"),
     "aggregate_output_tokens_per_second": ("tokens/s", "higher"),
     "audio_seconds_per_second": ("audio s/s", "higher"),
+    "input_tokens_per_second": ("tokens/s", "higher"),
+    "requests_per_second": ("requests/s", "higher"),
 }
 STREAMING_ONLY_METRICS = frozenset({"ttft", "tpot"})
 _TRANSCRIPTION_METRICS = ("end_to_end_latency", "audio_seconds_per_second")
+_RETRIEVAL_METRICS = (
+    "end_to_end_latency",
+    "input_tokens_per_second",
+    "requests_per_second",
+)
+_CHAT_METRICS = (
+    "ttft",
+    "tpot",
+    "end_to_end_latency",
+    "aggregate_output_tokens_per_second",
+)
 _TRIAL_METRICS = frozenset(
-    {"aggregate_output_tokens_per_second", "audio_seconds_per_second"}
+    {
+        "aggregate_output_tokens_per_second",
+        "audio_seconds_per_second",
+        "input_tokens_per_second",
+        "requests_per_second",
+    }
 )
 
 
@@ -25,7 +45,7 @@ def endpoint_metrics(endpoint: str) -> tuple[str, ...]:
     """Return the metrics a workload on ``endpoint`` can measure.
 
     Args:
-        endpoint: ``chat`` or ``transcription``.
+        endpoint: ``chat``, ``transcription``, ``embeddings``, or ``rerank``.
 
     Returns:
         Metric names in report order.
@@ -33,9 +53,9 @@ def endpoint_metrics(endpoint: str) -> tuple[str, ...]:
 
     if endpoint == "transcription":
         return _TRANSCRIPTION_METRICS
-    return tuple(
-        metric for metric in METRICS if metric not in _TRANSCRIPTION_METRICS[1:]
-    )
+    if endpoint in RETRIEVAL_ENDPOINTS:
+        return _RETRIEVAL_METRICS
+    return _CHAT_METRICS
 
 
 def workload_metrics(workload: dict[str, Any]) -> list[str]:

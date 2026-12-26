@@ -2,7 +2,8 @@ use crate::errors::GatewayError;
 use crate::telemetry::MetricsRegistry;
 use mlx_runtime_protocol::{
     decode_worker_event, encode_gateway_command, BenchmarkResetState, ChatCompletionDelta,
-    ChatCompletionRequest, ChatCompletionResponse, GatewayCommand, SpeechRequest, SpeechResponse,
+    ChatCompletionRequest, ChatCompletionResponse, EmbeddingRequest, EmbeddingResponse,
+    GatewayCommand, RerankRequest, RerankResponse, SpeechRequest, SpeechResponse,
     TranscriptionRequest, TranscriptionResponse, WorkerEvent,
 };
 use std::collections::HashMap;
@@ -87,7 +88,7 @@ impl WorkerClient {
     ) -> Result<TranscriptionResponse, GatewayError> {
         let request_id = request.request_id.clone();
         let task = request.task;
-        let response = self.request_audio(
+        let response = self.request_result(
             &request_id,
             GatewayCommand::Transcription { request },
             |event| match event {
@@ -95,8 +96,9 @@ impl WorkerClient {
                 _ => None,
             },
         )?;
-        self.record_audio_latencies(
+        self.record_latencies(
             "mlx-audio",
+            "audio",
             &[
                 ("audio_decode", response.audio_decode_latency_ms),
                 ("audio_inference", response.inference_latency_ms),
@@ -113,7 +115,7 @@ impl WorkerClient {
     /// Sends a text-to-speech request and waits for the encoded clip.
     pub fn synthesize(&self, request: SpeechRequest) -> Result<SpeechResponse, GatewayError> {
         let request_id = request.request_id.clone();
-        let response = self.request_audio(
+        let response = self.request_result(
             &request_id,
             GatewayCommand::Speech { request },
             |event| match event {
@@ -121,8 +123,9 @@ impl WorkerClient {
                 _ => None,
             },
         )?;
-        self.record_audio_latencies(
+        self.record_latencies(
             "mlx-speech",
+            "audio",
             &[
                 ("speech_inference", response.inference_latency_ms),
                 ("speech_encode", response.audio_encode_latency_ms),
@@ -136,8 +139,52 @@ impl WorkerClient {
         Ok(response)
     }
 
-    /// Sends one audio command and waits for the event `select` accepts.
-    fn request_audio<T>(
+    /// Sends an embedding request and waits for its vectors.
+    pub fn embed(&self, request: EmbeddingRequest) -> Result<EmbeddingResponse, GatewayError> {
+        let request_id = request.request_id.clone();
+        let response = self.request_result(
+            &request_id,
+            GatewayCommand::Embedding { request },
+            |event| match event {
+                WorkerEvent::Embedding { response } => Some(response),
+                _ => None,
+            },
+        )?;
+        self.record_latencies(
+            "mlx-embedding",
+            "text",
+            &[
+                ("tokenize", response.tokenize_latency_ms),
+                ("inference", response.inference_latency_ms),
+            ],
+        );
+        Ok(response)
+    }
+
+    /// Sends a rerank request and waits for one score per document.
+    pub fn rerank(&self, request: RerankRequest) -> Result<RerankResponse, GatewayError> {
+        let request_id = request.request_id.clone();
+        let response = self.request_result(
+            &request_id,
+            GatewayCommand::Rerank { request },
+            |event| match event {
+                WorkerEvent::Rerank { response } => Some(response),
+                _ => None,
+            },
+        )?;
+        self.record_latencies(
+            "mlx-rerank",
+            "text",
+            &[
+                ("tokenize", response.tokenize_latency_ms),
+                ("inference", response.inference_latency_ms),
+            ],
+        );
+        Ok(response)
+    }
+
+    /// Sends one command and waits for the event `select` accepts.
+    fn request_result<T>(
         &self,
         request_id: &str,
         command: GatewayCommand,
@@ -183,12 +230,12 @@ impl WorkerClient {
         result
     }
 
-    fn record_audio_latencies(&self, backend: &str, latencies: &[(&str, Option<u32>)]) {
+    fn record_latencies(&self, backend: &str, modality: &str, latencies: &[(&str, Option<u32>)]) {
         for (kind, value) in latencies {
             if let Some(value) = value {
                 self.metrics.set_labeled_gauge(
                     "mlx_latency_by_backend_ms",
-                    &[("backend", backend), ("modality", "audio"), ("kind", kind)],
+                    &[("backend", backend), ("modality", modality), ("kind", kind)],
                     u64::from(*value),
                 );
             }
@@ -275,7 +322,10 @@ impl WorkerClient {
                 Ok(RoutedWorkerEvent::Event(event)) => match *event {
                     WorkerEvent::SchedulerMetrics { .. } => continue,
                     WorkerEvent::BenchmarkReset { .. } => continue,
-                    WorkerEvent::Transcription { .. } | WorkerEvent::Speech { .. } => continue,
+                    WorkerEvent::Transcription { .. }
+                    | WorkerEvent::Speech { .. }
+                    | WorkerEvent::Embedding { .. }
+                    | WorkerEvent::Rerank { .. } => continue,
                     WorkerEvent::ChatCompletionDelta { delta } => {
                         if !stream {
                             self.unregister_request(&request_id);
@@ -1258,6 +1308,8 @@ impl WorkerClient {
                     WorkerEvent::ChatCompletion { response, .. } => response.request_id.clone(),
                     WorkerEvent::Transcription { response } => response.request_id.clone(),
                     WorkerEvent::Speech { response } => response.request_id.clone(),
+                    WorkerEvent::Embedding { response } => response.request_id.clone(),
+                    WorkerEvent::Rerank { response } => response.request_id.clone(),
                     WorkerEvent::Error { request_id, .. } => request_id.clone(),
                 };
 

@@ -25,22 +25,18 @@ from .ipc import (
     BenchmarkResetRequest,
     BenchmarkResetState,
     CancelRequest,
-    ModelError,
     ModelKind,
-    ModelLoadProgress,
-    ModelState,
-    ModelStatus,
     SpeechRequest,
     SpeechResponse,
     TranscriptionRequest,
     TranscriptionResponse,
     WorkerCommandError,
-    WorkerError,
     WorkerReady,
     decode_command,
     encode_bootstrap_message,
     encode_event,
 )
+from .standalone import StatusReporter, reject_companion_models
 
 WARMUP_REQUEST_ID = "speech-warmup"
 SPEECH_CACHE_LIMIT_BYTES = 256 * 1024 * 1024
@@ -76,9 +72,9 @@ def run_speech_worker(
         The process exit status.
     """
 
-    status = _StatusReporter(client, config.model, kind)
+    status = StatusReporter(client, config.model, kind)
     try:
-        _reject_companion_models(config, kind)
+        reject_companion_models(config, kind)
         status.send("loading_weights")
         _limit_mlx_cache(getattr(config, "native_mlx_cache_limit_bytes", None), kind)
         started = time.perf_counter()
@@ -96,15 +92,6 @@ def run_speech_worker(
     return 0
 
 
-def _reject_companion_models(config: WorkerConfig, kind: ModelKind) -> None:
-    for name in ("vlm_model", "transcription_model", "drafter"):
-        if getattr(config, name, None):
-            raise RuntimeError(
-                f"{config.model} is a {kind} model and is served alone; "
-                f"remove the {name} setting"
-            )
-
-
 def _limit_mlx_cache(limit_bytes: int | None, kind: ModelKind) -> None:
     if limit_bytes is None:
         return
@@ -118,7 +105,7 @@ def _limit_mlx_cache(limit_bytes: int | None, kind: ModelKind) -> None:
 def _load_transcription(
     config: WorkerConfig,
     engine_factory: Callable[[str], Any] | None,
-    status: _StatusReporter,
+    status: StatusReporter,
 ) -> CommandHandler:
     from .transcription import TranscriptionService
 
@@ -158,7 +145,7 @@ def _load_transcription(
 def _load_speech(
     model_ref: str,
     engine_factory: Callable[[str], Any] | None,
-    status: _StatusReporter,
+    status: StatusReporter,
 ) -> CommandHandler:
     from .speech import SpeechService, load_speech_engine
 
@@ -262,61 +249,3 @@ def _silent_wav(sample_rate: int = 16_000) -> bytes:
         handle.setframerate(sample_rate)
         handle.writeframes(b"\x00\x00" * sample_rate)
     return buffer.getvalue()
-
-
-class _StatusReporter:
-    def __init__(self, client: socket.socket, model: str, kind: ModelKind) -> None:
-        self._client = client
-        self._model = model
-        self._kind = kind
-        self._started = _now()
-
-    def send(self, state: ModelState) -> None:
-        self._send(state, progress=ModelLoadProgress(current_phase=state))
-
-    def send_ready(self, warmup_latency_ms: int) -> None:
-        self._send("ready", ready=True, warmup_latency_ms=warmup_latency_ms)
-
-    def send_failure(self, message: str) -> None:
-        error = ModelError(code="MODEL_LOAD_FAILED", message=message, at=_now())
-        self._send("failed", error=error)
-        self._client.sendall(
-            encode_bootstrap_message(WorkerError(message, error=error))
-        )
-
-    def _send(
-        self,
-        state: ModelState,
-        *,
-        ready: bool = False,
-        progress: ModelLoadProgress | None = None,
-        warmup_latency_ms: int | None = None,
-        error: ModelError | None = None,
-    ) -> None:
-        now = _now()
-        self._client.sendall(
-            encode_bootstrap_message(
-                ModelStatus(
-                    model=self._model,
-                    revision=self._model,
-                    state=state,
-                    ready=ready,
-                    servable=ready,
-                    progress=progress,
-                    device="mps" if ready else None,
-                    dtype=None,
-                    loaded_at=now if ready else None,
-                    started_loading_at=self._started,
-                    last_transition_at=now,
-                    last_error=error,
-                    warmup_passed=ready,
-                    last_warmup_at=now if ready else None,
-                    last_warmup_latency_ms=warmup_latency_ms,
-                    kind=self._kind,
-                )
-            )
-        )
-
-
-def _now() -> int:
-    return int(time.time())

@@ -34,7 +34,8 @@ def _run_lines(results: dict[str, Any]) -> list[str]:
                 "## Results",
                 "",
                 (
-                    "Lower ms is better; higher tokens/s and audio s/s are better. "
+                    "Lower ms is better; higher tokens/s, requests/s, and audio s/s "
+                    "are better. "
                     "Statistics are over trial means; p95 pools individual requests. "
                     "**Bold** rows are each workload's primary metric."
                 ),

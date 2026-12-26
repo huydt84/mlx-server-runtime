@@ -8,10 +8,16 @@ import json
 import ssl
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
+from functools import partial
 from typing import Any
 from urllib.parse import urlsplit
 
 from mlx_benchmark.prompts import Prompt, prompt_messages
+from mlx_benchmark.retrieval import (
+    RETRIEVAL_ENDPOINTS,
+    output_values,
+    request_payload,
+)
 from mlx_benchmark.speech import word_errors
 
 _MULTIPART_BOUNDARY = "----mlx-air-benchmark-audio"
@@ -62,6 +68,17 @@ class _HttpConnection:
             content_type=f"multipart/form-data; boundary={_MULTIPART_BOUNDARY}",
             accept="application/json",
             reader_fn=_read_transcription_response,
+        )
+
+    async def post_retrieval(
+        self, path: str, endpoint: str, payload: dict[str, Any]
+    ) -> tuple[dict[str, Any], bool]:
+        return await self._post(
+            path,
+            body=json.dumps(payload, separators=(",", ":")).encode(),
+            content_type="application/json",
+            accept="application/json",
+            reader_fn=partial(_read_retrieval_response, endpoint),
         )
 
     async def _post(
@@ -141,6 +158,7 @@ class _AsyncHttpPool:
         self.host = parsed.hostname
         self.port = parsed.port or (443 if parsed.scheme == "https" else 80)
         self.use_tls = parsed.scheme == "https"
+        self.api_path = f"{parsed.path.rstrip('/')}/v1"
         self.path = f"{parsed.path.rstrip('/')}/v1/chat/completions"
         self.transcription_path = f"{parsed.path.rstrip('/')}/v1/audio/transcriptions"
         self._available: list[_HttpConnection] = []
@@ -168,6 +186,17 @@ class _AsyncHttpPool:
         return await self._run_pooled(
             lambda connection: connection.post_transcription(
                 self.transcription_path, model, audio
+            ),
+            timeout_seconds,
+        )
+
+    async def post_retrieval(
+        self, endpoint: str, model: str, prompt: Prompt, timeout_seconds: int
+    ) -> dict[str, Any]:
+        payload = request_payload(endpoint, model, prompt.texts)
+        return await self._run_pooled(
+            lambda connection: connection.post_retrieval(
+                f"{self.api_path}/{endpoint}", endpoint, payload
             ),
             timeout_seconds,
         )
@@ -299,6 +328,18 @@ async def execute_setup_prompts(
                     "prompt_sha256": prompt.sha256,
                     "audio_seconds": float(prompt.audio_seconds or 0.0),
                 }
+            if endpoint in RETRIEVAL_ENDPOINTS:
+                response = await pool.post_retrieval(
+                    endpoint,
+                    model["checkpoint"],
+                    prompt,
+                    int(sampling["request_timeout_seconds"]),
+                )
+                return {
+                    "prompt_name": prompt.name,
+                    "prompt_sha256": prompt.sha256,
+                    "prompt_tokens": response["prompt_tokens"],
+                }
             payload = {
                 "model": model["checkpoint"],
                 "messages": prompt_messages(prompt),
@@ -412,6 +453,11 @@ async def _execute_trial(
             "declared_window_ns": window_end - window_start,
             "aggregate_output_tokens_per_second": completion_tokens / elapsed_seconds,
             "audio_seconds_per_second": audio_seconds / elapsed_seconds,
+            "input_tokens_per_second": sum(
+                request["prompt_tokens"] for request in requests
+            )
+            / elapsed_seconds,
+            "requests_per_second": request_count / elapsed_seconds,
             "maximum_observed_in_flight": state.maximum_in_flight,
             "in_flight_observations": state.observations,
             "submission_gaps_ns": [
@@ -506,10 +552,26 @@ async def _execute_request(
         "status": "running",
         "error": None,
     }
-    if workload.get("endpoint", "chat") == "transcription":
+    endpoint = str(workload.get("endpoint", "chat"))
+    if endpoint == "transcription":
         return await _execute_transcription_request(
             pool, model, sampling, prompt, record, request_index, state
         )
+    if endpoint in RETRIEVAL_ENDPOINTS:
+        try:
+            record.update(
+                await pool.post_retrieval(
+                    endpoint,
+                    model["checkpoint"],
+                    prompt,
+                    int(sampling["request_timeout_seconds"]),
+                )
+            )
+            record["status"] = "succeeded"
+        except Exception as error:
+            _record_failure(record, error)
+        state.completed(request_index, int(record["completed_monotonic_ns"]))
+        return record
     payload = {
         "model": model["checkpoint"],
         "messages": prompt_messages(prompt),
@@ -536,14 +598,7 @@ async def _execute_request(
             raise LoadGenerationError("response contains no completion tokens")
         record["status"] = "succeeded"
     except Exception as error:
-        now = time.monotonic_ns()
-        record["first_byte_monotonic_ns"] = record["first_byte_monotonic_ns"] or now
-        record["first_token_monotonic_ns"] = record["first_token_monotonic_ns"] or now
-        record["final_token_monotonic_ns"] = record["final_token_monotonic_ns"] or now
-        record["completed_monotonic_ns"] = now
-        record["output_sha256"] = hashlib.sha256(b"").hexdigest()
-        record["status"] = "failed"
-        record["error"] = f"{type(error).__name__}: {error}"
+        _record_failure(record, error)
     state.completed(request_index, int(record["completed_monotonic_ns"]))
     return record
 
@@ -571,17 +626,7 @@ async def _execute_transcription_request(
         record["reference_words"] = words
         record["status"] = "succeeded"
     except Exception as error:
-        now = time.monotonic_ns()
-        for key in (
-            "first_byte_monotonic_ns",
-            "first_token_monotonic_ns",
-            "final_token_monotonic_ns",
-        ):
-            record[key] = record[key] or now
-        record["completed_monotonic_ns"] = now
-        record["output_sha256"] = hashlib.sha256(b"").hexdigest()
-        record["status"] = "failed"
-        record["error"] = f"{type(error).__name__}: {error}"
+        _record_failure(record, error)
     state.completed(request_index, int(record["completed_monotonic_ns"]))
     return record
 
@@ -613,6 +658,47 @@ def transcription_body(model: str, audio: bytes) -> bytes:
             b"\r\n--" + boundary + b"--\r\n",
         ]
     )
+
+
+def _record_failure(record: dict[str, Any], error: Exception) -> None:
+    now = time.monotonic_ns()
+    for key in (
+        "first_byte_monotonic_ns",
+        "first_token_monotonic_ns",
+        "final_token_monotonic_ns",
+    ):
+        record[key] = record[key] or now
+    record["completed_monotonic_ns"] = now
+    record["output_sha256"] = hashlib.sha256(b"").hexdigest()
+    record["status"] = "failed"
+    record["error"] = f"{type(error).__name__}: {error}"
+
+
+async def _read_retrieval_response(
+    endpoint: str,
+    status: int,
+    headers: dict[str, str],
+    reader: asyncio.StreamReader,
+    first_byte_ns: int,
+) -> dict[str, Any]:
+    body = b"".join([chunk async for chunk in _body_chunks(headers, reader)])
+    completed_ns = time.monotonic_ns()
+    if status != 200:
+        raise LoadGenerationError(f"HTTP {status}: {body.decode(errors='replace')}")
+    payload = json.loads(body)
+    values = output_values(endpoint, payload)
+    usage = payload["usage"]
+    return {
+        "first_byte_monotonic_ns": first_byte_ns,
+        "first_token_monotonic_ns": completed_ns,
+        "final_token_monotonic_ns": completed_ns,
+        "completed_monotonic_ns": completed_ns,
+        "prompt_tokens": int(usage["prompt_tokens"]),
+        "total_tokens": int(usage["total_tokens"]),
+        "output_sha256": hashlib.sha256(json.dumps(values).encode()).hexdigest(),
+        "output_values": values,
+        "finish_reason": "stop",
+    }
 
 
 async def _read_transcription_response(

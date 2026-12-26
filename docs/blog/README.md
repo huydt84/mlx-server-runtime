@@ -250,11 +250,21 @@ result compares to Fermion-KV.
 
 ---
 
+**Dec 26, 2026 · 4 min read**
+
+### [Embeddings and Reranking on a Mac: Removing Padding, Repeated Prompts, and Hidden Waits](2026-12-26-packed-embeddings-and-reranking.md)
+
+Why the matrix products of a small embedder were already at the GPU's limit, and
+how computing less took 64 code chunks from 23.8 to 6.9 seconds, a search query
+from 69 to 14.7 ms, and reranking 64 passages from 7.9 to 4.5 seconds.
+
+---
+
 ## Reading paths
 
 - **New to LLM inference:** 2, 5, 3, 6, 8, 11, 18.
-- **Apple Silicon and MLX specifics:** 3, 4, 6, 9, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22.
-- **Running or operating MLX Air:** 1, 10, 11, 18.
+- **Apple Silicon and MLX specifics:** 3, 4, 6, 9, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23.
+- **Running or operating MLX Air:** 1, 10, 11, 18, 23.
 
 ## Writing a post
 

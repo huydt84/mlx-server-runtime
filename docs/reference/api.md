@@ -493,21 +493,115 @@ The model's license (BigScience Open RAIL-M) restricts some uses, also of the
 generated audio, and asks you to tell listeners that the speech is
 machine-generated.
 
+### POST /v1/embeddings
+
+Turn texts into vectors. OpenAI-compatible, served only by an instance whose
+main model is a Qwen3 embedder (`mlx-air serve --model
+mlx-community/Qwen3-Embedding-0.6B-bf16`).
+
+```bash
+curl http://127.0.0.1:8000/v1/embeddings \
+  -H 'Content-Type: application/json' \
+  -d '{"model": "mlx-community/Qwen3-Embedding-0.6B-bf16",
+       "input": ["def add(a, b): return a + b", "The sky is blue."]}'
+```
+
+| Field | Type | Required | Default | Description |
+|-------|------|----------|---------|-------------|
+| `model` | string | yes | — | Must match the served model |
+| `input` | string or array of strings | yes | — | 1 to 2,048 non-empty texts. Arrays of token ids are not accepted |
+| `dimensions` | int | no | model width | Keep only the first values of each vector and normalize it again. At most the model width (1,024 for the 0.6B model) |
+| `encoding_format` | string | no | `float` | `float`, or `base64` for little-endian 32-bit floats |
+
+```json
+{
+  "object": "list",
+  "data": [
+    {"object": "embedding", "index": 0, "embedding": [0.0123, -0.0456]},
+    {"object": "embedding", "index": 1, "embedding": [0.0789, 0.0012]}
+  ],
+  "model": "mlx-community/Qwen3-Embedding-0.6B-bf16",
+  "usage": {"prompt_tokens": 19, "total_tokens": 19}
+}
+```
+
+Vectors have length 1, so their dot product is their cosine similarity. Qwen3
+embedders expect an instruction in front of search queries, but not in front of
+documents. The server sends texts as they are, so write it yourself:
+`Instruct: Given a web search query, retrieve relevant passages that answer the
+query\nQuery:how do I add numbers?`.
+
+A text longer than the model's context returns 400 and names its position. Texts
+are never logged or cut.
+
+### POST /v1/rerank
+
+Score documents against a query. Compatible with the Cohere and Jina request
+shape, served only by an instance whose main model is a Qwen3 reranker
+(`mlx-air serve --model mlx-community/Qwen3-Reranker-0.6B-4bit`).
+
+```bash
+curl http://127.0.0.1:8000/v1/rerank \
+  -H 'Content-Type: application/json' \
+  -d '{"model": "mlx-community/Qwen3-Reranker-0.6B-4bit",
+       "query": "What is the capital of China?",
+       "documents": ["Gravity attracts bodies.", "The capital of China is Beijing."],
+       "top_n": 1, "return_documents": true}'
+```
+
+| Field | Type | Required | Default | Description |
+|-------|------|----------|---------|-------------|
+| `model` | string | yes | — | Must match the served model |
+| `query` | string | yes | — | What the documents are judged against |
+| `documents` | array | yes | — | 1 to 1,000 strings, or objects with a `text` string |
+| `top_n` | int | no | all | Number of best results to return. All documents are scored |
+| `return_documents` | bool | no | `false` | Repeat each document in its result |
+| `instruction` | string | no | web search | What counts as relevant, in one sentence |
+
+```json
+{
+  "id": "rerank-1",
+  "model": "mlx-community/Qwen3-Reranker-0.6B-4bit",
+  "results": [
+    {"index": 1, "relevance_score": 0.99, "document": {"text": "The capital of China is Beijing."}}
+  ],
+  "usage": {"prompt_tokens": 180, "total_tokens": 180}
+}
+```
+
+Results are sorted from best to worst; `index` is the document's position in the
+request. `relevance_score` is the model's probability, from 0 to 1, that the
+document is relevant.
+
+Both endpoints accept bodies up to 16 MiB and answer once the whole request is
+done. Requests that wait at the same time share model steps, so a single query
+does not wait for a large batch to finish. A request whose client disconnects
+stops after the current step.
+
 ### Endpoints by Model Kind
 
 The worker reads the main model's `config.json` and reports what the model
 does. The gateway then serves only the endpoints that model provides:
 
-| Main model | `/v1/chat/completions` | `/v1/audio/transcriptions`, `/v1/audio/translations` | `/v1/audio/speech` |
-|------------|------------------------|------------------------------------------------------|--------------------|
-| Chat | yes | only with a transcription model | 404 |
-| Speech-to-text (Whisper) | 404 | yes | 404 |
-| Text-to-speech (Supertonic 3) | 404 | 404 | yes |
+| Main model | `/v1/chat/completions` | `/v1/audio/transcriptions`, `/v1/audio/translations` | `/v1/audio/speech` | `/v1/embeddings` | `/v1/rerank` |
+|------------|------------------------|------------------------------------------------------|--------------------|------------------|--------------|
+| Chat | yes | only with a transcription model | 404 | 404 | 404 |
+| Speech-to-text (Whisper) | 404 | yes | 404 | 404 | 404 |
+| Text-to-speech (Supertonic 3) | 404 | 404 | yes | 404 | 404 |
+| Embedding (Qwen3-Embedding) | 404 | 404 | 404 | yes | 404 |
+| Reranking (Qwen3-Reranker) | 404 | 404 | 404 | 404 | yes |
+
+Chat models, embedders, and rerankers of the Qwen3 family have the same
+`config.json`. A checkpoint is an embedder when its `modules.json` lists a pooling
+module, and a reranker when `modules.json` lists `LogitScore` or its chat template
+reads `query` and `document` messages. A checkpoint with none of these files is
+served as a chat model, which includes some quantized conversions of
+Qwen3-Embedding.
 
 A 404 from these endpoints means the instance is running the wrong kind of
 model. While the kind is still unknown, right after startup, an endpoint that
-might be served returns 503 instead. A speech model is served alone: combining
-it with `transcription_model`, `vlm_model`, or `drafter` fails at startup.
+might be served returns 503 instead. A speech, embedding, or reranking model is
+served alone: combining it with `transcription_model`, `vlm_model`, or `drafter` fails at startup.
 
 ## Error Responses
 
@@ -519,13 +613,13 @@ it with `transcription_model`, `vlm_model`, or `drafter` fails at startup.
 | 404 | `ENDPOINT_NOT_SERVED` | The instance's model does not provide this endpoint |
 | 404 | `TRANSCRIPTION_NOT_CONFIGURED` | Audio endpoint called on a chat instance without a transcription model |
 | 413 | `AUDIO_TOO_LARGE` | Audio upload exceeds `limits.max_audio_bytes` |
-| 413 | `REQUEST_TOO_LARGE` | The body of a speech request exceeds 1 MiB |
+| 413 | `REQUEST_TOO_LARGE` | The body of a speech request exceeds 1 MiB, or that of an embedding or rerank request 16 MiB |
 | 429 | `QUEUE_FULL` | Max pending requests exceeded |
 | 429 | `QUEUE_TIMEOUT` | Queue wait exceeded `request_timeout_seconds` |
 | 503 | `MODEL_NOT_READY` | Model not yet loaded or warming up |
 | 503 | `MODEL_LOAD_FAILED` | Worker failed to load the model |
 | 500 | `INTERNAL_ERROR` | Unexpected server or protocol error |
-| 502 | `MODEL_FAILED` | The model of a speech instance failed on this request |
+| 502 | `MODEL_FAILED` | The model of a speech, embedding, or reranking instance failed on this request |
 
 Error body:
 

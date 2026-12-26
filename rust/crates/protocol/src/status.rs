@@ -37,6 +37,10 @@ pub enum ModelKind {
     SpeechToText,
     /// Text-to-speech.
     TextToSpeech,
+    /// Text embeddings.
+    Embedding,
+    /// Query-document relevance scoring.
+    Rerank,
 }
 
 /// Error metadata for a model lifecycle transition.

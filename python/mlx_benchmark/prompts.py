@@ -7,7 +7,7 @@ import random
 from dataclasses import dataclass
 from typing import Any
 
-from mlx_benchmark import mail_assistant, speech
+from mlx_benchmark import mail_assistant, retrieval, speech
 
 _WORDS = (
     "amber",
@@ -42,6 +42,7 @@ class Prompt:
     system: str | None = None
     audio: bytes | None = None
     audio_seconds: float | None = None
+    texts: tuple[str, ...] = ()
 
 
 def prompt_messages(prompt: Prompt) -> list[dict[str, str]]:
@@ -193,6 +194,28 @@ def _generate_group(
                     text=text,
                     sha256=_digest(text, system),
                     system=system,
+                )
+            )
+            continue
+        if kind == retrieval.PROMPT_KIND:
+            texts = retrieval.batch_texts(
+                rng,
+                _WORDS,
+                marker=f"mlx-air {material} {index}",
+                count=int(definition["texts"]),
+                shortest_tokens=int(definition["shortest_tokens"]),
+                longest_tokens=target_tokens,
+                query_tokens=int(definition.get("query_tokens", 0)),
+            )
+            prompts.append(
+                Prompt(
+                    group=name,
+                    name=f"{name}-{index:04d}",
+                    index=index,
+                    target_tokens=target_tokens,
+                    text="",
+                    sha256=retrieval.batch_digest(texts),
+                    texts=texts,
                 )
             )
             continue

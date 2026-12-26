@@ -10,13 +10,13 @@ pub use events::{
     encode_worker_event, encode_worker_message, GatewayCommand, WorkerEvent, WorkerMessage,
 };
 pub use request::{
-    AudioTask, ChatCompletionRequest, ChatMessage, ContentPart, FunctionCall, HealthCheck,
-    ImageUrl, MessageContent, MessageRole, SpeechFormat, SpeechRequest, ToolCall, ToolKind,
-    TranscriptionRequest,
+    AudioTask, ChatCompletionRequest, ChatMessage, ContentPart, EmbeddingRequest, FunctionCall,
+    HealthCheck, ImageUrl, MessageContent, MessageRole, RerankRequest, SpeechFormat, SpeechRequest,
+    ToolCall, ToolKind, TranscriptionRequest,
 };
 pub use response::{
-    BenchmarkResetState, ChatCompletionDelta, ChatCompletionResponse, SchedulerMetricsEvent,
-    SpeechResponse, ToolCallDelta, TranscriptionResponse, TranscriptionSegment, TranscriptionWord,
-    WorkerError, WorkerReady,
+    BenchmarkResetState, ChatCompletionDelta, ChatCompletionResponse, EmbeddingResponse,
+    RerankResponse, SchedulerMetricsEvent, SpeechResponse, ToolCallDelta, TranscriptionResponse,
+    TranscriptionSegment, TranscriptionWord, WorkerError, WorkerReady,
 };
 pub use status::{ModelError, ModelKind, ModelLoadProgress, ModelState, ModelStatus, ModelSummary};

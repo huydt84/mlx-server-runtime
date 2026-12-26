@@ -83,6 +83,38 @@ count = 2
 target_tokens = 540
 pause_ms = 700
 
+# Text batches for embedding and reranking. Each prompt holds `texts` texts
+# whose lengths spread logarithmically from `shortest_tokens` to
+# `target_tokens`; `query_tokens` adds the query a reranker scores them against.
+[prompts.code_chunks]
+kind = "text-batch"
+count = 4
+texts = 64
+shortest_tokens = 64
+target_tokens = 2048
+
+[prompts.single_chunk]
+kind = "text-batch"
+count = 128
+texts = 1
+shortest_tokens = 256
+target_tokens = 256
+
+[prompts.search_query]
+kind = "text-batch"
+count = 32
+texts = 1
+shortest_tokens = 24
+target_tokens = 24
+
+[prompts.rag_passages]
+kind = "text-batch"
+count = 6
+texts = 64
+shortest_tokens = 256
+target_tokens = 512
+query_tokens = 24
+
 # `tokenizer` defaults to `checkpoint`; `revision` defaults to the revision
 # the server reports at readiness. `cold_cache_allowance_tokens` (default 0) is
 # how many cached tokens a cold-cache request may reuse from a chat-template
@@ -131,6 +163,13 @@ checkpoint = "FermionResearch/Neutrino-2"
 # Standalone Whisper speech-to-text instance.
 [models.transcription]
 checkpoint = "mlx-community/whisper-large-v3-turbo-asr-fp16"
+
+# Standalone text embedding and reranking instances.
+[models.embedding]
+checkpoint = "mlx-community/Qwen3-Embedding-0.6B-bf16"
+
+[models.reranker]
+checkpoint = "mlx-community/Qwen3-Reranker-0.6B-4bit"
 
 # These configurations pin the KV pool and the prefix-cache entry limit so
 # their results stay comparable across versions; native-mlx's own defaults size
@@ -196,6 +235,10 @@ environment = { MLX_RUNTIME_CONTINUOUS_BATCHING = "1" }
 # longer than 30 s into batched chunks), sequential 30 s windows without voice
 # activity detection, and the default with 8-bit weights.
 [runtime_configurations.transcription_default]
+backend = "native-mlx"
+environment = {}
+
+[runtime_configurations.retrieval_default]
 backend = "native-mlx"
 environment = {}
 
@@ -367,6 +410,53 @@ requests_per_trial = 6
 cache_state = "cold"
 primary_metric = "end_to_end_latency"
 
+# `endpoint = "embeddings"` and `endpoint = "rerank"` send one text batch per
+# request. Only end_to_end_latency, input_tokens_per_second, and
+# requests_per_second apply; output_tokens is unused.
+[workloads.embed_codebase_mixed]
+endpoint = "embeddings"
+prompt_group = "code_chunks"
+output_tokens = 1
+streaming = false
+load_mode = "sequential"
+concurrency = 1
+requests_per_trial = 2
+cache_state = "cold"
+primary_metric = "input_tokens_per_second"
+
+[workloads.embed_query_c1]
+endpoint = "embeddings"
+prompt_group = "search_query"
+output_tokens = 1
+streaming = false
+load_mode = "sequential"
+concurrency = 1
+requests_per_trial = 32
+cache_state = "cold"
+primary_metric = "end_to_end_latency"
+
+[workloads.embed_single_c16]
+endpoint = "embeddings"
+prompt_group = "single_chunk"
+output_tokens = 1
+streaming = false
+load_mode = "closed-loop"
+concurrency = 16
+requests_per_trial = 128
+cache_state = "cold"
+primary_metric = "requests_per_second"
+
+[workloads.rerank_rag_top64]
+endpoint = "rerank"
+prompt_group = "rag_passages"
+output_tokens = 1
+streaming = false
+load_mode = "sequential"
+concurrency = 1
+requests_per_trial = 3
+cache_state = "cold"
+primary_metric = "end_to_end_latency"
+
 [workloads.transcribe_long_c1]
 endpoint = "transcription"
 prompt_group = "speech_long"
@@ -403,6 +493,14 @@ workloads = ["cold_prefill_2k_c1", "shared_prefix_warm_c16", "cache_pressure_c4"
 [focuses.mail_assistant]
 models = ["mail"]
 workloads = ["mail_assistant_c1", "mail_assistant_c2"]
+
+[focuses.embedding]
+models = ["embedding"]
+workloads = ["embed_codebase_mixed", "embed_query_c1", "embed_single_c16"]
+
+[focuses.rerank]
+models = ["reranker"]
+workloads = ["rerank_rag_top64"]
 
 [focuses.transcription]
 models = ["transcription"]
@@ -534,6 +632,14 @@ trials = 2
 runtime_configurations = ["overlap"]
 diagnostics = []
 coverage = { hybrid_loyal_gguf = ["interactive_stream_c1", "decode_128_c1", "steady_short_c4", "cold_prefill_2k_c1"] }
+
+# Text embedding and reranking on standalone retrieval instances.
+[suites.retrieval]
+rounds = 2
+trials = 2
+runtime_configurations = ["retrieval_default"]
+diagnostics = []
+coverage = { embedding = ["embed_codebase_mixed", "embed_query_c1", "embed_single_c16"], reranker = ["rerank_rag_top64"] }
 
 # Whisper transcription across its serving modes.
 [suites.transcription]

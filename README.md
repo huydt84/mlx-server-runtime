@@ -86,6 +86,18 @@ curl http://127.0.0.1:8002/v1/audio/speech -H 'Content-Type: application/json' \
   -o hello.ogg
 ```
 
+Embedding and reranking for retrieval work the same way with a Qwen3 embedder or
+reranker, on `/v1/embeddings` and `/v1/rerank`:
+
+```bash
+~/.local/bin/mlx-air serve --model mlx-community/Qwen3-Embedding-0.6B-bf16 \
+  --port 8003 --detach --name embeddings
+~/.local/bin/mlx-air serve --model mlx-community/Qwen3-Reranker-0.6B-4bit \
+  --port 8004 --detach --name rerank
+curl http://127.0.0.1:8003/v1/embeddings -H 'Content-Type: application/json' \
+  -d '{"model": "mlx-community/Qwen3-Embedding-0.6B-bf16", "input": ["def add(a, b): return a + b"]}'
+```
+
 With `--detach --name NAME --port PORT` the command returns once the instance
 is ready. If the worker cannot start (for example the memory settings cannot
 hold the model), it stops the launchd service and reports the error right
@@ -143,6 +155,10 @@ curl -X POST http://127.0.0.1:8000/v1/chat/completions \
   checkpoint or a transcription model is configured.
 - `POST /v1/audio/speech` serves OpenAI-compatible text-to-speech when the main
   model is a Supertonic 3 checkpoint.
+- `POST /v1/embeddings` serves OpenAI-compatible text embeddings when the main
+  model is a Qwen3 embedder.
+- `POST /v1/rerank` serves Cohere- and Jina-compatible reranking when the main
+  model is a Qwen3 reranker.
 
 ## Telemetry
 

@@ -19,7 +19,7 @@ ModelState = Literal[
     "unloading",
 ]
 
-ModelKind = Literal["chat", "speech-to-text", "text-to-speech"]
+ModelKind = Literal["chat", "speech-to-text", "text-to-speech", "embedding", "rerank"]
 """What a model does, which decides the HTTP endpoints an instance serves."""
 
 SpeechFormat = Literal["opus", "wav"]
@@ -378,6 +378,89 @@ class SpeechResponse:
 
 
 @dataclass(frozen=True)
+class EmbeddingRequest:
+    """A text embedding request.
+
+    Attributes:
+        request_id: Gateway-assigned request identifier.
+        model: Embedding model requested by the client.
+        inputs: Texts to embed. Left out of ``repr`` so they cannot reach a
+            log or an error message.
+        dimensions: Leading components to keep; all when ``None``.
+    """
+
+    request_id: str
+    model: str
+    inputs: tuple[str, ...] = field(repr=False)
+    dimensions: int | None = None
+
+
+@dataclass(frozen=True)
+class EmbeddingResponse:
+    """The embeddings of one request.
+
+    Attributes:
+        request_id: Request identifier copied from the request.
+        model: Model that served the request.
+        embeddings: One vector per input: little-endian 32-bit floats, standard
+            base64 encoded.
+        prompt_tokens: Tokens the model read.
+        tokenize_latency_ms: Time spent turning text into tokens.
+        inference_latency_ms: Time from the first forward step to the last
+            result.
+    """
+
+    request_id: str
+    model: str
+    embeddings: tuple[str, ...] = field(repr=False)
+    prompt_tokens: int
+    tokenize_latency_ms: int | None = None
+    inference_latency_ms: int | None = None
+
+
+@dataclass(frozen=True)
+class RerankRequest:
+    """A request to score documents against one query.
+
+    Attributes:
+        request_id: Gateway-assigned request identifier.
+        model: Reranker model requested by the client.
+        query: Query every document is scored against, left out of ``repr``.
+        documents: Documents to score, left out of ``repr``.
+        instruction: Task description; the model's default when ``None``.
+    """
+
+    request_id: str
+    model: str
+    query: str = field(repr=False)
+    documents: tuple[str, ...] = field(repr=False)
+    instruction: str | None = field(default=None, repr=False)
+
+
+@dataclass(frozen=True)
+class RerankResponse:
+    """Relevance scores of one rerank request.
+
+    Attributes:
+        request_id: Request identifier copied from the request.
+        model: Model that served the request.
+        scores: One relevance probability per document, in request order.
+        prompt_tokens: Tokens of every query-document prompt, counting a shared
+            prefix once per document.
+        tokenize_latency_ms: Time spent turning text into tokens.
+        inference_latency_ms: Time from the first forward step to the last
+            result.
+    """
+
+    request_id: str
+    model: str
+    scores: tuple[float, ...]
+    prompt_tokens: int
+    tokenize_latency_ms: int | None = None
+    inference_latency_ms: int | None = None
+
+
+@dataclass(frozen=True)
 class WorkerCommandError:
     """A worker-side request failure."""
 
@@ -681,6 +764,8 @@ def decode_command(
     | BenchmarkResetRequest
     | TranscriptionRequest
     | SpeechRequest
+    | EmbeddingRequest
+    | RerankRequest
     | None
 ):
     """Decode a gateway command."""
@@ -714,6 +799,23 @@ def decode_command(
             voice=request["voice"],
             language=request.get("language"),
             response_format=response_format,
+        )
+    if payload.get("type") == "embedding":
+        request = payload["request"]
+        return EmbeddingRequest(
+            request_id=request["request_id"],
+            model=request["model"],
+            inputs=tuple(request["inputs"]),
+            dimensions=request.get("dimensions"),
+        )
+    if payload.get("type") == "rerank":
+        request = payload["request"]
+        return RerankRequest(
+            request_id=request["request_id"],
+            model=request["model"],
+            query=request["query"],
+            documents=tuple(request["documents"]),
+            instruction=request.get("instruction"),
         )
     if payload.get("type") != "chat_completion":
         if payload.get("type") == "cancel_request":
@@ -752,6 +854,8 @@ def encode_event(
         | BenchmarkResetState
         | TranscriptionResponse
         | SpeechResponse
+        | EmbeddingResponse
+        | RerankResponse
     ),
 ) -> bytes:
     """Encode a worker event."""
@@ -883,6 +987,10 @@ def encode_event(
         payload = {"type": "transcription", "response": response}
     elif isinstance(event, SpeechResponse):
         payload = {"type": "speech", "response": asdict(event)}
+    elif isinstance(event, EmbeddingResponse):
+        payload = {"type": "embedding", "response": asdict(event)}
+    elif isinstance(event, RerankResponse):
+        payload = {"type": "rerank", "response": asdict(event)}
     else:
         payload = {
             "type": "benchmark_reset",
@@ -902,6 +1010,8 @@ def decode_event(
     | BenchmarkResetState
     | TranscriptionResponse
     | SpeechResponse
+    | EmbeddingResponse
+    | RerankResponse
     | None
 ):
     """Decode a worker event."""
@@ -929,6 +1039,14 @@ def decode_event(
         )
     if payload.get("type") == "speech":
         return SpeechResponse(**payload["response"])
+    if payload.get("type") == "embedding":
+        response = payload["response"]
+        return EmbeddingResponse(
+            **{**response, "embeddings": tuple(response["embeddings"])}
+        )
+    if payload.get("type") == "rerank":
+        response = payload["response"]
+        return RerankResponse(**{**response, "scores": tuple(response["scores"])})
     if payload.get("type") == "chat_completion":
         response = payload["response"]
         return ChatCompletionResponse(

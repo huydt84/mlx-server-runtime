@@ -485,3 +485,43 @@ pub struct SpeechResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio_encode_latency_ms: Option<u32>,
 }
+
+/// Embeddings of one request.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EmbeddingResponse {
+    /// Request identifier copied from the request.
+    pub request_id: String,
+    /// Model that served the request.
+    pub model: String,
+    /// One vector per input: little-endian 32-bit floats, standard base64
+    /// encoded.
+    pub embeddings: Vec<String>,
+    /// Tokens the model read.
+    pub prompt_tokens: u32,
+    /// Time spent turning text into tokens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokenize_latency_ms: Option<u32>,
+    /// Time from the first forward step to the last result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inference_latency_ms: Option<u32>,
+}
+
+/// Relevance scores of one rerank request.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RerankResponse {
+    /// Request identifier copied from the request.
+    pub request_id: String,
+    /// Model that served the request.
+    pub model: String,
+    /// One relevance probability per document, in request order.
+    pub scores: Vec<f64>,
+    /// Tokens of every query-document prompt, counting a shared prefix once
+    /// per document.
+    pub prompt_tokens: u32,
+    /// Time spent turning text into tokens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokenize_latency_ms: Option<u32>,
+    /// Time from the first forward step to the last result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inference_latency_ms: Option<u32>,
+}

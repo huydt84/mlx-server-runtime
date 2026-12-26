@@ -5,14 +5,15 @@ use crate::supervisor::RuntimeState;
 use crate::telemetry::RequestTracker;
 use mlx_runtime_protocol::{
     AudioTask, BenchmarkResetState, ChatCompletionDelta, ChatCompletionRequest,
-    ChatCompletionResponse, ChatMessage, ContentPart, MessageContent, MessageRole, ModelKind,
-    ModelState, ModelStatus, SpeechRequest, SpeechResponse, TranscriptionRequest,
-    TranscriptionResponse,
+    ChatCompletionResponse, ChatMessage, ContentPart, EmbeddingRequest, EmbeddingResponse,
+    MessageContent, MessageRole, ModelKind, ModelState, ModelStatus, RerankRequest, RerankResponse,
+    SpeechRequest, SpeechResponse, TranscriptionRequest, TranscriptionResponse,
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -62,6 +63,20 @@ pub trait ChatCompletionService: Send + Sync {
         ))
     }
 
+    /// Embed the texts of one request.
+    fn embed(&self, _request: EmbeddingRequest) -> Result<EmbeddingResponse, GatewayError> {
+        Err(GatewayError::Protocol(
+            "embedding is unavailable".to_string(),
+        ))
+    }
+
+    /// Score documents against one query.
+    fn rerank(&self, _request: RerankRequest) -> Result<RerankResponse, GatewayError> {
+        Err(GatewayError::Protocol(
+            "reranking is unavailable".to_string(),
+        ))
+    }
+
     /// Reset idle worker state for an authorized benchmark process.
     fn benchmark_reset(
         &self,
@@ -105,6 +120,14 @@ impl<T: ChatCompletionService + ?Sized> ChatCompletionService for Arc<T> {
         (**self).synthesize(request)
     }
 
+    fn embed(&self, request: EmbeddingRequest) -> Result<EmbeddingResponse, GatewayError> {
+        (**self).embed(request)
+    }
+
+    fn rerank(&self, request: RerankRequest) -> Result<RerankResponse, GatewayError> {
+        (**self).rerank(request)
+    }
+
     fn benchmark_reset(
         &self,
         clear_cache: bool,
@@ -143,6 +166,14 @@ impl ChatCompletionService for crate::ipc::WorkerClient {
 
     fn synthesize(&self, request: SpeechRequest) -> Result<SpeechResponse, GatewayError> {
         crate::ipc::WorkerClient::synthesize(self, request)
+    }
+
+    fn embed(&self, request: EmbeddingRequest) -> Result<EmbeddingResponse, GatewayError> {
+        crate::ipc::WorkerClient::embed(self, request)
+    }
+
+    fn rerank(&self, request: RerankRequest) -> Result<RerankResponse, GatewayError> {
+        crate::ipc::WorkerClient::rerank(self, request)
     }
 
     fn benchmark_reset(
@@ -353,7 +384,7 @@ impl HttpServer {
                 }
                 Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
                     reap_finished_connections(&mut connections);
-                    thread::sleep(Duration::from_millis(20));
+                    wait_for_connection(&self.listener, Duration::from_millis(20));
                 }
                 Err(err) => return Err(GatewayError::Io(err)),
             }
@@ -366,6 +397,20 @@ impl HttpServer {
     #[cfg(test)]
     fn local_addr(&self) -> std::net::SocketAddr {
         self.listener.local_addr().unwrap()
+    }
+}
+
+/// Blocks until a client connects, at most for `timeout`.
+fn wait_for_connection(listener: &TcpListener, timeout: Duration) {
+    let mut watched = libc::pollfd {
+        fd: listener.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: `watched` is one valid entry and `listener` keeps its descriptor open.
+    let result = unsafe { libc::poll(&mut watched, 1, timeout.as_millis() as libc::c_int) };
+    if result < 0 {
+        thread::sleep(timeout);
     }
 }
 
@@ -406,8 +451,14 @@ fn handle_connection(mut stream: TcpStream, state: AppState) -> Result<(), Gatew
         .unwrap_or(0);
     let audio_task = crate::audio::audio_route(&request_line);
     let is_speech = crate::speech::is_speech_route(&request_line);
+    let retrieval = RetrievalTask::from_request_line(&request_line);
+    let max_text_body = if is_speech {
+        Some(crate::speech::MAX_SPEECH_BODY_BYTES)
+    } else {
+        retrieval.map(|_| MAX_RETRIEVAL_BODY_BYTES)
+    };
     if let Some(response) =
-        oversized_upload_response(audio_task, is_speech, content_length, &state.limits)
+        oversized_upload_response(audio_task, max_text_body, content_length, &state.limits)
     {
         write_response(
             &mut &stream,
@@ -478,6 +529,20 @@ fn handle_connection(mut stream: TcpStream, state: AppState) -> Result<(), Gatew
         };
     }
 
+    if let Some(task) = retrieval {
+        let disconnect_monitor = DisconnectMonitor::start(stream.try_clone()?)?;
+        let response =
+            handle_retrieval_request(task, &body, &state, Some(disconnect_monitor.disconnected()));
+        drop(disconnect_monitor);
+        write_response(
+            &mut stream,
+            &response.status,
+            response.content_type,
+            &response.body,
+        )?;
+        return Ok(());
+    }
+
     let response = response_for_request(&request_line, &body, &state);
     write_response(
         &mut stream,
@@ -491,7 +556,7 @@ fn handle_connection(mut stream: TcpStream, state: AppState) -> Result<(), Gatew
 /// Rejects an upload from its declared length, before any of it is read.
 fn oversized_upload_response(
     audio_task: Option<AudioTask>,
-    is_speech: bool,
+    max_text_body: Option<usize>,
     content_length: usize,
     limits: &crate::config::RequestLimits,
 ) -> Option<HttpResponse> {
@@ -506,17 +571,14 @@ fn oversized_upload_response(
             &error.message,
         ));
     }
-    if is_speech && content_length > crate::speech::MAX_SPEECH_BODY_BYTES {
-        return Some(json_error_response(
+    match max_text_body {
+        Some(maximum) if content_length > maximum => Some(json_error_response(
             "413 Payload Too Large",
             "REQUEST_TOO_LARGE",
-            &format!(
-                "request body exceeds the maximum size of {} bytes",
-                crate::speech::MAX_SPEECH_BODY_BYTES
-            ),
-        ));
+            &format!("request body exceeds the maximum size of {maximum} bytes"),
+        )),
+        _ => None,
     }
-    None
 }
 
 /// Reads and drops the rest of a rejected upload. Closing a socket with unread
@@ -1179,6 +1241,8 @@ enum ModelEndpoint {
     Chat,
     Transcription,
     Speech,
+    Embeddings,
+    Rerank,
 }
 
 /// Checks that the loaded model serves `endpoint` and returns the main model's
@@ -1206,7 +1270,9 @@ fn require_endpoint(
     match (kind, endpoint) {
         (ModelKind::Chat, ModelEndpoint::Chat)
         | (ModelKind::SpeechToText, ModelEndpoint::Transcription)
-        | (ModelKind::TextToSpeech, ModelEndpoint::Speech) => Ok(status),
+        | (ModelKind::TextToSpeech, ModelEndpoint::Speech)
+        | (ModelKind::Embedding, ModelEndpoint::Embeddings)
+        | (ModelKind::Rerank, ModelEndpoint::Rerank) => Ok(status),
         (ModelKind::Chat, ModelEndpoint::Transcription) if state.transcription_model.is_some() => {
             Ok(status)
         }
@@ -1224,6 +1290,8 @@ fn require_endpoint(
                     ModelKind::Chat => "chat",
                     ModelKind::SpeechToText => "speech-to-text",
                     ModelKind::TextToSpeech => "text-to-speech",
+                    ModelKind::Embedding => "embedding",
+                    ModelKind::Rerank => "rerank",
                 }
             ),
         )),
@@ -1231,15 +1299,16 @@ fn require_endpoint(
 }
 
 /// Waits for an execution slot and returns it with the time spent waiting.
-fn admit_audio_request(
+fn admit_standalone_request(
     state: &AppState,
+    modality: &str,
     disconnected: Option<&AtomicBool>,
 ) -> Result<(RequestPermit, u64), HttpResponse> {
     let queue_started_at = Instant::now();
     match state.admission.acquire_until(disconnected) {
         Ok(Some(permit)) => {
             let queue_time_ms = queue_started_at.elapsed().as_millis() as u64;
-            record_gateway_queue_wait(&state.runtime, "audio", queue_time_ms);
+            record_gateway_queue_wait(&state.runtime, modality, queue_time_ms);
             Ok((permit, queue_time_ms))
         }
         Ok(None) => Err(HttpResponse {
@@ -1256,7 +1325,7 @@ fn admit_audio_request(
     }
 }
 
-fn audio_backend(state: &AppState) -> Option<Arc<dyn ChatCompletionService>> {
+fn standalone_backend(state: &AppState) -> Option<Arc<dyn ChatCompletionService>> {
     if let Some(backend) = &state.test_backend {
         return Some(backend.clone());
     }
@@ -1266,8 +1335,8 @@ fn audio_backend(state: &AppState) -> Option<Arc<dyn ChatCompletionService>> {
         .map(|client| client.clone() as Arc<dyn ChatCompletionService>)
 }
 
-/// Maps a worker failure of an instance whose only model is a speech model.
-fn speech_model_error_response(err: &GatewayError) -> HttpResponse {
+/// Maps a worker failure of an instance whose only model is not a chat model.
+fn standalone_model_error_response(err: &GatewayError) -> HttpResponse {
     match err {
         GatewayError::Protocol(message) => {
             json_error_response("502 Bad Gateway", "MODEL_FAILED", message)
@@ -1324,10 +1393,11 @@ fn handle_audio_request(
         return not_ready_error(&status);
     }
 
-    let (_permit, queue_time_ms) = match admit_audio_request(state, disconnected.as_deref()) {
-        Ok(admitted) => admitted,
-        Err(response) => return response,
-    };
+    let (_permit, queue_time_ms) =
+        match admit_standalone_request(state, "audio", disconnected.as_deref()) {
+            Ok(admitted) => admitted,
+            Err(response) => return response,
+        };
     let request_tracker = RequestTracker::new(
         state.runtime.metrics.clone(),
         audio_request.request.request_id.clone(),
@@ -1338,7 +1408,7 @@ fn handle_audio_request(
         false,
         0,
     );
-    let Some(backend) = audio_backend(state) else {
+    let Some(backend) = standalone_backend(state) else {
         request_tracker.finish(0, 0, None, false, Some("backend unavailable".to_string()));
         return not_ready_error(&status);
     };
@@ -1367,7 +1437,7 @@ fn handle_audio_request(
         Err(err) => {
             request_tracker.finish(0, 0, None, cancelled, Some(err.to_string()));
             if is_standalone {
-                speech_model_error_response(&err)
+                standalone_model_error_response(&err)
             } else {
                 gateway_error_response(&err)
             }
@@ -1397,7 +1467,8 @@ fn handle_speech_request(
         return Err(not_ready_error(&status));
     }
 
-    let (_permit, queue_time_ms) = admit_audio_request(state, disconnected.as_deref())?;
+    let (_permit, queue_time_ms) =
+        admit_standalone_request(state, "audio", disconnected.as_deref())?;
     let request_tracker = RequestTracker::new(
         state.runtime.metrics.clone(),
         request.request_id.clone(),
@@ -1408,7 +1479,7 @@ fn handle_speech_request(
         false,
         0,
     );
-    let Some(backend) = audio_backend(state) else {
+    let Some(backend) = standalone_backend(state) else {
         request_tracker.finish(0, 0, None, false, Some("backend unavailable".to_string()));
         return Err(not_ready_error(&status));
     };
@@ -1435,7 +1506,170 @@ fn handle_speech_request(
         }
         Err(err) => {
             request_tracker.finish(0, 0, None, cancelled, Some(err.to_string()));
-            Err(speech_model_error_response(&err))
+            Err(standalone_model_error_response(&err))
+        }
+    }
+}
+
+/// Largest accepted body of an embedding or rerank request.
+const MAX_RETRIEVAL_BODY_BYTES: usize = 16 * 1024 * 1024;
+
+/// A request that reads texts and returns numbers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RetrievalTask {
+    Embed,
+    Rerank,
+}
+
+impl RetrievalTask {
+    fn from_request_line(request_line: &str) -> Option<Self> {
+        if crate::embeddings::is_embeddings_route(request_line) {
+            Some(Self::Embed)
+        } else if crate::rerank::is_rerank_route(request_line) {
+            Some(Self::Rerank)
+        } else {
+            None
+        }
+    }
+}
+
+fn handle_retrieval_request(
+    task: RetrievalTask,
+    body: &[u8],
+    state: &AppState,
+    disconnected: Option<Arc<AtomicBool>>,
+) -> HttpResponse {
+    match task {
+        RetrievalTask::Embed => embed_texts(body, state, disconnected),
+        RetrievalTask::Rerank => rerank_documents(body, state, disconnected),
+    }
+    .map_or_else(
+        |response| response,
+        |body| HttpResponse {
+            status: "200 OK".to_string(),
+            content_type: "application/json",
+            body,
+        },
+    )
+}
+
+fn embed_texts(
+    body: &[u8],
+    state: &AppState,
+    disconnected: Option<Arc<AtomicBool>>,
+) -> Result<String, HttpResponse> {
+    let status = require_endpoint(ModelEndpoint::Embeddings, state)?;
+    let (request, format) = crate::embeddings::parse_embedding_request(body)
+        .map_err(|message| json_error_response("400 Bad Request", "INVALID_REQUEST", &message))?;
+    let expected = request.inputs.len();
+    let (model, request_id) = (request.model.clone(), request.request_id.clone());
+    run_retrieval(
+        &model,
+        &request_id,
+        &status,
+        state,
+        disconnected,
+        |backend| {
+            let response = backend.embed(request)?;
+            crate::embeddings::render_embeddings(&response, format, expected)
+                .map(|body| (body, response.prompt_tokens))
+                .ok_or_else(|| {
+                    GatewayError::Protocol("worker returned malformed vectors".to_string())
+                })
+        },
+    )
+}
+
+fn rerank_documents(
+    body: &[u8],
+    state: &AppState,
+    disconnected: Option<Arc<AtomicBool>>,
+) -> Result<String, HttpResponse> {
+    let status = require_endpoint(ModelEndpoint::Rerank, state)?;
+    let (request, options) = crate::rerank::parse_rerank_request(body)
+        .map_err(|message| json_error_response("400 Bad Request", "INVALID_REQUEST", &message))?;
+    let documents = request.documents.clone();
+    let (model, request_id) = (request.model.clone(), request.request_id.clone());
+    run_retrieval(
+        &model,
+        &request_id,
+        &status,
+        state,
+        disconnected,
+        |backend| {
+            let response = backend.rerank(request)?;
+            crate::rerank::render_ranking(&response, &documents, options)
+                .map(|body| (body, response.prompt_tokens))
+                .ok_or_else(|| {
+                    GatewayError::Protocol("worker returned malformed scores".to_string())
+                })
+        },
+    )
+}
+
+/// Admits one validated retrieval request, runs it, and returns its body.
+/// `run` returns the body and the number of tokens the model read.
+fn run_retrieval(
+    model: &str,
+    request_id: &str,
+    status: &ModelStatus,
+    state: &AppState,
+    disconnected: Option<Arc<AtomicBool>>,
+    run: impl FnOnce(&dyn ChatCompletionService) -> Result<(String, u32), GatewayError>,
+) -> Result<String, HttpResponse> {
+    if model != state.model {
+        return Err(json_error_response(
+            "400 Bad Request",
+            "INVALID_REQUEST",
+            &format!(
+                "requested model does not match the configured model '{}'",
+                state.model
+            ),
+        ));
+    }
+    if !status.ready {
+        return Err(not_ready_error(status));
+    }
+    let (_permit, queue_time_ms) =
+        admit_standalone_request(state, "text", disconnected.as_deref())?;
+    let request_tracker = RequestTracker::new(
+        state.runtime.metrics.clone(),
+        request_id.to_string(),
+        model.to_string(),
+        0,
+        false,
+        queue_time_ms,
+        false,
+        0,
+    );
+    let Some(backend) = standalone_backend(state) else {
+        request_tracker.finish(0, 0, None, false, Some("backend unavailable".to_string()));
+        return Err(not_ready_error(status));
+    };
+    let cancel_on_disconnect = DisconnectCancellation::start(
+        disconnected.clone(),
+        backend.clone(),
+        request_id.to_string(),
+    );
+    let result = run(backend.as_ref());
+    drop(cancel_on_disconnect);
+    let cancelled = disconnected
+        .as_ref()
+        .is_some_and(|flag| flag.load(Ordering::Relaxed));
+    match result {
+        Ok((body, prompt_tokens)) => {
+            request_tracker.finish(
+                u64::from(prompt_tokens),
+                0,
+                Some("stop".to_string()),
+                cancelled,
+                None,
+            );
+            Ok(body)
+        }
+        Err(err) => {
+            request_tracker.finish(0, 0, None, cancelled, Some(err.to_string()));
+            Err(standalone_model_error_response(&err))
         }
     }
 }
@@ -1911,7 +2145,13 @@ fn gateway_error_response(err: &GatewayError) -> HttpResponse {
     }
 }
 
+/// Watches for the client closing its connection while a request runs.
+///
+/// Dropping it closes the read side, which ends a blocked `peek` at once, so
+/// the response does not wait for the poll interval. A connection carries one
+/// request, so nothing is read from it afterwards.
 struct DisconnectMonitor {
+    stream: TcpStream,
     disconnected: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     handle: Option<thread::JoinHandle<()>>,
@@ -1920,6 +2160,7 @@ struct DisconnectMonitor {
 impl DisconnectMonitor {
     fn start(stream: TcpStream) -> Result<Self, GatewayError> {
         stream.set_read_timeout(Some(Duration::from_millis(50)))?;
+        let watched = stream.try_clone()?;
         let disconnected = Arc::new(AtomicBool::new(false));
         let stop = Arc::new(AtomicBool::new(false));
         let watch_disconnected = disconnected.clone();
@@ -1927,12 +2168,13 @@ impl DisconnectMonitor {
         let handle = thread::spawn(move || {
             let mut probe = [0_u8; 1];
             while !watch_stop.load(Ordering::Relaxed) {
-                match stream.peek(&mut probe) {
+                match watched.peek(&mut probe) {
                     Ok(0) => {
-                        watch_disconnected.store(true, Ordering::Relaxed);
+                        let closed_by_client = !watch_stop.load(Ordering::Acquire);
+                        watch_disconnected.store(closed_by_client, Ordering::Relaxed);
                         break;
                     }
-                    Ok(_) => thread::sleep(Duration::from_millis(50)),
+                    Ok(_) => thread::park_timeout(Duration::from_millis(50)),
                     Err(err)
                         if matches!(
                             err.kind(),
@@ -1948,6 +2190,7 @@ impl DisconnectMonitor {
             }
         });
         Ok(Self {
+            stream,
             disconnected,
             stop,
             handle: Some(handle),
@@ -1961,8 +2204,10 @@ impl DisconnectMonitor {
 
 impl Drop for DisconnectMonitor {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+        self.stop.store(true, Ordering::Release);
+        let _ = self.stream.shutdown(std::net::Shutdown::Read);
         if let Some(handle) = self.handle.take() {
+            handle.thread().unpark();
             let _ = handle.join();
         }
     }
@@ -1988,7 +2233,7 @@ impl DisconnectCancellation {
                     let _ = backend.cancel(&request_id);
                     break;
                 }
-                thread::sleep(Duration::from_millis(10));
+                thread::park_timeout(Duration::from_millis(10));
             }
         });
         Some(Self {
@@ -2002,6 +2247,7 @@ impl Drop for DisconnectCancellation {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         if let Some(handle) = self.handle.take() {
+            handle.thread().unpark();
             let _ = handle.join();
         }
     }
@@ -4590,6 +4836,59 @@ mod tests {
     }
 
     #[test]
+    fn waiting_for_a_connection_ends_when_a_client_connects() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let started = Instant::now();
+        wait_for_connection(&listener, Duration::from_millis(30));
+        assert!(started.elapsed() >= Duration::from_millis(25));
+        assert!(listener.accept().is_err());
+
+        let address = listener.local_addr().unwrap();
+        let client = thread::spawn(move || TcpStream::connect(address).unwrap());
+        let started = Instant::now();
+        wait_for_connection(&listener, Duration::from_secs(10));
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(listener.accept().is_ok());
+        client.join().unwrap();
+    }
+
+    #[test]
+    fn disconnect_monitor_reports_a_closed_client_and_stops_without_waiting() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let mut time_to_stop = Duration::ZERO;
+        for _ in 0..10 {
+            let mut client = TcpStream::connect(address).unwrap();
+            let (mut server, _) = listener.accept().unwrap();
+            let monitor = DisconnectMonitor::start(server.try_clone().unwrap()).unwrap();
+            let disconnected = monitor.disconnected();
+            thread::sleep(Duration::from_millis(5));
+            let started = Instant::now();
+            drop(monitor);
+            time_to_stop += started.elapsed();
+            assert!(!disconnected.load(Ordering::Relaxed));
+            server.write_all(b"response").unwrap();
+            drop(server);
+            let mut received = String::new();
+            client.read_to_string(&mut received).unwrap();
+            assert_eq!(received, "response");
+        }
+        assert!(time_to_stop < Duration::from_millis(200));
+
+        let client = TcpStream::connect(address).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        let monitor = DisconnectMonitor::start(server).unwrap();
+        let disconnected = monitor.disconnected();
+        drop(client);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !disconnected.load(Ordering::Relaxed) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert!(disconnected.load(Ordering::Relaxed));
+    }
+
+    #[test]
     fn request_body_arriving_after_headers_still_gets_a_response() {
         let mut config = RuntimeConfig::default();
         config.server.port = 0;
@@ -5314,6 +5613,211 @@ mod tests {
         let response = handle_speech_request(&speech_body("test-model"), &state, None).unwrap_err();
         assert_eq!(response.status, "429 Too Many Requests");
         assert_eq!(error_body(&response)["type"], "rate_limit_error");
+    }
+
+    struct RetrievalService {
+        result: Result<Vec<f32>, GatewayError>,
+    }
+
+    impl RetrievalService {
+        fn values(&self) -> Result<&[f32], GatewayError> {
+            match &self.result {
+                Ok(values) => Ok(values),
+                Err(GatewayError::InvalidRequest(message)) => {
+                    Err(GatewayError::InvalidRequest(message.clone()))
+                }
+                Err(err) => Err(GatewayError::Protocol(err.to_string())),
+            }
+        }
+    }
+
+    impl ChatCompletionService for RetrievalService {
+        fn complete(
+            &self,
+            _request: ChatCompletionRequest,
+        ) -> Result<ChatCompletionResponse, GatewayError> {
+            Err(GatewayError::Protocol("chat is not used".to_string()))
+        }
+
+        fn embed(&self, request: EmbeddingRequest) -> Result<EmbeddingResponse, GatewayError> {
+            let bytes: Vec<u8> = self
+                .values()?
+                .iter()
+                .flat_map(|value| value.to_le_bytes())
+                .collect();
+            Ok(EmbeddingResponse {
+                embeddings: vec![crate::audio::base64_encode(&bytes); request.inputs.len()],
+                request_id: request.request_id,
+                model: request.model,
+                prompt_tokens: 5,
+                tokenize_latency_ms: None,
+                inference_latency_ms: None,
+            })
+        }
+
+        fn rerank(&self, request: RerankRequest) -> Result<RerankResponse, GatewayError> {
+            Ok(RerankResponse {
+                request_id: request.request_id,
+                model: request.model,
+                scores: self
+                    .values()?
+                    .iter()
+                    .map(|value| f64::from(*value))
+                    .collect(),
+                prompt_tokens: 5,
+                tokenize_latency_ms: None,
+                inference_latency_ms: None,
+            })
+        }
+    }
+
+    fn retrieval_body(task: RetrievalTask, model: &str) -> Vec<u8> {
+        match task {
+            RetrievalTask::Embed => json!({"model": model, "input": ["private a", "private b"]}),
+            RetrievalTask::Rerank => json!({
+                "model": model, "query": "private q", "documents": ["private a", "private b"]
+            }),
+        }
+        .to_string()
+        .into_bytes()
+    }
+
+    #[test]
+    fn retrieval_instances_serve_only_their_own_endpoint() {
+        let cases = [
+            (
+                ModelKind::Embedding,
+                RetrievalTask::Embed,
+                RetrievalTask::Rerank,
+            ),
+            (
+                ModelKind::Rerank,
+                RetrievalTask::Rerank,
+                RetrievalTask::Embed,
+            ),
+        ];
+        for (kind, served, refused) in cases {
+            let service = Arc::new(RetrievalService {
+                result: Ok(vec![0.25, 0.5]),
+            });
+            let state = state_with_kind(Some(kind), ModelState::Ready, service);
+            let response = handle_retrieval_request(
+                served,
+                &retrieval_body(served, "test-model"),
+                &state,
+                None,
+            );
+            assert_eq!(response.status, "200 OK", "{}", response.body);
+            let body: Value = serde_json::from_str(&response.body).unwrap();
+            assert_eq!(body["usage"]["total_tokens"], 5);
+            match served {
+                RetrievalTask::Embed => {
+                    assert_eq!(body["data"][1]["embedding"], json!([0.25, 0.5]));
+                }
+                RetrievalTask::Rerank => assert_eq!(body["results"][0]["index"], 1),
+            }
+
+            let response = handle_retrieval_request(
+                refused,
+                &retrieval_body(refused, "test-model"),
+                &state,
+                None,
+            );
+            assert_eq!(response.status, "404 Not Found");
+            assert_eq!(error_body(&response)["code"], "ENDPOINT_NOT_SERVED");
+            let chat = handle_chat_completion(b"{}", &state, None);
+            assert_eq!(chat.status, "404 Not Found");
+        }
+    }
+
+    #[test]
+    fn retrieval_failures_keep_the_texts_out_of_the_error() {
+        let failed = || Err(GatewayError::Protocol("forward failed".to_string()));
+        let invalid = || {
+            Err(GatewayError::InvalidRequest(
+                "input 0 is too long".to_string(),
+            ))
+        };
+        for (kind, task) in [
+            (ModelKind::Embedding, RetrievalTask::Embed),
+            (ModelKind::Rerank, RetrievalTask::Rerank),
+        ] {
+            let cases = [
+                (Some(kind), ModelState::Ready, "other", Ok(vec![1.0]), "400"),
+                (
+                    Some(kind),
+                    ModelState::Ready,
+                    "test-model",
+                    invalid(),
+                    "400",
+                ),
+                (Some(kind), ModelState::Ready, "test-model", failed(), "502"),
+                (
+                    Some(kind),
+                    ModelState::Ready,
+                    "test-model",
+                    Ok(vec![]),
+                    "502",
+                ),
+                (
+                    Some(kind),
+                    ModelState::LoadingWeights,
+                    "test-model",
+                    Ok(vec![1.0]),
+                    "503",
+                ),
+                (
+                    None,
+                    ModelState::LoadingWeights,
+                    "test-model",
+                    Ok(vec![1.0]),
+                    "503",
+                ),
+                (None, ModelState::Ready, "test-model", Ok(vec![1.0]), "404"),
+            ];
+            for (kind, model_state, model, result, status) in cases {
+                let service = Arc::new(RetrievalService { result });
+                let state = state_with_kind(kind, model_state, service);
+                let response =
+                    handle_retrieval_request(task, &retrieval_body(task, model), &state, None);
+                assert!(
+                    response.status.starts_with(status),
+                    "{}: {}",
+                    response.status,
+                    response.body
+                );
+                assert!(!response.body.contains("private"), "{}", response.body);
+            }
+        }
+    }
+
+    #[test]
+    fn retrieval_request_returns_429_when_the_queue_is_full() {
+        let service = Arc::new(RetrievalService {
+            result: Ok(vec![1.0]),
+        });
+        let mut state = state_with_kind(Some(ModelKind::Embedding), ModelState::Ready, service);
+        state.admission = Arc::new(RequestAdmission::new(0, 1, Duration::from_secs(1)));
+        let _permit = state
+            .admission
+            .acquire()
+            .unwrap_or_else(|response| panic!("{}", response.body));
+        let body = retrieval_body(RetrievalTask::Embed, "test-model");
+        let response = handle_retrieval_request(RetrievalTask::Embed, &body, &state, None);
+        assert_eq!(response.status, "429 Too Many Requests");
+    }
+
+    #[test]
+    fn oversized_retrieval_bodies_are_rejected_from_their_length() {
+        let limits = RuntimeConfig::default().limits;
+        let maximum = Some(MAX_RETRIEVAL_BODY_BYTES);
+        assert!(
+            oversized_upload_response(None, maximum, MAX_RETRIEVAL_BODY_BYTES, &limits).is_none()
+        );
+        let response =
+            oversized_upload_response(None, maximum, MAX_RETRIEVAL_BODY_BYTES + 1, &limits)
+                .unwrap();
+        assert_eq!(error_body(&response)["code"], "REQUEST_TOO_LARGE");
     }
 
     #[test]

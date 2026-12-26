@@ -3,8 +3,8 @@
 //!
 //! Error messages never repeat the input text, so they are safe to log.
 
+use crate::request_fields::{optional_string, parse_object, required_string};
 use mlx_runtime_protocol::{SpeechFormat, SpeechRequest, SpeechResponse};
-use serde_json::{Map, Value};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static SPEECH_REQUEST_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -30,17 +30,7 @@ pub(crate) fn is_speech_route(request_line: &str) -> bool {
 
 /// Validates the JSON body of a speech request and builds the worker request.
 pub(crate) fn parse_speech_request(body: &[u8]) -> Result<SpeechRequest, String> {
-    let payload: Value = serde_json::from_slice(body).map_err(|err| {
-        format!(
-            "request body is not valid JSON (line {}, column {})",
-            err.line(),
-            err.column()
-        )
-    })?;
-    let fields = payload
-        .as_object()
-        .ok_or("request body must be a JSON object")?;
-
+    let fields = &parse_object(body)?;
     let model = required_string(fields, "model")?;
     let input = required_string(fields, "input")?;
     let voice = required_string(fields, "voice")?;
@@ -70,23 +60,6 @@ pub(crate) fn parse_speech_request(body: &[u8]) -> Result<SpeechRequest, String>
     })
 }
 
-fn optional_string<'a>(
-    fields: &'a Map<String, Value>,
-    name: &str,
-) -> Result<Option<&'a str>, String> {
-    match fields.get(name) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(value)) if value.trim().is_empty() => Ok(None),
-        Some(Value::String(value)) => Ok(Some(value)),
-        Some(_) => Err(format!("field '{name}' must be a string")),
-    }
-}
-
-fn required_string<'a>(fields: &'a Map<String, Value>, name: &str) -> Result<&'a str, String> {
-    optional_string(fields, name)?
-        .ok_or_else(|| format!("field '{name}' is required and must not be empty"))
-}
-
 /// Decodes the worker's clip and names its content type.
 pub(crate) fn decode_clip(response: &SpeechResponse, format: SpeechFormat) -> Option<SpeechClip> {
     let audio = base64_decode(&response.audio_base64)?;
@@ -103,7 +76,7 @@ pub(crate) fn decode_clip(response: &SpeechResponse, format: SpeechFormat) -> Op
 }
 
 /// Decodes padded standard base64 (RFC 4648 section 4).
-fn base64_decode(encoded: &str) -> Option<Vec<u8>> {
+pub(crate) fn base64_decode(encoded: &str) -> Option<Vec<u8>> {
     let bytes = encoded.as_bytes();
     if !bytes.len().is_multiple_of(4) {
         return None;
@@ -144,7 +117,7 @@ fn base64_sextet(symbol: u8) -> Option<u8> {
 mod tests {
     use super::*;
     use crate::audio::base64_encode;
-    use serde_json::json;
+    use serde_json::{json, Value};
 
     fn parse(body: Value) -> Result<SpeechRequest, String> {
         parse_speech_request(body.to_string().as_bytes())
