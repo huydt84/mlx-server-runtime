@@ -250,6 +250,11 @@ When asked to merge a branch into `main`:
    `git merge --squash <branch>`, then commit the result on `main` as one
    commit with a message that summarizes the branch.
 3. Do not create `--no-ff` merge commits.
+4. When squashing, test the merged result before committing it on `main`. Use a
+   temporary worktree (`git worktree add --detach <dir> main`), run the squash
+   and the checks there, and remove it afterwards. Do not test in a
+   `git archive` export: `scripts/check_comments.py` lists files with
+   `git ls-files`, so its test fails outside a git checkout.
 
 Do not push `main` or delete the merged branch unless asked.
 
