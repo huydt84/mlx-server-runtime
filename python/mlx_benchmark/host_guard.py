@@ -282,7 +282,7 @@ class HostGuard:
                 f"{limits.min_cpu_speed_limit_percent}%)"
             )
 
-        swap_io_mib = _swap_io_delta_mib(baseline, current)
+        swap_io_mib = _swap_pressure_mib(baseline, current)
         swap_used_delta_mib = _swap_used_delta_mib(baseline, current)
         elapsed_seconds = _elapsed_seconds(baseline, current)
         if baseline is not None:
@@ -313,7 +313,7 @@ class HostGuard:
                 )
 
         if previous is not None:
-            interval_swap = _swap_io_delta_mib(previous, current)
+            interval_swap = _swap_pressure_mib(previous, current)
             interval_seconds = _elapsed_seconds(previous, current)
             if interval_swap is not None and interval_seconds > 0.0:
                 interval_rate = interval_swap / interval_seconds
@@ -393,9 +393,11 @@ class HostGuard:
             previous = current
 
 
-def _swap_io_delta_mib(
+def _swap_pressure_mib(
     before: HostSnapshot | None, after: HostSnapshot
 ) -> float | None:
+    """Return active swap pressure in MiB, ignoring pure swap-file reclamation."""
+
     if before is None:
         return None
     page_size = after.page_size_bytes or before.page_size_bytes
@@ -407,10 +409,12 @@ def _swap_io_delta_mib(
         or after.swapouts_pages is None
     ):
         return None
-    delta_pages = max(0, after.swapins_pages - before.swapins_pages) + max(
-        0, after.swapouts_pages - before.swapouts_pages
-    )
-    return round(delta_pages * page_size / _MIB, 2)
+    swapin_pages = max(0, after.swapins_pages - before.swapins_pages)
+    swapout_pages = max(0, after.swapouts_pages - before.swapouts_pages)
+    swap_used_delta = _swap_used_delta_mib(before, after)
+    if swapout_pages == 0 and (swap_used_delta is None or swap_used_delta <= 0.0):
+        return 0.0
+    return round((swapin_pages + swapout_pages) * page_size / _MIB, 2)
 
 
 def _swap_used_delta_mib(

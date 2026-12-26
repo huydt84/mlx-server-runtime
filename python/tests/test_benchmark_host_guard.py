@@ -134,6 +134,19 @@ def test_idle_preexisting_swap_is_clean_while_active_contention_triggers() -> No
     assert reason is not None and "swap I/O" in reason
     assert health["swap_io_mib"] == pytest.approx(93.75)
 
+    swap_reclaim = _snapshot(
+        t_sec=10.0,
+        load_1m=2.9,
+        memory_free_percent=41,
+        swap_used_mib=8192.0 - 136.0,
+        swapins_pages=1_000 + 7_632,
+        swapouts_pages=2_000,
+    )
+    reason, health = guard.evaluate(swap_reclaim, before)
+    assert reason is None
+    assert health["contended"] is False
+    assert health["swap_io_mib"] == 0.0
+
     swap_growth = _snapshot(t_sec=10.0, swap_used_mib=8192.0 + 256.0)
     reason, health = guard.evaluate(swap_growth, before)
     assert reason is not None and "swap usage grew" in reason
