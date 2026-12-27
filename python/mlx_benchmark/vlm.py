@@ -7,8 +7,7 @@ import hashlib
 import io
 import random
 from functools import lru_cache
-
-from PIL import Image, ImageDraw
+from typing import Any
 
 PROMPT_KIND = "image-chat"
 SCENE_KINDS = frozenset({"screenshot", "pdf"})
@@ -74,9 +73,9 @@ def build_image_chat_prompt(
     return text, (uri,), combined
 
 
-def _render_desktop_screenshot(
-    width: int, height: int, rng: random.Random
-) -> Image.Image:
+def _render_desktop_screenshot(width: int, height: int, rng: random.Random) -> Any:
+    from PIL import Image, ImageDraw
+
     bg = (242 + rng.randint(-6, 6), 245 + rng.randint(-6, 6), 250)
     image = Image.new("RGB", (width, height), bg)
     draw = ImageDraw.Draw(image)
@@ -137,7 +136,9 @@ def _render_desktop_screenshot(
     return image
 
 
-def _render_dense_pdf_page(width: int, height: int, rng: random.Random) -> Image.Image:
+def _render_dense_pdf_page(width: int, height: int, rng: random.Random) -> Any:
+    from PIL import Image, ImageDraw
+
     image = Image.new("RGB", (width, height), (255, 255, 255))
     draw = ImageDraw.Draw(image)
     margin = 48
