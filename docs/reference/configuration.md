@@ -93,6 +93,27 @@ pool; it keeps its own `mlx_lm` prompt cache. Removing this overload is
 tracked in [#8](https://github.com/huydt84/mlx-server-runtime/issues/8); see
 [ADR-0007](../adr/0007-worker-startup-failure-handling.md).
 
+### Image models
+
+An image model has no KV cache. `utilization` decides whether its text
+encoder, transformer, and autoencoder all stay loaded: they do when their weights
+plus 2 GiB of working memory fit. Otherwise each network is loaded for its stage
+and dropped afterwards, which adds the loading time to every request but draws
+the same image. The text features of the 16 most recent prompts are kept in both
+cases. A 2048x2048 image needs about 9 GiB of working memory.
+
+`MLX_RUNTIME_IMAGE_STEP_CACHE` can skip some passes of the transformer. Both
+methods change the image, so the default is `none`.
+
+| Value | Behavior |
+|-------|----------|
+| `none` | Every denoising step runs the transformer |
+| `teacache` | Reuse the last result until the transformer's input has changed by 20% |
+| `taylorseer` | Extrapolate every other result from the two before it |
+
+Asking for fewer `steps` saves the same time with a similar loss, so compare both
+before turning a cache on. Neither helps much at FLUX.2-klein's four steps.
+
 ## [telemetry]
 
 | Field | Type | Default | Description |

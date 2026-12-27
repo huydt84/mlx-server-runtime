@@ -6,6 +6,7 @@ import time
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
+from functools import partial
 from itertools import pairwise
 from pathlib import Path
 from typing import Any, ClassVar, Protocol
@@ -17,6 +18,7 @@ from . import flux2, z_image
 from .autoencoder import SPATIAL_SCALE, Autoencoder, load_autoencoder
 from .flow import resolution_shifted_sigmas, static_shifted_sigmas
 from .residency import CaptionCache, Component, fits_resident
+from .step_cache import create_step_cache
 from .text_encoder import TextEncoder, load_text_encoder
 
 MAX_CAPTION_TOKENS = 512
@@ -132,12 +134,14 @@ class _StagedPipeline[Transformer]:
         transformer: Component[Transformer],
         autoencoder: Component[Autoencoder],
         dtype: mx.Dtype,
+        step_cache: str = "none",
     ) -> None:
         self._tokenizer = tokenizer
         self._text_encoder = text_encoder
         self._transformer = transformer
         self._autoencoder = autoencoder
         self._dtype = dtype
+        self._step_cache = step_cache
         self._captions = CaptionCache()
 
     def generate(
@@ -223,6 +227,7 @@ class Flux2Pipeline(_StagedPipeline[flux2.Flux2Transformer]):
         *,
         budget_bytes: int | None = None,
         dtype: mx.Dtype = mx.bfloat16,
+        step_cache: str = "none",
     ) -> Flux2Pipeline:
         """Prepare a checkpoint folder; networks are loaded on first use.
 
@@ -230,6 +235,7 @@ class Flux2Pipeline(_StagedPipeline[flux2.Flux2Transformer]):
             checkpoint: Folder with one subfolder per component.
             budget_bytes: Memory the model may use, or ``None`` for no limit.
             dtype: Type to compute in. float32 is for comparing with a reference.
+            step_cache: One of ``step_cache.STEP_CACHES``.
         """
 
         resident = fits_resident(checkpoint, budget_bytes)
@@ -255,6 +261,7 @@ class Flux2Pipeline(_StagedPipeline[flux2.Flux2Transformer]):
                 resident=resident,
             ),
             dtype,
+            step_cache,
         )
 
     def _read_caption(self, encoder: TextEncoder, tokens: list[int]) -> mx.array:
@@ -303,13 +310,20 @@ class Flux2Pipeline(_StagedPipeline[flux2.Flux2Transformer]):
         latents = noise.reshape(1, -1, tokens).swapaxes(1, 2).astype(self._dtype)
         rotary = flux2.rotary_positions(caption.shape[1], job.grid, len(job.references))
         sigmas = resolution_shifted_sigmas(job.steps, tokens)
+        cache = create_step_cache(self._step_cache)
         for sigma, following in pairwise(sigmas):
             if should_cancel():
                 raise ImageCancelled
             image = latents
             if references is not None:
                 image = mx.concatenate([latents, references], axis=1)
-            flow = transformer(image, caption, transformer.condition(sigma), rotary)
+            condition = transformer.condition(sigma)
+            flow = cache.flow(
+                sigma,
+                last=following == sigmas[-1],
+                signal=partial(transformer.first_block_input, image, condition),
+                compute=partial(transformer, image, caption, condition, rotary),
+            )
             step = mx.array(following - sigma, latents.dtype)
             latents = latents + step * flow[:, :tokens]
             mx.eval(latents)
@@ -348,6 +362,7 @@ class ZImagePipeline(_StagedPipeline[z_image.ZImageTransformer]):
         *,
         budget_bytes: int | None = None,
         dtype: mx.Dtype = mx.bfloat16,
+        step_cache: str = "none",
     ) -> ZImagePipeline:
         """Prepare a checkpoint folder; networks are loaded on first use.
 
@@ -355,6 +370,7 @@ class ZImagePipeline(_StagedPipeline[z_image.ZImageTransformer]):
             checkpoint: Folder with one subfolder per component.
             budget_bytes: Memory the model may use, or ``None`` for no limit.
             dtype: Type to compute in. float32 is for comparing with a reference.
+            step_cache: One of ``step_cache.STEP_CACHES``.
         """
 
         resident = fits_resident(checkpoint, budget_bytes)
@@ -382,6 +398,7 @@ class ZImagePipeline(_StagedPipeline[z_image.ZImageTransformer]):
                 resident=resident,
             ),
             dtype,
+            step_cache,
         )
 
     def _read_caption(self, encoder: TextEncoder, tokens: list[int]) -> mx.array:
@@ -411,14 +428,17 @@ class ZImagePipeline(_StagedPipeline[z_image.ZImageTransformer]):
         refined = transformer.refine_caption(caption)
         rotary = z_image.rotary_positions(refined.shape[1], job.grid)
         sigmas = static_shifted_sigmas(job.steps, self.sigma_shift)
+        cache = create_step_cache(self._step_cache)
         for sigma, following in pairwise(sigmas):
             if should_cancel():
                 raise ImageCancelled
-            flow = transformer(
-                latents.astype(self._dtype),
-                refined,
-                transformer.embed_timestep(sigma),
-                rotary,
+            patches = latents.astype(self._dtype)
+            embedding = transformer.embed_timestep(sigma)
+            flow = cache.flow(
+                sigma,
+                last=following == sigmas[-1],
+                signal=partial(transformer.first_block_input, patches, embedding),
+                compute=partial(transformer, patches, refined, embedding, rotary),
             )
             latents = latents + (sigma - following) * flow
             mx.eval(latents, refined)

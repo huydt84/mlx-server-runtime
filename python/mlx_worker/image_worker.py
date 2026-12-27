@@ -55,7 +55,9 @@ def run_image_worker(
         pipeline = (
             pipeline_factory(config.model)
             if pipeline_factory is not None
-            else load_pipeline(config.model, memory_budget(config))
+            else load_pipeline(
+                config.model, memory_budget(config), config.image_step_cache
+            )
         )
 
         from .images.service import ImageService
@@ -103,12 +105,15 @@ def memory_budget(config: WorkerConfig) -> int | None:
     return int(working_set * config.memory_utilization)
 
 
-def load_pipeline(model_ref: str, budget_bytes: int | None = None) -> ImagePipeline:
+def load_pipeline(
+    model_ref: str, budget_bytes: int | None = None, step_cache: str = "none"
+) -> ImagePipeline:
     """Load the pipeline that matches a checkpoint's architecture.
 
     Args:
         model_ref: Hugging Face model id or local folder.
         budget_bytes: Memory the model may use, or ``None`` for no limit.
+        step_cache: One of ``step_cache.STEP_CACHES``.
 
     Raises:
         ValueError: If the architecture is not supported.
@@ -124,9 +129,13 @@ def load_pipeline(model_ref: str, budget_bytes: int | None = None) -> ImagePipel
     folder = resolve_checkpoint(model_ref)
     architecture = read_architecture(folder / TRANSFORMER_INDEX)
     if architecture == "flux2":
-        return Flux2Pipeline.load(folder, budget_bytes=budget_bytes)
+        return Flux2Pipeline.load(
+            folder, budget_bytes=budget_bytes, step_cache=step_cache
+        )
     if architecture == "z-image":
-        return ZImagePipeline.load(folder, budget_bytes=budget_bytes)
+        return ZImagePipeline.load(
+            folder, budget_bytes=budget_bytes, step_cache=step_cache
+        )
     raise ValueError(f"unsupported image transformer in {model_ref}")
 
 

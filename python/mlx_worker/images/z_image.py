@@ -157,6 +157,13 @@ class ZImageTransformer(nn.Module):
             tokens = block(tokens, rotary)
         return tokens
 
+    def first_block_input(self, patches: mx.array, embedding: mx.array) -> mx.array:
+        """Return the modulated image tokens the first block attends over."""
+
+        block = self.noise_refiner[0]
+        scale = block.modulation(embedding)[0]
+        return block.attention_norm1(self.x_embedder(patches)) * scale
+
     def __call__(
         self,
         patches: mx.array,

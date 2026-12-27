@@ -15,6 +15,10 @@
 #   - invalid sizes and chat requests are refused
 #   - abandoning a request frees the model before its last step
 #   - prompts never appear in the gateway log
+#   - a repeated prompt is not encoded again
+#   - with a quarter of the memory the networks are loaded one at a time, the
+#     image stays the same, and macOS does not swap
+#   - images drawn with a step cache skip passes and stay recognizable
 #
 # Host requirements:
 #   - Apple Silicon (`arm64`) with Metal and 16 GB of unified memory
@@ -24,6 +28,9 @@
 # Expected success signals:
 #   - `image_generation_<flux2|z_image>_requests_ok=1`
 #   - `image_generation_<flux2|z_image>_cancellation_ok=1`
+#   - `image_generation_<flux2|z_image>_caption_cache_ok=1`
+#   - `image_generation_<flux2|z_image>_staged_residency_ok=1`
+#   - `image_generation_<flux2|z_image>_step_cache_ok=1`
 #   - `image_generation_<flux2|z_image>_parity_ok=1`
 #   - `image_generation_validation_ok=1`
 
@@ -82,6 +89,22 @@ else
     cargo build --manifest-path "$ROOT/Cargo.toml" -p mlx_runtime_gateway
 fi
 
+start_gateway() {
+    local utilization="$1"
+    rm -f "$LOG" "$SOCKET_PATH"
+    sed -e "s|^port = 8000$|port = $PORT|" \
+        -e "s|^model = .*|model = \"$MODEL\"|" \
+        -e "s|^ipc_path = .*|ipc_path = \"$SOCKET_PATH\"|" \
+        -e "s|^utilization = .*|utilization = $utilization|" \
+        "$ROOT/config/runtime.toml" >"$CONFIG"
+    (
+        cd "$ROOT"
+        exec env MLX_RUNTIME_CONFIG="$CONFIG" "$GATEWAY_BIN"
+    ) >"$LOG" 2>&1 &
+    GATEWAY_PID=$!
+    gateway_wait_ready "$PORT" "$HEALTH_TIMEOUT" "$GATEWAY_PID" "$LOG"
+}
+
 STEP=2
 for KIND in flux2 z_image; do
     MODEL="$FLUX2_MODEL"
@@ -91,20 +114,16 @@ for KIND in flux2 z_image; do
     LOG="$ARTIFACTS_DIR/gateway-$KIND.log"
     IMAGES="$ARTIFACTS_DIR/$KIND"
     mkdir -p "$IMAGES"
-    rm -f "$LOG" "$SOCKET_PATH"
-    sed -e "s|^port = 8000$|port = $PORT|" \
-        -e "s|^model = .*|model = \"$MODEL\"|" \
-        -e "s|^ipc_path = .*|ipc_path = \"$SOCKET_PATH\"|" \
-        "$ROOT/config/runtime.toml" >"$CONFIG"
-    (
-        cd "$ROOT"
-        exec env MLX_RUNTIME_CONFIG="$CONFIG" "$GATEWAY_BIN"
-    ) >"$LOG" 2>&1 &
-    GATEWAY_PID=$!
-    gateway_wait_ready "$PORT" "$HEALTH_TIMEOUT" "$GATEWAY_PID" "$LOG"
+    start_gateway 0.5
     uv --directory "$PYTHON_DIR" run python "$CHECKS" gateway --kind "$KIND" \
         --port "$PORT" --model "$MODEL" --side "$SIDE" --images "$IMAGES" --log "$LOG"
     stop_gateway
+    start_gateway 0.25
+    uv --directory "$PYTHON_DIR" run python "$CHECKS" staged --kind "$KIND" \
+        --port "$PORT" --model "$MODEL" --side "$SIDE" --images "$IMAGES"
+    stop_gateway
+    uv --directory "$PYTHON_DIR" run python "$CHECKS" step-cache --kind "$KIND" \
+        --model "$MODEL" --side "$SIDE" --images "$IMAGES"
     uv --directory "$PYTHON_DIR" run python "$CHECKS" reference --kind "$KIND" \
         --model "$MODEL" --side "$SIDE" --images "$IMAGES"
     echo "gateway_log=$LOG"

@@ -273,6 +273,13 @@ class Flux2Transformer(nn.Module):
             output_shift=shift[:, None],
         )
 
+    def first_block_input(self, latents: mx.array, step: StepConditioning) -> mx.array:
+        """Return the modulated image tokens the first block attends over."""
+
+        modulation = step.image[0]
+        image = _layer_norm(self.x_embedder(latents))
+        return _modulate(image, modulation.scale, modulation.shift)
+
     def __call__(
         self,
         latents: mx.array,

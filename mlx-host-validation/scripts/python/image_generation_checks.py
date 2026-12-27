@@ -6,7 +6,9 @@ import argparse
 import base64
 import io
 import json
+import re
 import socket
+import subprocess
 import time
 import urllib.error
 import urllib.request
@@ -22,6 +24,7 @@ PRIVATE_WORD = "zebralantern"
 SEED = 11
 STEPS = {"flux2": 4, "z_image": 8}
 MINIMUM_PSNR_DB = 45.0
+MINIMUM_STEP_CACHE_PSNR_DB = 12.0
 BOUNDARY = "image-generation-checks"
 
 
@@ -29,7 +32,9 @@ def main() -> None:
     """Run one group of checks and print one line per success."""
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("group", choices=("gateway", "reference"))
+    parser.add_argument(
+        "group", choices=("gateway", "staged", "step-cache", "reference")
+    )
     parser.add_argument("--kind", choices=tuple(STEPS), required=True)
     parser.add_argument("--model", required=True)
     parser.add_argument("--side", type=int, required=True)
@@ -39,10 +44,15 @@ def main() -> None:
     arguments = parser.parse_args()
     if arguments.group == "gateway":
         check_requests(arguments)
+        check_caption_cache(arguments)
         check_cancellation(arguments)
         text = arguments.log.read_text(encoding="utf-8", errors="replace")
         assert PRIVATE_WORD not in text, "the gateway log contains a prompt"
         print(f"image_generation_{arguments.kind}_log_privacy_ok=1", flush=True)
+    elif arguments.group == "staged":
+        check_staged_residency(arguments)
+    elif arguments.group == "step-cache":
+        check_step_caches(arguments)
     else:
         check_parity(arguments)
 
@@ -109,6 +119,88 @@ def check_cancellation(arguments: argparse.Namespace) -> None:
     print(f"image_generation_{arguments.kind}_after_cancel_ms={waited * 1000:.0f}")
     assert waited < 4 * alone + 2, f"{waited:.1f} s after a cancel, {alone:.1f} s alone"
     print(f"image_generation_{arguments.kind}_cancellation_ok=1", flush=True)
+
+
+def check_caption_cache(arguments: argparse.Namespace) -> None:
+    """Draw a new prompt twice and compare the time spent on its text."""
+
+    body = {
+        "model": arguments.model,
+        "prompt": f"{PROMPT}, seen from above",
+        "size": "256x256",
+        "seed": SEED,
+        "steps": 1,
+    }
+    draw(arguments.port, body)
+    first = text_encode_ms(arguments.port)
+    draw(arguments.port, {**body, "seed": SEED + 1})
+    repeated = text_encode_ms(arguments.port)
+    label = f"image_generation_{arguments.kind}"
+    print(f"{label}_text_encode_ms={first:.0f}")
+    print(f"{label}_repeated_text_encode_ms={repeated:.0f}")
+    assert repeated <= 2 < first, "a repeated prompt must not be encoded again"
+    print(f"{label}_caption_cache_ok=1", flush=True)
+
+
+def text_encode_ms(port: int) -> float:
+    """Return the latest text encoding time from the gateway's metrics."""
+
+    with urllib.request.urlopen(f"http://127.0.0.1:{port}/metrics") as response:
+        lines = response.read().decode().splitlines()
+    line = next(line for line in lines if 'kind="image_text_encode"' in line)
+    return float(line.rsplit(" ", 1)[1])
+
+
+def check_staged_residency(arguments: argparse.Namespace) -> None:
+    """Draw an image with networks loaded one at a time and look for swapping."""
+
+    size = f"{arguments.side}x{arguments.side}"
+    body = {"model": arguments.model, "prompt": PROMPT, "size": size, "seed": SEED}
+    before = swapped_out_bytes()
+    started = time.perf_counter()
+    image = draw(arguments.port, body)
+    elapsed_ms = (time.perf_counter() - started) * 1000
+    swapped = swapped_out_bytes() - before
+    label = f"image_generation_{arguments.kind}_staged"
+    print(f"{label}_latency_ms={elapsed_ms:.0f}")
+    print(f"{label}_swapped_out_bytes={swapped}")
+    resident = Image.open(arguments.images / "generated.png")
+    assert pixels(image) == pixels(resident), "loading in stages changed the image"
+    assert swapped == 0, "macOS swapped during a staged request"
+    print(f"{label}_residency_ok=1", flush=True)
+
+
+def swapped_out_bytes() -> int:
+    """Return the bytes macOS has written to swap since it started."""
+
+    report = subprocess.run(
+        ["vm_stat"], check=True, capture_output=True, text=True
+    ).stdout
+    page = int(re.search(r"page size of (\d+) bytes", report).group(1))
+    return page * int(re.search(r"Swapouts:\s+(\d+)", report).group(1))
+
+
+def check_step_caches(arguments: argparse.Namespace) -> None:
+    """Draw with each step cache and compare with the image of all steps."""
+
+    from mlx_worker.image_worker import load_pipeline
+    from mlx_worker.images.pipeline import ImageJob
+
+    side, steps = arguments.side, STEPS[arguments.kind]
+    job = ImageJob(PROMPT, side, side, steps, SEED)
+    full = np.asarray(Image.open(arguments.images / "generated.png"))
+    for name in ("teacache", "taylorseer"):
+        pipeline = load_pipeline(arguments.model, step_cache=name)
+        images, timings = pipeline.generate(job, lambda: False)
+        Image.fromarray(images[0]).save(arguments.images / f"{name}.png")
+        label = f"image_generation_{arguments.kind}_{name}"
+        print(f"{label}_denoise_ms={timings.denoise * 1000:.0f}")
+        ratio = psnr(images[0], full)
+        print(f"{label}_psnr_db={ratio:.2f}", flush=True)
+        assert ratio >= MINIMUM_STEP_CACHE_PSNR_DB, f"{name} broke the image"
+        if name == "taylorseer":
+            assert ratio < float("inf"), "taylorseer must skip a pass"
+    print(f"image_generation_{arguments.kind}_step_cache_ok=1", flush=True)
 
 
 def check_parity(arguments: argparse.Namespace) -> None:

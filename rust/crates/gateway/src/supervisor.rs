@@ -835,6 +835,7 @@ fn worker_env(config: &RuntimeConfig) -> Vec<(&'static str, String)> {
         "MLX_RUNTIME_DIFFUSION_BLOCK_SIZE",
         "MLX_RUNTIME_DIFFUSION_THRESHOLD",
         "MLX_RUNTIME_DIFFUSION_T2T_STEPS",
+        "MLX_RUNTIME_IMAGE_STEP_CACHE",
     ] {
         if let Ok(value) = std::env::var(key) {
             values.push((key, value));

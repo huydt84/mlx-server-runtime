@@ -30,6 +30,7 @@ from mlx_worker.images.residency import (
     fits_resident,
 )
 from mlx_worker.images.service import ImageService, edit_size
+from mlx_worker.images.step_cache import create_step_cache
 from mlx_worker.ipc import (
     ImageRequest,
     ImageResponse,
@@ -243,3 +244,43 @@ def test_the_caption_cache_drops_the_least_recently_used_prompt() -> None:
     assert cache.get((2,)) is None
     assert cache.get((1,)).item() == 1
     assert cache.get((3,)).item() == 3
+
+
+def _denoise_with(name: str, sigmas: list[float], drift: float) -> tuple[list, list]:
+    cache = create_step_cache(name)
+    computed: list[float] = []
+    flows = []
+    for index, sigma in enumerate(sigmas):
+
+        def compute(sigma: float = sigma) -> mx.array:
+            computed.append(sigma)
+            return mx.array([3.0 * sigma + 1.0])
+
+        flows.append(
+            cache.flow(
+                sigma,
+                last=index == len(sigmas) - 1,
+                signal=lambda index=index: mx.array([1.0 + drift * index]),
+                compute=compute,
+            ).item()
+        )
+    return computed, flows
+
+
+def test_no_step_cache_runs_every_step() -> None:
+    sigmas = [1.0, 0.8, 0.5, 0.1]
+    assert _denoise_with("none", sigmas, 0.0)[0] == sigmas
+
+
+def test_taylorseer_extrapolates_along_the_noise_level() -> None:
+    sigmas = [1.0, 0.9, 0.7, 0.6, 0.3, 0.1]
+    computed, flows = _denoise_with("taylorseer", sigmas, 0.0)
+    assert computed == [1.0, 0.9, 0.6, 0.1]
+    assert flows == pytest.approx([3.0 * sigma + 1.0 for sigma in sigmas], abs=1e-5)
+
+
+def test_teacache_reuses_the_flow_until_the_input_has_drifted() -> None:
+    sigmas = [1.0, 0.9, 0.8, 0.7, 0.6]
+    assert _denoise_with("teacache", sigmas, 0.0)[0] == [1.0, 0.6]
+    assert _denoise_with("teacache", sigmas, 0.11)[0] == [1.0, 0.8, 0.6]
+    assert _denoise_with("teacache", sigmas, 0.5)[0] == sigmas

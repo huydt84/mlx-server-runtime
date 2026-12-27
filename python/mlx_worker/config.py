@@ -49,6 +49,8 @@ class WorkerConfig:
         diffusion_block_size: Tokens denoised together: 8, 16, or 32.
         diffusion_threshold: Overrides the mode's confidence threshold.
         diffusion_refinement_steps: Most passes over an unmasked block.
+        image_step_cache: ``none``, ``teacache``, or ``taylorseer``: how an image
+            model may reuse results between denoising steps.
     """
 
     socket_path: str
@@ -97,6 +99,7 @@ class WorkerConfig:
     diffusion_block_size: int = 32
     diffusion_threshold: float | None = None
     diffusion_refinement_steps: int = 16
+    image_step_cache: str = "none"
 
 
 def load_config() -> WorkerConfig:
@@ -295,6 +298,13 @@ def load_config() -> WorkerConfig:
     )
     if diffusion_refinement_steps < 0:
         raise ValueError("MLX_RUNTIME_DIFFUSION_T2T_STEPS must be non-negative")
+    image_step_cache = (
+        os.environ.get("MLX_RUNTIME_IMAGE_STEP_CACHE", "none").strip() or "none"
+    )
+    if image_step_cache not in ("none", "teacache", "taylorseer"):
+        raise ValueError(
+            "MLX_RUNTIME_IMAGE_STEP_CACHE must be none, teacache, or taylorseer"
+        )
 
     return WorkerConfig(
         socket_path=os.environ.get("MLX_RUNTIME_SOCKET", "/tmp/mlx-runtime.sock"),
@@ -347,6 +357,7 @@ def load_config() -> WorkerConfig:
         diffusion_block_size=diffusion_block_size,
         diffusion_threshold=diffusion_threshold,
         diffusion_refinement_steps=diffusion_refinement_steps,
+        image_step_cache=image_step_cache,
     )
 
 
