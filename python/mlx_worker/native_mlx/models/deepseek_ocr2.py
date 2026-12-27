@@ -33,6 +33,7 @@ from ..mapping import (
     WeightMappingPlan,
 )
 from ..vision.kernels import sam_relpos_attention_metal
+from ..vision.metal_preprocess import preprocess_deepseek_ocr2_views_metal
 from ..vision.preprocess import (
     DecodedImage,
     build_multimodal_prefix_keys,
@@ -1043,17 +1044,17 @@ def find_closest_aspect_ratio(
     return best_ratio
 
 
-def dynamic_preprocess_ocr(
-    image: Image.Image,
+def select_ocr_crop_grid(
+    width: int,
+    height: int,
     *,
     min_num: int = 1,
     max_num: int = 6,
     image_size: int = 768,
-) -> tuple[list[Image.Image], tuple[int, int]]:
-    """Tile an input image into dynamic ``image_size x image_size`` local crops."""
+) -> tuple[int, int]:
+    """Choose the ``(cols, rows)`` dynamic tile grid for an image."""
 
-    orig_width, orig_height = image.size
-    aspect_ratio = orig_width / orig_height
+    aspect_ratio = width / height
     ratios = sorted(
         {
             (i, j)
@@ -1064,10 +1065,26 @@ def dynamic_preprocess_ocr(
         },
         key=lambda item: item[0] * item[1],
     )
-    target_ratio = find_closest_aspect_ratio(
-        aspect_ratio, ratios, orig_width, orig_height, image_size
+    return find_closest_aspect_ratio(aspect_ratio, ratios, width, height, image_size)
+
+
+def dynamic_preprocess_ocr(
+    image: Image.Image,
+    *,
+    min_num: int = 1,
+    max_num: int = 6,
+    image_size: int = 768,
+) -> tuple[list[Image.Image], tuple[int, int]]:
+    """Tile an input image into dynamic ``image_size x image_size`` local crops."""
+
+    orig_width, orig_height = image.size
+    cols, rows = select_ocr_crop_grid(
+        orig_width,
+        orig_height,
+        min_num=min_num,
+        max_num=max_num,
+        image_size=image_size,
     )
-    cols, rows = target_ratio[0], target_ratio[1]
     target_width = image_size * cols
     target_height = image_size * rows
     blocks = cols * rows
@@ -1101,6 +1118,7 @@ def preprocess_deepseek_ocr2_images(
     *,
     tokens_per_patch: int = TOKENS_PER_LOCAL_PATCH,
     tokens_per_global: int = TOKENS_PER_GLOBAL_VIEW,
+    use_metal_resize: bool = False,
 ) -> tuple[
     tuple[DeepseekOCR2ImageEntry, ...],
     tuple[str, ...],
@@ -1115,36 +1133,62 @@ def preprocess_deepseek_ocr2_images(
     grids: list[tuple[int, int, int]] = []
     token_counts: list[int] = []
     for item in images:
-        global_view = ImageOps.pad(
-            item.image,
-            (config.base_size, config.base_size),
-            color=pad_color,
-        )
-        global_tensor = _pil_to_normalized_chw_bf16(
-            global_view, config.image_mean, config.image_std, config.normalize
-        )[None]
-        if config.cropping and config.min_patches > 0:
-            crops, (cols, rows) = dynamic_preprocess_ocr(
-                item.image,
-                min_num=config.min_patches,
-                max_num=config.max_patches,
-                image_size=config.image_size,
-            )
-            patch_tensors = [
-                _pil_to_normalized_chw_bf16(
-                    crop, config.image_mean, config.image_std, config.normalize
+        if use_metal_resize:
+            if config.cropping and config.min_patches > 0:
+                cols, rows = select_ocr_crop_grid(
+                    item.width,
+                    item.height,
+                    min_num=config.min_patches,
+                    max_num=config.max_patches,
+                    image_size=config.image_size,
                 )
-                for crop in crops
-            ]
-            local_patches: mx.array | None = (
-                mx.stack(patch_tensors, axis=0) if patch_tensors else None
+                num_patches = cols * rows
+                spatial_crop = (cols, rows)
+            else:
+                cols, rows = 0, 0
+                num_patches = 0
+                spatial_crop = (0, 0)
+            local_patches, global_tensor = preprocess_deepseek_ocr2_views_metal(
+                item.image,
+                base_size=config.base_size,
+                image_size=config.image_size,
+                cols=cols,
+                rows=rows,
+                image_mean=config.image_mean,
+                image_std=config.image_std,
+                normalize=config.normalize,
             )
-            num_patches = len(patch_tensors)
-            spatial_crop = (cols, rows)
         else:
-            local_patches = None
-            num_patches = 0
-            spatial_crop = (0, 0)
+            global_view = ImageOps.pad(
+                item.image,
+                (config.base_size, config.base_size),
+                color=pad_color,
+            )
+            global_tensor = _pil_to_normalized_chw_bf16(
+                global_view, config.image_mean, config.image_std, config.normalize
+            )[None]
+            if config.cropping and config.min_patches > 0:
+                crops, (cols, rows) = dynamic_preprocess_ocr(
+                    item.image,
+                    min_num=config.min_patches,
+                    max_num=config.max_patches,
+                    image_size=config.image_size,
+                )
+                patch_tensors = [
+                    _pil_to_normalized_chw_bf16(
+                        crop, config.image_mean, config.image_std, config.normalize
+                    )
+                    for crop in crops
+                ]
+                local_patches = (
+                    mx.stack(patch_tensors, axis=0) if patch_tensors else None
+                )
+                num_patches = len(patch_tensors)
+                spatial_crop = (cols, rows)
+            else:
+                local_patches = None
+                num_patches = 0
+                spatial_crop = (0, 0)
         num_tokens = (
             num_patches * tokens_per_patch + tokens_per_global + TOKENS_VIEW_SEPARATOR
         )
@@ -1208,6 +1252,7 @@ class DeepseekOCR2MultimodalProcessor:
         self.config = config
         self.image_config = image_config or load_deepseek_ocr2_image_config(model_path)
         self.max_images = max_images
+        self.use_metal_resize: bool = False
 
     def prepare(
         self,
@@ -1228,6 +1273,7 @@ class DeepseekOCR2MultimodalProcessor:
             self.image_config,
             tokens_per_patch=self.config.qwen2_encoder_config.query_768_tokens,
             tokens_per_global=self.config.qwen2_encoder_config.query_1024_tokens,
+            use_metal_resize=self.use_metal_resize,
         )
         preprocess_ms = max(0, int((time.perf_counter() - prep_started) * 1000))
         conversation = _render_ocr_conversation(
@@ -1637,7 +1683,17 @@ def create_deepseek_ocr2_processor(
 ) -> DeepseekOCR2MultimodalProcessor:
     """Factory registered on ArchitectureSpec for DeepSeek-OCR-2 prep."""
 
-    return DeepseekOCR2MultimodalProcessor(model_path, config, max_images=max_images)
+    processor = DeepseekOCR2MultimodalProcessor(
+        model_path, config, max_images=max_images
+    )
+    raw = os.environ.get("MLX_RUNTIME_VLM_METAL_RESIZE", "1").strip().lower()
+    processor.use_metal_resize = mx.metal.is_available() and raw not in {
+        "0",
+        "false",
+        "no",
+        "off",
+    }
+    return processor
 
 
 EntryClass = DeepseekOCR2ForCausalLM

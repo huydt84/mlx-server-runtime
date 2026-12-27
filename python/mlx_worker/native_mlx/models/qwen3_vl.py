@@ -37,6 +37,7 @@ from ..vision.kernels import (
     build_varlen_q_blocks,
     varlen_attention_metal,
 )
+from ..vision.metal_preprocess import preprocess_qwen3_vl_metal
 from ..vision.preprocess import (
     Qwen3VLImageConfig,
     build_multimodal_prefix_keys,
@@ -1376,7 +1377,12 @@ def create_qwen3_vl_processor(
 ) -> Qwen3VLMultimodalProcessor:
     """Factory registered on ArchitectureSpec for Qwen3-VL multimodal prep."""
 
-    return Qwen3VLMultimodalProcessor(model_path, config, max_images=max_images)
+    processor = Qwen3VLMultimodalProcessor(model_path, config, max_images=max_images)
+    if mx.metal.is_available() and _env_flag(
+        "MLX_RUNTIME_VLM_METAL_RESIZE", default=True
+    ):
+        processor.resize_fn = preprocess_qwen3_vl_metal
+    return processor
 
 
 EntryClass = Qwen3VLForConditionalGeneration

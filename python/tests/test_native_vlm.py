@@ -861,3 +861,55 @@ def test_vision_metal_kernels_match_reference() -> None:
             )
             < 0.05
         )
+
+
+def test_bicubic_pil_exact_metal_zero_pixel_error() -> None:
+    import numpy as np
+
+    from mlx_worker.native_mlx.models.deepseek_ocr2 import (
+        DeepseekOCR2ImageConfig,
+        preprocess_deepseek_ocr2_images,
+    )
+    from mlx_worker.native_mlx.vision.metal_preprocess import (
+        pil_exact_bicubic_resize_metal,
+        preprocess_qwen3_vl_metal,
+    )
+    from mlx_worker.native_mlx.vision.preprocess import (
+        DecodedImage,
+        _pil_preprocess_qwen3_vl_single,
+    )
+
+    rng = np.random.default_rng(123)
+    for (src_w, src_h), (dst_w, dst_h) in (
+        ((333, 211), (192, 128)),
+        ((96, 64), (192, 128)),
+        ((160, 160), (160, 160)),
+    ):
+        arr = rng.integers(0, 256, (src_h, src_w, 3), dtype=np.uint8)
+        pil_img = Image.fromarray(arr, mode="RGB")
+        pil_u8 = np.asarray(
+            pil_img.resize((dst_w, dst_h), resample=Image.Resampling.BICUBIC),
+            dtype=np.uint8,
+        )
+        met_u8 = np.array(pil_exact_bicubic_resize_metal(mx.array(arr), dst_h, dst_w))
+        assert np.array_equal(pil_u8, met_u8)
+
+        qcfg = Qwen3VLImageConfig(patch_size=16, temporal_patch_size=2, merge_size=2)
+        p_pil = _pil_preprocess_qwen3_vl_single(pil_img, dst_h, dst_w, qcfg)
+        p_met = preprocess_qwen3_vl_metal(pil_img, dst_h, dst_w, qcfg)
+        mx.eval(p_pil, p_met)
+        assert float(mx.max(mx.abs(p_pil - p_met)).item()) < 1e-6
+
+    ocr_arr = rng.integers(0, 256, (180, 120, 3), dtype=np.uint8)
+    ocr_img = Image.fromarray(ocr_arr, mode="RGB")
+    decoded = [DecodedImage(image=ocr_img, sha256="abc", width=120, height=180)]
+    ocfg = DeepseekOCR2ImageConfig(
+        base_size=128, image_size=64, cropping=True, min_patches=1, max_patches=4
+    )
+    e_pil, *_ = preprocess_deepseek_ocr2_images(decoded, ocfg, use_metal_resize=False)
+    e_met, *_ = preprocess_deepseek_ocr2_images(decoded, ocfg, use_metal_resize=True)
+    mx.eval(e_pil[0].global_image, e_met[0].global_image)
+    assert mx.array_equal(e_pil[0].global_image, e_met[0].global_image)
+    assert e_pil[0].local_patches is not None and e_met[0].local_patches is not None
+    mx.eval(e_pil[0].local_patches, e_met[0].local_patches)
+    assert mx.array_equal(e_pil[0].local_patches, e_met[0].local_patches)
