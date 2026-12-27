@@ -27,6 +27,7 @@ from ..ipc import (
 )
 from ..tool_calling import request_error_code, resolve_tool_format
 from .bootstrap import (
+    BootstrapArtifacts,
     NativeBootstrapFailure,
     build_native_artifacts,
     detect_native_architecture,
@@ -39,6 +40,9 @@ from .diagnostics import (
     compare_native_to_mlx_lm,
     trace_native_debug_to_mlx_lm,
 )
+from .diffusion import DEFAULT_REFINEMENT_STEPS, DiffusionSettings
+from .diffusion_executor import DiffusionExecutor
+from .diffusion_scheduler import BlockDiffusionScheduler
 from .interfaces import NativeRuntime
 from .memory import KVMemorySettings
 from .pipeline_profile import PipelineProfiler
@@ -281,6 +285,14 @@ def create_native_worker(
         graph_profile=config.native_graph_profile,
         drafter=getattr(config, "drafter", None),
         max_vlm_images=getattr(config, "max_vlm_images", 5),
+        diffusion=DiffusionSettings.for_mode(
+            getattr(config, "diffusion_mode", "speed"),
+            block_size=getattr(config, "diffusion_block_size", 32),
+            threshold=getattr(config, "diffusion_threshold", None),
+            refinement_steps=getattr(
+                config, "diffusion_refinement_steps", DEFAULT_REFINEMENT_STEPS
+            ),
+        ),
     )
     artifacts.executor.load(artifacts.options)
     if artifacts.kv_memory is not None:
@@ -292,15 +304,7 @@ def create_native_worker(
             flush=True,
         )
     profiler = PipelineProfiler.from_environment(config.model)
-    scheduler = NativeContinuousScheduler(
-        artifacts.executor,
-        artifacts.cache_coordinator,
-        **_prefill_schedule(artifacts.architecture.spec, memory),
-        scheduling_policy=getattr(config, "native_scheduling_policy", "fcfs"),
-        execution_mode=getattr(config, "native_execution_mode", "overlap"),
-        terminal_token_ids=artifacts.eos_token_ids,
-        profiler=profiler,
-    )
+    scheduler = _build_scheduler(config, artifacts, memory, profiler)
     tool_format = resolve_tool_format(
         artifacts.tokenizer, getattr(config, "tool_call_parser", "auto")
     )
@@ -321,6 +325,30 @@ def create_native_worker(
         tool_format=tool_format,
         multimodal_processor=artifacts.multimodal_processor,
         supports_images=artifacts.supports_images,
+    )
+
+
+def _build_scheduler(
+    config: WorkerConfig,
+    artifacts: BootstrapArtifacts,
+    memory: KVMemorySettings,
+    profiler: PipelineProfiler | None,
+) -> NativeContinuousScheduler | BlockDiffusionScheduler:
+    if isinstance(artifacts.executor, DiffusionExecutor):
+        return BlockDiffusionScheduler(
+            artifacts.executor,
+            artifacts.cache_coordinator,
+            max_batch_size=memory.max_active_requests,
+            terminal_token_ids=artifacts.eos_token_ids,
+        )
+    return NativeContinuousScheduler(
+        artifacts.executor,
+        artifacts.cache_coordinator,
+        **_prefill_schedule(artifacts.architecture.spec, memory),
+        scheduling_policy=getattr(config, "native_scheduling_policy", "fcfs"),
+        execution_mode=getattr(config, "native_execution_mode", "overlap"),
+        terminal_token_ids=artifacts.eos_token_ids,
+        profiler=profiler,
     )
 
 

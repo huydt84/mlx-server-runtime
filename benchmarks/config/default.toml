@@ -115,6 +115,13 @@ shortest_tokens = 256
 target_tokens = 512
 query_tokens = 24
 
+# Programming tasks whose answers are ordinary code and prose. Block diffusion
+# needs fewer passes for predictable text, so random words would mismeasure it.
+[prompts.coding]
+kind = "coding"
+count = 24
+target_tokens = 64
+
 # Deterministic synthetic desktop UI screenshots for VLM TTFT and multi-turn
 # image prefix-cache benchmarks.
 [prompts.vlm_screenshot]
@@ -225,6 +232,11 @@ checkpoint = "mlx-community/DeepSeek-OCR-2-4bit"
 [models.mla_coder]
 checkpoint = "mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx"
 
+# Block-diffusion MoE: denoises 32 tokens at a time instead of decoding one.
+[models.diffusion_llada2]
+checkpoint = "mlx-community/LLaDA2.1-mini-4bit"
+cold_cache_allowance_tokens = 32
+
 # These configurations pin the KV pool and the prefix-cache entry limit so
 # their results stay comparable across versions; native-mlx's own defaults size
 # both from the memory planner (see mail_native). 2 GiB holds ~14.5k tokens on
@@ -306,6 +318,16 @@ environment = { MLX_RUNTIME_CONTINUOUS_BATCHING = "1", MLX_RUNTIME_NATIVE_EXECUT
 [runtime_configurations.mla_native]
 backend = "native-mlx"
 environment = { MLX_RUNTIME_CONTINUOUS_BATCHING = "1", MLX_RUNTIME_NATIVE_EXECUTION_MODE = "overlap", MLX_RUNTIME_KV_CACHE_BYTES = "5583457484", MLX_RUNTIME_NATIVE_MLX_CACHE_LIMIT_BYTES = "268435456" }
+
+# Published confidence thresholds: speed accepts masked tokens at 0.5 and edits
+# at any confidence; quality accepts them at 0.7 and edits at 0.5.
+[runtime_configurations.diffusion_speed]
+backend = "native-mlx"
+environment = { MLX_RUNTIME_DIFFUSION_MODE = "speed", MLX_RUNTIME_KV_CACHE_BYTES = "1073741824", MLX_RUNTIME_NATIVE_MLX_CACHE_LIMIT_BYTES = "268435456" }
+
+[runtime_configurations.diffusion_quality]
+backend = "native-mlx"
+environment = { MLX_RUNTIME_DIFFUSION_MODE = "quality", MLX_RUNTIME_KV_CACHE_BYTES = "1073741824", MLX_RUNTIME_NATIVE_MLX_CACHE_LIMIT_BYTES = "268435456" }
 
 [runtime_configurations.transcription_sequential]
 backend = "native-mlx"
@@ -634,6 +656,34 @@ secondary_metrics = ["ttft", "tpot", "end_to_end_latency"]
 models = ["mla_coder"]
 workloads = ["mla_long_context_16k_c1", "mla_long_context_32k_c4"]
 
+# Diffusion emits whole blocks, so end-to-end latency over a fixed output length
+# compares versions; TPOT would leave out the first block.
+[workloads.diffusion_code_c1]
+prompt_group = "coding"
+output_tokens = 256
+streaming = true
+load_mode = "sequential"
+concurrency = 1
+requests_per_trial = 2
+cache_state = "cold"
+primary_metric = "end_to_end_latency"
+secondary_metrics = ["ttft", "tpot", "aggregate_output_tokens_per_second"]
+
+[workloads.diffusion_batch_c4]
+prompt_group = "coding"
+output_tokens = 128
+streaming = true
+load_mode = "burst"
+concurrency = 4
+requests_per_trial = 4
+cache_state = "cold"
+primary_metric = "aggregate_output_tokens_per_second"
+secondary_metrics = ["ttft", "tpot", "end_to_end_latency"]
+
+[focuses.block_diffusion]
+models = ["diffusion_llada2"]
+workloads = ["diffusion_code_c1", "diffusion_batch_c4"]
+
 # Diagnostics run after measurement in separate processes and never produce
 # benchmark rows. `--profile representative` runs the first target of each
 # family; `--profile all` runs every target.
@@ -793,3 +843,11 @@ trials = 2
 runtime_configurations = ["mla_native"]
 diagnostics = []
 coverage = { mla_coder = ["mla_long_context_16k_c1", "mla_long_context_32k_c4"] }
+
+# LLaDA2.1-mini block diffusion with the published speed and quality modes.
+[suites.block_diffusion]
+rounds = 2
+trials = 2
+runtime_configurations = ["diffusion_speed", "diffusion_quality"]
+diagnostics = []
+coverage = { diffusion_llada2 = ["diffusion_code_c1", "diffusion_batch_c4"] }

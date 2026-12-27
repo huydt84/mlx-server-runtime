@@ -18,6 +18,8 @@ from ..prism_hadamard import generation_eos_token_ids, is_prism_hadamard_checkpo
 from .cache import KVCacheBackend
 from .cache_coordinator import NativeCacheCoordinator
 from .diagnostics import ModelDiagnostics
+from .diffusion import DiffusionSettings
+from .diffusion_executor import DiffusionExecutor
 from .execution_backends import (
     DEFAULT_NATIVE_EXECUTION_BACKEND,
     build_native_execution_backend,
@@ -81,7 +83,7 @@ class BootstrapArtifacts:
     architecture: NativeArchitecture
     execution_backend_id: str
     options: NativeBackendOptions
-    executor: MlxGenerationExecutor
+    executor: MlxGenerationExecutor | DiffusionExecutor
     cache_coordinator: NativeCacheCoordinator
     diagnostics: ModelDiagnostics
     tokenizer: Any
@@ -116,6 +118,7 @@ def build_native_artifacts(
     memory: KVMemorySettings | None = None,
     drafter: str | None = None,
     max_vlm_images: int = 5,
+    diffusion: DiffusionSettings | None = None,
 ) -> BootstrapArtifacts:
     """Validate and construct the registered architecture and shared executor.
 
@@ -135,6 +138,7 @@ def build_native_artifacts(
         memory: Size the KV pool from memory settings after the weights load
             and derive the per-request token limit from it.
         drafter: Drafter checkpoint that enables speculative decoding.
+        diffusion: Denoising settings of a block-diffusion model.
 
     Returns:
         The constructed serving dependencies.
@@ -300,18 +304,28 @@ def build_native_artifacts(
             backend=cache_backend,
             prefix_cache=prefix_cache,
         )
-        executor_type = (
-            MlxOverlapGenerationExecutor
-            if execution_mode == "overlap"
-            else MlxGenerationExecutor
-        )
-        executor = executor_type(
-            architecture_class=architecture.architecture_class,
-            model=native_model,
-            cache_backend=cache_backend,
-            attention_backend=attention_backend,
-            speculator=speculator,
-        )
+        executor: MlxGenerationExecutor | DiffusionExecutor
+        if architecture.spec.denoises_blocks:
+            executor = DiffusionExecutor(
+                architecture_class=architecture.architecture_class,
+                model=native_model,
+                cache_backend=cache_backend,
+                settings=diffusion or DiffusionSettings(),
+                mask_token_id=config.mask_token_id,
+            )
+        else:
+            executor_type = (
+                MlxOverlapGenerationExecutor
+                if execution_mode == "overlap"
+                else MlxGenerationExecutor
+            )
+            executor = executor_type(
+                architecture_class=architecture.architecture_class,
+                model=native_model,
+                cache_backend=cache_backend,
+                attention_backend=attention_backend,
+                speculator=speculator,
+            )
     except Exception as exc:
         raise _failure(
             "NATIVE_EXECUTOR_CONSTRUCTION_FAILED",

@@ -28,6 +28,7 @@ The registered architecture classes and their known-good checkpoints are:
 | `DeepseekOCR2ForCausalLM` (native document OCR: text + images) | `mlx-community/DeepSeek-OCR-2-4bit` |
 | `DeepseekV2ForCausalLM` ([MLA with a latent KV pool](../adr/0026-mla-weight-absorption-and-latent-kv-cache.md)) | `mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx` |
 | `DeepseekV3ForCausalLM` (same graph; checked with synthetic weights only) | none validated |
+| `LLaDA2MoeModelLM` (block diffusion) | `mlx-community/LLaDA2.1-mini-4bit` |
 
 A checkpoint without `architectures` is matched by model type only where a
 registered class implements its weight format: `prism_hadamard_qwen35` maps to
@@ -142,6 +143,10 @@ Useful native-v2 environment variables:
 | `MLX_RUNTIME_VLM_PACKED_VIT_ATTENTION` | `0`, `1` | Opt-in packed `varlen` ViT FlashAttention and fused SAM relative-position attention (`0` by default; `varlen` auto-engages for 16+ packed images) |
 | `MLX_RUNTIME_VLM_FAST_PATCH_GEMM` | `0`, `1` | Opt-in Qwen3-VL `PatchEmbed` Conv3d-to-GEMM path (`0` by default to preserve bit-exact greedy parity) |
 | `MLX_RUNTIME_MLA_ABSORB_CROSSOVER` | non-negative integer | DeepSeek MLA models: steps with fewer tokens per row than this attend to the cached latents directly, longer steps expand them into per-head keys and values (default `128`; `0` always expands) |
+| `MLX_RUNTIME_DIFFUSION_MODE` | `speed`, `quality` | Block-diffusion models: confidence thresholds. `speed` accepts a masked token above 0.5 and rewrites a token at any confidence; `quality` needs 0.7 and 0.5 (default `speed`) |
+| `MLX_RUNTIME_DIFFUSION_BLOCK_SIZE` | `8`, `16`, `32` | Block-diffusion models: tokens denoised together (default `32`, the size LLaDA2.1 was trained with) |
+| `MLX_RUNTIME_DIFFUSION_THRESHOLD` | number in `[0, 1)` | Block-diffusion models: overrides the mode's threshold for masked tokens |
+| `MLX_RUNTIME_DIFFUSION_T2T_STEPS` | non-negative integer | Block-diffusion models: most passes that may rewrite tokens after a block has no masks left (default `16`) |
 
 Invalid native execution-backend, execution-mode, page-size, KV-bits, prefix-cache
 strategy, or scheduler-policy values must fail startup. They must not silently

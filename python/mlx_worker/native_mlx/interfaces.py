@@ -412,7 +412,12 @@ class SchedulableRequest:
 
 
 SchedulerEventKind = Literal[
-    "token", "cancelled", "execution_error", "metrics", "prefill_progress"
+    "token",
+    "cancelled",
+    "execution_error",
+    "metrics",
+    "prefill_progress",
+    "block_progress",
 ]
 
 

@@ -560,10 +560,10 @@ class NativeRuntime:
                     },
                 )
             return
+        if event.kind in ("token", "block_progress") and event.metrics:
+            state.decode_time_ms += int(event.metrics.get("step_time_ms", 0))
+            state.decode_batch_size = int(event.metrics.get("batch_size", 0))
         if event.kind == "token":
-            if event.metrics:
-                state.decode_time_ms += int(event.metrics.get("step_time_ms", 0))
-                state.decode_batch_size = int(event.metrics.get("batch_size", 0))
             if event.token_id is None:
                 self._fail(
                     state, "WORKER_ERROR", "model step returned no token", output

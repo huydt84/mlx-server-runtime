@@ -72,6 +72,40 @@ def _sample_row(logits: mx.array, sampling: SamplingParams, position: int) -> mx
     return mx.take(order, choice, axis=-1)
 
 
+def sample_with_probability(
+    logits: mx.array, sampling: SamplingParams, position: int, *, draw: int
+) -> tuple[mx.array, mx.array]:
+    """Sample every token of a block and return each sample's probability.
+
+    Args:
+        logits: ``(tokens, vocab)`` predictions.
+        sampling: Parameters of the request, which must not be greedy.
+        position: Absolute position of the first token.
+        draw: Distinguishes repeated draws at the same positions.
+
+    Returns:
+        ``(tokens,)`` token ids and their probabilities after temperature and
+        ``top_p``.
+    """
+
+    scaled = logits.astype(mx.float32) / max(sampling.temperature, _MIN_TEMPERATURE)
+    if sampling.top_p < 1.0:
+        order = mx.argsort(-scaled, axis=-1)
+        ranked = mx.softmax(mx.take_along_axis(scaled, order, axis=-1), axis=-1)
+        exceeded = (mx.cumsum(ranked, axis=-1) - ranked) >= sampling.top_p
+        scaled = mx.where(
+            mx.put_along_axis(mx.zeros_like(exceeded), order, exceeded, axis=-1),
+            -mx.inf,
+            scaled,
+        )
+    key = mx.random.key(_row_seed(_row_seed(sampling.seed, position), draw))
+    noise = mx.random.gumbel(scaled.shape, dtype=mx.float32, key=key)
+    tokens = mx.argmax(scaled + noise, axis=-1)
+    probabilities = mx.softmax(scaled, axis=-1)
+    chosen = mx.take_along_axis(probabilities, tokens[:, None], axis=-1)[:, 0]
+    return tokens.astype(mx.uint32), chosen
+
+
 def _gumbel(vocab: int, seed: int, position: int) -> mx.array:
     key = mx.random.key(_row_seed(seed, position))
     uniform = mx.random.uniform(

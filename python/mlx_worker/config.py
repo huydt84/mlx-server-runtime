@@ -44,6 +44,11 @@ class WorkerConfig:
         tool_call_parser: Tool-call format of the text model: ``auto`` infers
             it from the checkpoint, ``none`` rejects requests with tools, and a
             parser name overrides the inference.
+        diffusion_mode: ``speed`` or ``quality`` confidence thresholds of a
+            block-diffusion model. Other models ignore every diffusion field.
+        diffusion_block_size: Tokens denoised together: 8, 16, or 32.
+        diffusion_threshold: Overrides the mode's confidence threshold.
+        diffusion_refinement_steps: Most passes over an unmasked block.
     """
 
     socket_path: str
@@ -88,6 +93,10 @@ class WorkerConfig:
     vision_feature_cache_budget_bytes: int = 8 * 1024 * 1024
     vision_feature_cache_max_entries: int = 20
     tool_call_parser: str = AUTO_TOOL_CALL_PARSER
+    diffusion_mode: str = "speed"
+    diffusion_block_size: int = 32
+    diffusion_threshold: float | None = None
+    diffusion_refinement_steps: int = 16
 
 
 def load_config() -> WorkerConfig:
@@ -269,6 +278,23 @@ def load_config() -> WorkerConfig:
             "MLX_RUNTIME_TOOL_CALL_PARSER must be one of: "
             + ", ".join(TOOL_CALL_PARSER_SETTINGS)
         )
+    diffusion_mode = (
+        os.environ.get("MLX_RUNTIME_DIFFUSION_MODE", "speed").strip() or "speed"
+    )
+    if diffusion_mode not in {"speed", "quality"}:
+        raise ValueError("MLX_RUNTIME_DIFFUSION_MODE must be speed or quality")
+    diffusion_block_size = int(os.environ.get("MLX_RUNTIME_DIFFUSION_BLOCK_SIZE", "32"))
+    if diffusion_block_size not in (8, 16, 32):
+        raise ValueError("MLX_RUNTIME_DIFFUSION_BLOCK_SIZE must be one of 8, 16, or 32")
+    raw_threshold = os.environ.get("MLX_RUNTIME_DIFFUSION_THRESHOLD", "").strip()
+    diffusion_threshold = float(raw_threshold) if raw_threshold else None
+    if diffusion_threshold is not None and not 0.0 <= diffusion_threshold < 1.0:
+        raise ValueError("MLX_RUNTIME_DIFFUSION_THRESHOLD must be in [0, 1)")
+    diffusion_refinement_steps = int(
+        os.environ.get("MLX_RUNTIME_DIFFUSION_T2T_STEPS", "16")
+    )
+    if diffusion_refinement_steps < 0:
+        raise ValueError("MLX_RUNTIME_DIFFUSION_T2T_STEPS must be non-negative")
 
     return WorkerConfig(
         socket_path=os.environ.get("MLX_RUNTIME_SOCKET", "/tmp/mlx-runtime.sock"),
@@ -317,6 +343,10 @@ def load_config() -> WorkerConfig:
         vision_feature_cache_budget_bytes=vision_feature_cache_budget_bytes,
         vision_feature_cache_max_entries=vision_feature_cache_max_entries,
         tool_call_parser=tool_call_parser,
+        diffusion_mode=diffusion_mode,
+        diffusion_block_size=diffusion_block_size,
+        diffusion_threshold=diffusion_threshold,
+        diffusion_refinement_steps=diffusion_refinement_steps,
     )
 
 

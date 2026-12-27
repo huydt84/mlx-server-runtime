@@ -22,6 +22,7 @@ _PROMPT_KINDS = {
     "short",
     "medium",
     "long",
+    "coding",
     "decode-promoting",
     "shared-prefix",
     "cache-pressure",

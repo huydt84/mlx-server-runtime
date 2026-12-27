@@ -831,6 +831,10 @@ fn worker_env(config: &RuntimeConfig) -> Vec<(&'static str, String)> {
         "MLX_RUNTIME_VLM_METAL_RESIZE",
         "MLX_RUNTIME_VLM_METAL_VISION_ROPE",
         "MLX_RUNTIME_VLM_PACKED_VIT_ATTENTION",
+        "MLX_RUNTIME_DIFFUSION_MODE",
+        "MLX_RUNTIME_DIFFUSION_BLOCK_SIZE",
+        "MLX_RUNTIME_DIFFUSION_THRESHOLD",
+        "MLX_RUNTIME_DIFFUSION_T2T_STEPS",
     ] {
         if let Ok(value) = std::env::var(key) {
             values.push((key, value));

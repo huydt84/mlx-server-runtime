@@ -28,6 +28,21 @@ _WORDS = (
     "linen",
 )
 
+_CODING_TASKS = (
+    "a Python class for an LRU cache with get and put methods in constant time",
+    "a Python function that merges overlapping integer intervals",
+    "a TypeScript function that debounces another function",
+    "a Python function that parses a CSV line with quoted fields",
+    "a Rust function that returns the longest common prefix of a slice of strings",
+    "a Python generator that yields the nodes of a binary tree level by level",
+    "a JSON document describing three books with title, author, year, and tags",
+    "a SQL schema for customers, orders, and order items with foreign keys",
+    "a Python function that finds the shortest path in a weighted graph",
+    "a Go function that validates that brackets in a string are balanced",
+    "a Python dataclass for a bank account with deposit and withdraw methods",
+    "a JavaScript function that groups an array of objects by a key",
+)
+
 
 @dataclass(frozen=True)
 class Prompt:
@@ -275,6 +290,11 @@ def _generate_group(
             text = (
                 f"{marker}. Produce a detailed numbered sequence with exactly the "
                 f"requested number of steps. Source material: {' '.join(words)}"
+            )
+        elif kind == "coding":
+            text = (
+                f"Write {_CODING_TASKS[index % len(_CODING_TASKS)]}. Then add a "
+                f"short usage example and explain the approach. Task id: {marker}"
             )
         elif kind == "shared-prefix":
             suffixes = int(definition["suffixes_per_group"])
