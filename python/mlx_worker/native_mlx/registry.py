@@ -309,11 +309,12 @@ _REGISTRY: dict[str, ArchitectureSpec] = {
         model_factory_name="build_deepseek_v2_model",
         cache_geometry_factory=lambda config: KVCacheGeometry(
             num_layers=int(config.num_hidden_layers),
-            num_kv_heads=int(config.num_attention_heads),
-            head_dim=int(config.q_head_dim),
+            num_kv_heads=1,
+            head_dim=int(config.latent_dim),
             dtype=_KV_DTYPES[config.kv_cache_dtype],
         ),
         supports_prefix_cache=True,
+        cache_family="mla",
         config_loader_name="load_deepseek_v2_config",
     ),
     "DeepseekV3ForCausalLM": ArchitectureSpec(
@@ -326,11 +327,12 @@ _REGISTRY: dict[str, ArchitectureSpec] = {
         model_factory_name="build_deepseek_v2_model",
         cache_geometry_factory=lambda config: KVCacheGeometry(
             num_layers=int(config.num_hidden_layers),
-            num_kv_heads=int(config.num_attention_heads),
-            head_dim=int(config.q_head_dim),
+            num_kv_heads=1,
+            head_dim=int(config.latent_dim),
             dtype=_KV_DTYPES[config.kv_cache_dtype],
         ),
         supports_prefix_cache=True,
+        cache_family="mla",
         config_loader_name="load_deepseek_v2_config",
     ),
     "Gemma3ForCausalLM": ArchitectureSpec(

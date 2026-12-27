@@ -441,12 +441,23 @@ class DeepseekV2Attention(nn.Module):
         q_pe = self.rope(q_pe, offsets)
         k_pe = self.rope(k_pe, offsets)
 
-        kv = self.kv_b_proj(kv_latent)
-        kv = kv.reshape(
-            batch_size, seq_len, self.num_heads, self.qk_nope_head_dim + self.v_head_dim
-        ).transpose(0, 2, 1, 3)
-        k_nope, values = mx.split(kv, [self.qk_nope_head_dim], axis=-1)
+        append_mla = getattr(attention_context, "append_and_attend_mla", None)
+        if callable(append_mla):
+            output = append_mla(
+                q_nope,
+                q_pe,
+                kv_latent,
+                k_pe,
+                expand_kv=self._expand_kv_latent,
+                scale=self.scale,
+                mask=attention_mask,
+            )
+            output = output.transpose(0, 2, 1, 3).reshape(
+                batch_size, seq_len, self.num_heads * self.v_head_dim
+            )
+            return self.o_proj(output)
 
+        k_nope, values = self._expand_kv_latent(kv_latent)
         k_pe_expanded = mx.broadcast_to(
             k_pe, (batch_size, self.num_heads, seq_len, self.qk_rope_head_dim)
         )
@@ -470,6 +481,18 @@ class DeepseekV2Attention(nn.Module):
             batch_size, seq_len, self.num_heads * self.v_head_dim
         )
         return self.o_proj(output)
+
+    def _expand_kv_latent(self, kv_latent: mx.array) -> tuple[mx.array, mx.array]:
+        batch_size, seq_len, _ = kv_latent.shape
+        kv = self.kv_b_proj(kv_latent)
+        kv = kv.reshape(
+            batch_size,
+            seq_len,
+            self.num_heads,
+            self.qk_nope_head_dim + self.v_head_dim,
+        ).transpose(0, 2, 1, 3)
+        k_nope, values = mx.split(kv, [self.qk_nope_head_dim], axis=-1)
+        return k_nope, values
 
 
 class DeepseekV2MLP(nn.Module):

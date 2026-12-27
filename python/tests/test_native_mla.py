@@ -1,4 +1,4 @@
-"""Unit tests for native DeepSeek-V2 and DeepSeek-V3 MLA serving."""
+"""Unit tests for native DeepSeek-V2 and DeepSeek-V3 MLA serving and latent KV."""
 
 from __future__ import annotations
 
@@ -11,15 +11,29 @@ from mlx_worker.native_mlx.attention import (
     DenseReferenceAttentionBackend,
     PagedMetalAttentionBackend,
 )
-from mlx_worker.native_mlx.cache import DenseKVCacheBackend, PagedKVCacheBackend
+from mlx_worker.native_mlx.cache import (
+    DenseKVCacheBackend,
+    KVCacheGeometry,
+    PagedKVCacheBackend,
+)
+from mlx_worker.native_mlx.execution_backends import (
+    DEFAULT_NATIVE_EXECUTION_BACKEND,
+    build_native_execution_backend,
+)
 from mlx_worker.native_mlx.interfaces import ForwardBatch, ForwardMode
 from mlx_worker.native_mlx.mapping import WeightIndex
+from mlx_worker.native_mlx.mla_attention import MlaPagedMetalAttentionBackend
+from mlx_worker.native_mlx.mla_cache import MlaPagedKVCacheBackend
 from mlx_worker.native_mlx.models.deepseek_v2_mla import (
     DeepseekV2ForCausalLM,
     DeepseekV2ModelConfig,
     DeepseekV2WeightAdapter,
     build_deepseek_v2_model,
     parse_deepseek_v2_config,
+)
+from mlx_worker.native_mlx.prefix_cache import (
+    PrefixCompatibilityFingerprint,
+    RadixPrefixCache,
 )
 from mlx_worker.native_mlx.registry import get_architecture_spec
 
@@ -84,8 +98,12 @@ def _cast_weights_fp16(model: DeepseekV2ForCausalLM) -> list[tuple[str, mx.array
 
 def _run_step(
     model: DeepseekV2ForCausalLM,
-    backend: DenseKVCacheBackend | PagedKVCacheBackend,
-    attention: DenseReferenceAttentionBackend | PagedMetalAttentionBackend,
+    backend: DenseKVCacheBackend | PagedKVCacheBackend | MlaPagedKVCacheBackend,
+    attention: (
+        DenseReferenceAttentionBackend
+        | PagedMetalAttentionBackend
+        | MlaPagedMetalAttentionBackend
+    ),
     handle: str,
     request_id: str,
     tokens: list[int],
@@ -110,9 +128,11 @@ def _run_step(
     return logits
 
 
-def test_deepseek_v2_registry_and_weight_adapter_roundtrip() -> None:
+def test_deepseek_v2_registry_and_mla_latent_bundle_parity() -> None:
     spec = get_architecture_spec("DeepseekV2ForCausalLM")
     assert spec is not None
+    assert spec.cache_family == "mla"
+    assert spec.supports_prefix_cache is True
     assert get_architecture_spec("DeepseekV3ForCausalLM") is not None
 
     config = parse_deepseek_v2_config(_tiny_mla_payload())
@@ -132,20 +152,28 @@ def test_deepseek_v2_registry_and_weight_adapter_roundtrip() -> None:
 
     loaded = build_deepseek_v2_model(config, weights)
     dense_backend = DenseKVCacheBackend(num_layers=config.num_hidden_layers)
-    paged_backend = PagedKVCacheBackend(
-        num_layers=config.num_hidden_layers,
-        num_kv_heads=config.num_attention_heads,
-        head_dim=config.q_head_dim,
-        page_size=8,
-        budget_bytes=4 * 1024 * 1024,
-        dtype=mx.float16,
-    )
     dense_attn = DenseReferenceAttentionBackend()
-    paged_attn = PagedMetalAttentionBackend()
+
+    bundle = build_native_execution_backend(
+        DEFAULT_NATIVE_EXECUTION_BACKEND,
+        KVCacheGeometry(
+            num_layers=config.num_hidden_layers,
+            num_kv_heads=1,
+            head_dim=config.latent_dim,
+            dtype=mx.float16,
+        ),
+        page_size=8,
+        cache_budget_bytes=1024 * 1024,
+        cache_family="mla",
+    )
+    mla_backend = bundle.cache_backend
+    mla_attn = bundle.attention_backend
+    assert isinstance(mla_backend, MlaPagedKVCacheBackend)
+    assert isinstance(mla_attn, MlaPagedMetalAttentionBackend)
 
     h_dense = dense_backend.create("req-dense")
-    h_paged = paged_backend.create("req-paged")
-    prefill_tokens = [1, 5, 9, 13, 21, 34]
+    h_mla = mla_backend.create("req-mla")
+    prefill_tokens = [1, 5, 9, 13, 21, 34, 7, 11, 15]
     logits_dense = _run_step(
         loaded,
         dense_backend,
@@ -156,17 +184,17 @@ def test_deepseek_v2_registry_and_weight_adapter_roundtrip() -> None:
         0,
         ForwardMode.PREFILL,
     )
-    logits_paged = _run_step(
+    logits_mla = _run_step(
         loaded,
-        paged_backend,
-        paged_attn,
-        h_paged,
-        "req-paged",
+        mla_backend,
+        mla_attn,
+        h_mla,
+        "req-mla",
         prefill_tokens,
         0,
         ForwardMode.PREFILL,
     )
-    assert float(mx.max(mx.abs(logits_dense - logits_paged)).item()) < 2e-2
+    assert float(mx.max(mx.abs(logits_dense - logits_mla)).item()) < 2e-2
 
     next_tok = int(mx.argmax(logits_dense[0, -1]).item())
     dec_dense = _run_step(
@@ -179,17 +207,83 @@ def test_deepseek_v2_registry_and_weight_adapter_roundtrip() -> None:
         len(prefill_tokens),
         ForwardMode.DECODE,
     )
-    dec_paged = _run_step(
+    dec_mla = _run_step(
         loaded,
-        paged_backend,
-        paged_attn,
-        h_paged,
-        "req-paged",
+        mla_backend,
+        mla_attn,
+        h_mla,
+        "req-mla",
         [next_tok],
         len(prefill_tokens),
         ForwardMode.DECODE,
     )
-    assert float(mx.max(mx.abs(dec_dense - dec_paged)).item()) < 2e-2
+    assert float(mx.max(mx.abs(dec_dense - dec_mla)).item()) < 2e-2
+
+
+def test_mla_latent_pool_memory_footprint_and_radix_prefix_reuse() -> None:
+    backend = MlaPagedKVCacheBackend(
+        num_layers=27,
+        head_dim=576,
+        page_size=16,
+        budget_bytes=1536 * 1024 * 1024,
+        dtype=mx.float16,
+    )
+    bytes_per_token = backend.bytes_per_page // backend.page_size
+    assert bytes_per_token == 27 * 576 * 2
+    assert bytes_per_token * 32_768 < int(1.0 * 1024**3)
+    assert backend.num_pages * backend.page_size >= 50_000
+
+    small = MlaPagedKVCacheBackend(
+        num_layers=2,
+        head_dim=16,
+        page_size=8,
+        budget_bytes=16 * 2 * 8 * 16 * 2,
+        dtype=mx.float16,
+    )
+    fingerprint = PrefixCompatibilityFingerprint(
+        checkpoint="deepseek-v2-test",
+        architecture_class="DeepseekV2ForCausalLM",
+        tokenizer_assets_hash="tok-hash",
+        model_dtype="float16",
+        kv_dtype="float16",
+        quantization="4bit",
+        page_size=8,
+    )
+    radix = RadixPrefixCache(
+        backend=small,
+        compatibility=fingerprint,
+        page_size=8,
+        max_entries=16,
+        max_bytes=small.budget_bytes,
+    )
+
+    h1 = small.create("r1")
+    res = small.reserve_batch((small.get(h1, "r1"),), (16,))
+    for layer in range(2):
+        res.stage_layer_latent(layer, mx.ones((1, 16, 16), dtype=mx.float16))
+    res.commit()
+
+    prompt = tuple(range(1, 21))
+    pub = radix.publish(h1, prompt, 16)
+    assert pub.published_pages == 2
+
+    probe = radix.probe(prompt)
+    assert probe.matched_tokens == 16
+    admission = radix.acquire("r2", prompt, probe)
+    assert admission is not None
+    assert admission.reused_tokens == 16
+    assert small.length(admission.cache_handle) == 16
+
+    res_abort = small.reserve_batch((small.get(admission.cache_handle, "r2"),), (8,))
+    res_abort.abort()
+    assert small.length(admission.cache_handle) == 16
+
+    radix.release(admission.cache_handle)
+    small.release(admission.cache_handle)
+    small.release(h1)
+    reclaimed = radix.reclaim(2)
+    assert reclaimed == 2
+    assert small.metrics()["used_pages"] == 0
 
 
 def test_deepseek_v3_qlora_and_unstacked_experts_build() -> None:
