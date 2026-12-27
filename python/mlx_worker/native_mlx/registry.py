@@ -299,6 +299,40 @@ _REGISTRY: dict[str, ArchitectureSpec] = {
         supports_images=True,
         multimodal_processor_factory_name="create_deepseek_ocr2_processor",
     ),
+    "DeepseekV2ForCausalLM": ArchitectureSpec(
+        architecture_class="DeepseekV2ForCausalLM",
+        known_good_checkpoint="mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx",
+        compatibility_probes=(),
+        module_name=".models.deepseek_v2_mla",
+        parse_config_name="parse_deepseek_v2_config",
+        weight_adapter_name="DeepseekV2WeightAdapter",
+        model_factory_name="build_deepseek_v2_model",
+        cache_geometry_factory=lambda config: KVCacheGeometry(
+            num_layers=int(config.num_hidden_layers),
+            num_kv_heads=int(config.num_attention_heads),
+            head_dim=int(config.q_head_dim),
+            dtype=_KV_DTYPES[config.kv_cache_dtype],
+        ),
+        supports_prefix_cache=True,
+        config_loader_name="load_deepseek_v2_config",
+    ),
+    "DeepseekV3ForCausalLM": ArchitectureSpec(
+        architecture_class="DeepseekV3ForCausalLM",
+        known_good_checkpoint="mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx",
+        compatibility_probes=(),
+        module_name=".models.deepseek_v2_mla",
+        parse_config_name="parse_deepseek_v2_config",
+        weight_adapter_name="DeepseekV2WeightAdapter",
+        model_factory_name="build_deepseek_v2_model",
+        cache_geometry_factory=lambda config: KVCacheGeometry(
+            num_layers=int(config.num_hidden_layers),
+            num_kv_heads=int(config.num_attention_heads),
+            head_dim=int(config.q_head_dim),
+            dtype=_KV_DTYPES[config.kv_cache_dtype],
+        ),
+        supports_prefix_cache=True,
+        config_loader_name="load_deepseek_v2_config",
+    ),
     "Gemma3ForCausalLM": ArchitectureSpec(
         architecture_class="Gemma3ForCausalLM",
         known_good_checkpoint="mlx-community/gemma-3-270m-it-qat-8bit",
@@ -418,6 +452,8 @@ _MODEL_TYPE_ARCHITECTURES: dict[str, str] = {
     "prism_hadamard_qwen35": "Qwen3_5ForConditionalGeneration",
     "gguf_qwen35": "Qwen3_5ForConditionalGeneration",
     "deepseekocr_2": "DeepseekOCR2ForCausalLM",
+    "deepseek_v2": "DeepseekV2ForCausalLM",
+    "deepseek_v3": "DeepseekV3ForCausalLM",
 }
 
 

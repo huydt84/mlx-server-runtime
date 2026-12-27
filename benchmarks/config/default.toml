@@ -144,6 +144,20 @@ width = 1024
 height = 1448
 shared_image = false
 
+# Long-context coding prompts (~16K tokens) and shared-prefix sessions (~8K
+# tokens each, 4 concurrent = ~32K logical context) for MLA benchmarks.
+[prompts.mla_context_16k]
+kind = "long"
+count = 4
+target_tokens = 13000
+
+[prompts.mla_shared_8k]
+kind = "shared-prefix"
+count = 8
+target_tokens = 6500
+prefix_groups = 1
+suffixes_per_group = 8
+
 # `tokenizer` defaults to `checkpoint`; `revision` defaults to the revision
 # the server reports at readiness. `cold_cache_allowance_tokens` (default 0) is
 # how many cached tokens a cold-cache request may reuse from a chat-template
@@ -206,6 +220,10 @@ checkpoint = "mlx-community/Qwen3-VL-4B-Instruct-4bit"
 
 [models.ocr_deepseek2]
 checkpoint = "mlx-community/DeepSeek-OCR-2-4bit"
+
+# Multi-Head Latent Attention (MLA) 128K-context MoE checkpoint.
+[models.mla_coder]
+checkpoint = "mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx"
 
 # These configurations pin the KV pool and the prefix-cache entry limit so
 # their results stay comparable across versions; native-mlx's own defaults size
@@ -281,6 +299,13 @@ environment = {}
 [runtime_configurations.vlm_native]
 backend = "native-mlx"
 environment = { MLX_RUNTIME_CONTINUOUS_BATCHING = "1", MLX_RUNTIME_NATIVE_EXECUTION_MODE = "overlap" }
+
+# Fixed 5.6 GiB KV budget so both the unabsorbed MHA baseline (~5.1 GiB at 16K)
+# and the latent MLA cache (~489 MiB active at 16K) run the exact same suite on
+# a 24 GB host without swap.
+[runtime_configurations.mla_native]
+backend = "native-mlx"
+environment = { MLX_RUNTIME_CONTINUOUS_BATCHING = "1", MLX_RUNTIME_NATIVE_EXECUTION_MODE = "overlap", MLX_RUNTIME_KV_CACHE_BYTES = "6012954214" }
 
 [runtime_configurations.transcription_sequential]
 backend = "native-mlx"
@@ -583,6 +608,32 @@ secondary_metrics = ["ttft", "tpot", "aggregate_output_tokens_per_second"]
 models = ["vlm_qwen3", "ocr_deepseek2"]
 workloads = ["vlm_screenshot_ttft_c1", "vlm_multiturn_cached_image", "ocr_dense_pdf_page"]
 
+[workloads.mla_long_context_16k_c1]
+prompt_group = "mla_context_16k"
+output_tokens = 128
+streaming = true
+load_mode = "sequential"
+concurrency = 1
+requests_per_trial = 1
+cache_state = "cold"
+primary_metric = "tpot"
+secondary_metrics = ["ttft", "end_to_end_latency", "aggregate_output_tokens_per_second"]
+
+[workloads.mla_long_context_32k_c4]
+prompt_group = "mla_shared_8k"
+output_tokens = 128
+streaming = true
+load_mode = "burst"
+concurrency = 4
+requests_per_trial = 4
+cache_state = "warm-prefix"
+primary_metric = "aggregate_output_tokens_per_second"
+secondary_metrics = ["ttft", "tpot", "end_to_end_latency"]
+
+[focuses.mla]
+models = ["mla_coder"]
+workloads = ["mla_long_context_16k_c1", "mla_long_context_32k_c4"]
+
 # Diagnostics run after measurement in separate processes and never produce
 # benchmark rows. `--profile representative` runs the first target of each
 # family; `--profile all` runs every target.
@@ -733,3 +784,12 @@ trials = 2
 runtime_configurations = ["vlm_native"]
 diagnostics = []
 coverage = { vlm_qwen3 = ["vlm_screenshot_ttft_c1", "vlm_multiturn_cached_image"], ocr_deepseek2 = ["ocr_dense_pdf_page"] }
+
+# Multi-Head Latent Attention long-context decode (16K c=1) and concurrent
+# shared-prefix throughput (4x8K = 32K logical context).
+[suites.mla]
+rounds = 2
+trials = 2
+runtime_configurations = ["mla_native"]
+diagnostics = []
+coverage = { mla_coder = ["mla_long_context_16k_c1", "mla_long_context_32k_c4"] }

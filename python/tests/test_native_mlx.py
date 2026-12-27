@@ -277,6 +277,7 @@ def test_models_directory_has_registered_architecture_modules() -> None:
     assert sorted(path.name for path in models.glob("*.py")) == [
         "__init__.py",
         "deepseek_ocr2.py",
+        "deepseek_v2_mla.py",
         "draft_context.py",
         "fermion_container.py",
         "gemma3.py",
