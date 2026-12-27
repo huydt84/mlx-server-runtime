@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import io
 from pathlib import Path
+from typing import Any
 
 import mlx.core as mx
 import pytest
@@ -223,10 +224,11 @@ def _run_request(
     messages: list[ChatMessage],
     *,
     max_tokens: int = 5,
+    model: str = "tiny-qwen3-vl",
 ):
     request = ChatCompletionRequest(
         request_id=request_id,
-        model="tiny-qwen3-vl",
+        model=model,
         messages=messages,
         max_tokens=max_tokens,
         temperature=0.0,
@@ -442,4 +444,260 @@ def test_tiny_qwen3_vl_multimodal_prefix_reuse_and_anticollision(
     )
     assert batch.grids == ((1, 4, 4),)
     assert batch.token_counts == (4,)
+    runtime.close()
+
+
+def test_deepseek_ocr2_config_weight_adapter_and_tiny_runtime(tmp_path: Path) -> None:
+    from mlx_worker.native_mlx.mapping import WeightIndex
+    from mlx_worker.native_mlx.models.deepseek_ocr2 import (
+        DeepseekOCR2ForCausalLM,
+        DeepseekOCR2ImageConfig,
+        DeepseekOCR2ModelConfig,
+        DeepseekOCR2MultimodalProcessor,
+        DeepseekOCR2Qwen2EncoderConfig,
+        DeepseekOCR2SamConfig,
+        DeepseekOCR2WeightAdapter,
+        parse_deepseek_ocr2_config,
+    )
+
+    parsed = parse_deepseek_ocr2_config(
+        {
+            "architectures": ["DeepseekOCR2ForCausalLM"],
+            "model_type": "deepseekocr_2",
+            "language_config": {
+                "hidden_size": 1280,
+                "intermediate_size": 6848,
+                "moe_intermediate_size": 896,
+                "num_attention_heads": 10,
+                "num_key_value_heads": 10,
+                "num_hidden_layers": 12,
+                "n_routed_experts": 64,
+                "n_shared_experts": 2,
+                "num_experts_per_tok": 6,
+                "first_k_dense_replace": 1,
+                "vocab_size": 129280,
+                "use_mla": False,
+                "torch_dtype": "bfloat16",
+            },
+            "vision_config": {
+                "image_size": 1024,
+                "width": {
+                    "qwen2-0-5b": {"dim": 896},
+                    "sam_vit_b": {
+                        "heads": 12,
+                        "layers": 12,
+                        "width": 768,
+                        "global_attn_indexes": [2, 5, 8, 11],
+                    },
+                },
+            },
+            "projector_config": {"input_dim": 896, "n_embed": 1280},
+        }
+    )
+    assert parsed.head_dim == 128
+    assert parsed.n_routed_experts == 64
+    assert parsed.kv_cache_dtype == "bfloat16"
+
+    adapter = DeepseekOCR2WeightAdapter()
+    plan = adapter.build_plan(
+        WeightIndex(
+            model_path=tmp_path,
+            source_files=("model.safetensors",),
+            weight_map={
+                "model.qwen2_model.model.model.layers.0.mlp.gate_proj.weight": "model.safetensors",
+                "model.qwen2_model.query_1024.weight": "model.safetensors",
+                "model.view_seperator": "model.safetensors",
+                "model.layers.0.self_attn.q_proj.weight": "model.safetensors",
+                "lm_head.weight": "model.safetensors",
+            },
+        )
+    )
+    mapped = {entry.source_name: entry.canonical_name for entry in plan.entries}
+    assert (
+        mapped["model.qwen2_model.model.model.layers.0.mlp.gate_proj.weight"]
+        == "vision_model.qwen2_encoder.layers.0.mlp.gate_proj.weight"
+    )
+    assert mapped["model.qwen2_model.query_1024.weight"] == (
+        "vision_model.qwen2_encoder.query_1024"
+    )
+    assert mapped["model.view_seperator"] == "view_separator"
+    assert mapped["lm_head.weight"] == "language_model.lm_head.weight"
+
+    tiny_cfg = DeepseekOCR2ModelConfig(
+        architecture_class="DeepseekOCR2ForCausalLM",
+        model_type="deepseekocr_2",
+        hidden_size=256,
+        intermediate_size=512,
+        moe_intermediate_size=128,
+        num_hidden_layers=2,
+        num_attention_heads=8,
+        num_key_value_heads=2,
+        head_dim=32,
+        vocab_size=64,
+        max_position_embeddings=256,
+        rms_norm_eps=1e-6,
+        rope_theta=10_000.0,
+        rope_traditional=False,
+        n_routed_experts=4,
+        n_shared_experts=1,
+        num_experts_per_tok=2,
+        first_k_dense_replace=1,
+        moe_layer_freq=1,
+        routed_scaling_factor=1.0,
+        scoring_func="softmax",
+        topk_method="greedy",
+        n_group=1,
+        topk_group=1,
+        attention_bias=False,
+        tie_word_embeddings=False,
+        bos_token_id=1,
+        eos_token_id=2,
+        image_token_id=50,
+        tile_tag="2D",
+        global_view_pos="head",
+        projector_input_dim=64,
+        projector_n_embed=256,
+        sam_config=DeepseekOCR2SamConfig(
+            image_size=64,
+            patch_size=8,
+            embed_dim=64,
+            depth=2,
+            num_heads=4,
+            mlp_ratio=2.0,
+            out_chans=32,
+            window_size=4,
+            global_attn_indexes=(1,),
+            final_out_chans=64,
+        ),
+        qwen2_encoder_config=DeepseekOCR2Qwen2EncoderConfig(
+            dim=64,
+            layers=1,
+            heads=4,
+            kv_heads=2,
+            intermediate_size=128,
+            query_1024_tokens=4,
+            query_768_tokens=1,
+        ),
+        quantization=None,
+        kv_cache_dtype="float16",
+    )
+    model = DeepseekOCR2ForCausalLM(tiny_cfg)
+    model.set_dtype(mx.float16)
+    mx.eval(model.parameters())
+    geometry = KVCacheGeometry(
+        num_layers=tiny_cfg.num_hidden_layers,
+        num_kv_heads=tiny_cfg.num_key_value_heads,
+        head_dim=tiny_cfg.head_dim,
+        dtype=mx.float16,
+    )
+    backend = build_native_execution_backend(
+        DEFAULT_NATIVE_EXECUTION_BACKEND,
+        geometry,
+        page_size=16,
+        cache_budget_bytes=4 * 1024 * 1024,
+        cache_family="kv",
+    )
+    compat = PrefixCompatibilityFingerprint(
+        checkpoint="tiny-deepseek-ocr2",
+        architecture_class="DeepseekOCR2ForCausalLM",
+        tokenizer_assets_hash="ocr-hash",
+        model_dtype="float16",
+        kv_dtype="float16",
+        quantization="None",
+        page_size=16,
+    )
+    coordinator = NativeCacheCoordinator(
+        backend=backend.cache_backend,
+        prefix_cache=RadixPrefixCache(
+            backend=backend.cache_backend,
+            compatibility=compat,
+            page_size=16,
+            max_entries=32,
+            max_bytes=4 * 1024 * 1024,
+        ),
+    )
+    executor = MlxOverlapGenerationExecutor(
+        architecture_class="DeepseekOCR2ForCausalLM",
+        model=model,
+        cache_backend=backend.cache_backend,
+        attention_backend=backend.attention_backend,
+    )
+    scheduler = NativeContinuousScheduler(
+        executor,
+        coordinator,
+        prefill_batch_size=2,
+        prefill_step_size=64,
+        execution_mode="overlap",
+        terminal_token_ids=(2,),
+    )
+    processor = DeepseekOCR2MultimodalProcessor(
+        tmp_path,
+        tiny_cfg,
+        image_config=DeepseekOCR2ImageConfig(
+            base_size=64,
+            image_size=32,
+            cropping=True,
+            min_patches=1,
+            max_patches=2,
+        ),
+    )
+
+    class _OcrFakeTokenizer:
+        def __init__(self) -> None:
+            self._tokenizer = self
+
+        def apply_chat_template(
+            self, messages: list[dict[str, Any]], **_kwargs: Any
+        ) -> list[int]:
+            return [1, 10, 11, 12]
+
+        def encode(self, text: str, **_kwargs: Any) -> list[int]:
+            return [10 + (ord(ch) % 20) for ch in text[:16]]
+
+        def decode(self, tokens: list[int], **_kwargs: Any) -> str:
+            return "".join(chr(97 + (t % 26)) for t in tokens)
+
+    tok = _OcrFakeTokenizer()
+    runtime = NativeRuntime(
+        scheduler,
+        model_ref="tiny-deepseek-ocr2",
+        prompt_tokenizer=tok,
+        decode_target=tok,
+        eos_token_ids=(2,),
+        multimodal_processor=processor,
+        supports_images=True,
+    )
+    uri_a = _png_data_uri(48, 32, (240, 240, 240))
+    uri_b = _png_data_uri(48, 32, (40, 40, 40))
+    r1 = _run_request(
+        runtime,
+        "ocr-1",
+        [
+            ChatMessage(
+                role="user",
+                content=(
+                    ImageContent(url=uri_a),
+                    TextContent(text="<image>\n<|grounding|>Convert to markdown."),
+                ),
+            )
+        ],
+        model="tiny-deepseek-ocr2",
+    )
+    assert r1.modality == "vlm"
+    assert r1.image_count == 1
+    r2 = _run_request(
+        runtime,
+        "ocr-2",
+        [
+            ChatMessage(
+                role="user",
+                content=(
+                    ImageContent(url=uri_b),
+                    TextContent(text="<image>\n<|grounding|>Convert to markdown."),
+                ),
+            )
+        ],
+        model="tiny-deepseek-ocr2",
+    )
+    assert (r2.cached_tokens or 0) == 0
     runtime.close()

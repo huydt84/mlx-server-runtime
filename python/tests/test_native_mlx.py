@@ -276,6 +276,7 @@ def test_models_directory_has_registered_architecture_modules() -> None:
     models = Path(__file__).parents[1] / "mlx_worker/native_mlx/models"
     assert sorted(path.name for path in models.glob("*.py")) == [
         "__init__.py",
+        "deepseek_ocr2.py",
         "draft_context.py",
         "fermion_container.py",
         "gemma3.py",

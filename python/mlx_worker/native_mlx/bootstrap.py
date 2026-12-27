@@ -584,6 +584,9 @@ def _load_tokenizer(model_path: Path) -> tuple[Any, Any, tuple[int, ...]]:
     bare = _load_bare_tokenizer(model_path)
     if bare is not None:
         return bare
+    local_fast = _load_local_fast_tokenizer(model_path)
+    if local_fast is not None:
+        return local_fast
     required = ("tokenizer.json", "tokenizer_config.json")
     missing = [name for name in required if not (model_path / name).exists()]
     if missing:
@@ -676,6 +679,105 @@ def _load_bare_tokenizer(
             str(model_path),
         ) from exc
     return wrapper, tokenizer, (eos,)
+
+
+def _load_local_fast_tokenizer(
+    model_path: Path,
+) -> tuple[Any, Any, tuple[int, ...]] | None:
+    """Load a local ``tokenizer.json`` without executing ``auto_map`` code.
+
+    Checkpoints that publish ``auto_map`` in ``config.json`` can cause
+    ``AutoTokenizer.from_pretrained`` to prompt interactively for remote-code
+    execution. When ``tokenizer.json`` is present, constructing
+    :class:`PreTrainedTokenizerFast` directly avoids remote code entirely.
+    """
+
+    config_path = model_path / "config.json"
+    vocabulary = model_path / "tokenizer.json"
+    if not config_path.exists() or not vocabulary.exists():
+        return None
+    try:
+        raw_config = json.loads(config_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if "auto_map" not in raw_config:
+        return None
+    tok_cfg: dict[str, Any] = {}
+    tok_cfg_path = model_path / "tokenizer_config.json"
+    if tok_cfg_path.exists():
+        try:
+            tok_cfg = json.loads(tok_cfg_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            tok_cfg = {}
+    chat_template = tok_cfg.get("chat_template")
+    template_path = model_path / "chat_template.jinja"
+    if not chat_template and template_path.exists():
+        chat_template = template_path.read_text(encoding="utf-8")
+    try:
+        from mlx_lm.tokenizer_utils import BPEStreamingDetokenizer, TokenizerWrapper
+        from tokenizers import Tokenizer
+        from transformers import PreTrainedTokenizerFast
+
+        backend = Tokenizer.from_file(str(vocabulary))
+        eos_set: list[int] = []
+        raw_eos = raw_config.get("eos_token_id")
+        if isinstance(raw_eos, int):
+            eos_set.append(int(raw_eos))
+        elif isinstance(raw_eos, list):
+            for value in raw_eos:
+                if isinstance(value, int) and int(value) not in eos_set:
+                    eos_set.append(int(value))
+
+        def _extract_token(value: Any) -> str | None:
+            if isinstance(value, str):
+                return value
+            if isinstance(value, dict) and isinstance(value.get("content"), str):
+                return value["content"]
+            return None
+
+        bos_token = _extract_token(tok_cfg.get("bos_token"))
+        eos_token = _extract_token(tok_cfg.get("eos_token"))
+        pad_token = _extract_token(tok_cfg.get("pad_token"))
+        unk_token = _extract_token(tok_cfg.get("unk_token"))
+        if eos_token is not None:
+            eos_from_tok = backend.token_to_id(eos_token)
+            if eos_from_tok is not None and int(eos_from_tok) not in eos_set:
+                eos_set.append(int(eos_from_tok))
+        elif eos_set:
+            eos_token = backend.id_to_token(eos_set[0])
+        if bos_token is None and isinstance(raw_config.get("bos_token_id"), int):
+            bos_token = backend.id_to_token(int(raw_config["bos_token_id"]))
+        init_kwargs: dict[str, Any] = {
+            "tokenizer_object": backend,
+            "clean_up_tokenization_spaces": bool(
+                tok_cfg.get("clean_up_tokenization_spaces", False)
+            ),
+        }
+        if bos_token is not None:
+            init_kwargs["bos_token"] = bos_token
+        if eos_token is not None:
+            init_kwargs["eos_token"] = eos_token
+        if pad_token is not None:
+            init_kwargs["pad_token"] = pad_token
+        if unk_token is not None:
+            init_kwargs["unk_token"] = unk_token
+        if isinstance(chat_template, str):
+            init_kwargs["chat_template"] = chat_template
+        tokenizer = PreTrainedTokenizerFast(**init_kwargs)
+        wrapper = TokenizerWrapper(
+            tokenizer,
+            BPEStreamingDetokenizer,
+            eos_token_ids=eos_set or None,
+        )
+    except Exception as exc:
+        raise _failure(
+            "TOKENIZER_LOAD_FAILED",
+            str(exc),
+            "prompt_tokenizer_readiness",
+            "malformed_checkpoint",
+            str(model_path),
+        ) from exc
+    return wrapper, tokenizer, tuple(eos_set)
 
 
 def resolve_model_path(model: str) -> Path:

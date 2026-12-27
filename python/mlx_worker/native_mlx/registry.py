@@ -281,6 +281,24 @@ _REGISTRY: dict[str, ArchitectureSpec] = {
         supports_images=True,
         multimodal_processor_factory_name="create_qwen3_vl_processor",
     ),
+    "DeepseekOCR2ForCausalLM": ArchitectureSpec(
+        architecture_class="DeepseekOCR2ForCausalLM",
+        known_good_checkpoint="mlx-community/DeepSeek-OCR-2-4bit",
+        compatibility_probes=(),
+        module_name=".models.deepseek_ocr2",
+        parse_config_name="parse_deepseek_ocr2_config",
+        weight_adapter_name="DeepseekOCR2WeightAdapter",
+        model_factory_name="build_deepseek_ocr2_model",
+        cache_geometry_factory=lambda config: KVCacheGeometry(
+            num_layers=int(config.num_hidden_layers),
+            num_kv_heads=int(config.num_key_value_heads),
+            head_dim=int(config.head_dim),
+            dtype=_KV_DTYPES[config.kv_cache_dtype],
+        ),
+        supports_prefix_cache=True,
+        supports_images=True,
+        multimodal_processor_factory_name="create_deepseek_ocr2_processor",
+    ),
     "Gemma3ForCausalLM": ArchitectureSpec(
         architecture_class="Gemma3ForCausalLM",
         known_good_checkpoint="mlx-community/gemma-3-270m-it-qat-8bit",
@@ -399,6 +417,7 @@ _REGISTRY: dict[str, ArchitectureSpec] = {
 _MODEL_TYPE_ARCHITECTURES: dict[str, str] = {
     "prism_hadamard_qwen35": "Qwen3_5ForConditionalGeneration",
     "gguf_qwen35": "Qwen3_5ForConditionalGeneration",
+    "deepseekocr_2": "DeepseekOCR2ForCausalLM",
 }
 
 

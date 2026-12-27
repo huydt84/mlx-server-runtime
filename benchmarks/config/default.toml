@@ -135,6 +135,15 @@ width = 1440
 height = 900
 shared_image = true
 
+[prompts.ocr_pdf]
+kind = "image-chat"
+count = 8
+target_tokens = 1200
+scene = "pdf"
+width = 1024
+height = 1448
+shared_image = false
+
 # `tokenizer` defaults to `checkpoint`; `revision` defaults to the revision
 # the server reports at readiness. `cold_cache_allowance_tokens` (default 0) is
 # how many cached tokens a cold-cache request may reuse from a chat-template
@@ -191,9 +200,12 @@ checkpoint = "mlx-community/Qwen3-Embedding-0.6B-bf16"
 [models.reranker]
 checkpoint = "mlx-community/Qwen3-Reranker-0.6B-4bit"
 
-# Native multimodal vision-language checkpoint.
+# Native multimodal vision-language and document OCR checkpoints.
 [models.vlm_qwen3]
 checkpoint = "mlx-community/Qwen3-VL-4B-Instruct-4bit"
+
+[models.ocr_deepseek2]
+checkpoint = "mlx-community/DeepSeek-OCR-2-4bit"
 
 # These configurations pin the KV pool and the prefix-cache entry limit so
 # their results stay comparable across versions; native-mlx's own defaults size
@@ -556,9 +568,20 @@ cache_state = "warm-prefix"
 primary_metric = "ttft"
 secondary_metrics = ["tpot", "end_to_end_latency", "aggregate_output_tokens_per_second"]
 
+[workloads.ocr_dense_pdf_page]
+prompt_group = "ocr_pdf"
+concurrency = 1
+requests_per_trial = 4
+output_tokens = 128
+streaming = true
+load_mode = "sequential"
+cache_state = "cold"
+primary_metric = "end_to_end_latency"
+secondary_metrics = ["ttft", "tpot", "aggregate_output_tokens_per_second"]
+
 [focuses.vlm]
-models = ["vlm_qwen3"]
-workloads = ["vlm_screenshot_ttft_c1", "vlm_multiturn_cached_image"]
+models = ["vlm_qwen3", "ocr_deepseek2"]
+workloads = ["vlm_screenshot_ttft_c1", "vlm_multiturn_cached_image", "ocr_dense_pdf_page"]
 
 # Diagnostics run after measurement in separate processes and never produce
 # benchmark rows. `--profile representative` runs the first target of each
@@ -703,10 +726,10 @@ runtime_configurations = ["transcription_default", "transcription_sequential", "
 diagnostics = []
 coverage = { transcription = ["transcribe_short_c1", "transcribe_long_c1"] }
 
-# Native vision-language chat and cached multi-turn screenshot workloads.
+# Native vision-language chat, cached multi-turn screenshots, and dense PDF OCR.
 [suites.vlm]
 rounds = 2
 trials = 2
 runtime_configurations = ["vlm_native"]
 diagnostics = []
-coverage = { vlm_qwen3 = ["vlm_screenshot_ttft_c1", "vlm_multiturn_cached_image"] }
+coverage = { vlm_qwen3 = ["vlm_screenshot_ttft_c1", "vlm_multiturn_cached_image"], ocr_deepseek2 = ["ocr_dense_pdf_page"] }
