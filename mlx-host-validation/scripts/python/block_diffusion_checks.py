@@ -44,12 +44,15 @@ def check_gateway(client: Client, mode: str, output: Path) -> None:
 
     prompts = answer_prompts()
     with ThreadPoolExecutor(len(prompts)) as pool:
-        texts = list(
+        concurrent = list(
             pool.map(lambda prompt: client.answer(prompt, ANSWER_TOKENS), prompts)
         )
+    require("80" in concurrent[0], f"wrong average speed: {concurrent[0]!r}")
+    require("def " in concurrent[1], f"no Python function: {concurrent[1]!r}")
+    print(f"block_diffusion_{mode}_concurrent_ok=1", flush=True)
+    texts = [client.answer(prompt, ANSWER_TOKENS) for prompt in prompts]
     require("80" in texts[0], f"wrong average speed: {texts[0]!r}")
     require("def " in texts[1], f"no Python function: {texts[1]!r}")
-    print(f"block_diffusion_{mode}_concurrent_ok=1", flush=True)
     output.write_text(
         json.dumps(
             [
