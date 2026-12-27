@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import mlx.core as mx
@@ -51,6 +51,18 @@ class BlockResult:
     changed: bool
 
 
+@dataclass(frozen=True)
+class _QueuedPass:
+    """A pass started before the tokens it reads reached the host.
+
+    ``steps`` names the request, block position, and pass number of each row.
+    """
+
+    steps: tuple[tuple[str, int, int], ...]
+    accepted: mx.array
+    changed: mx.array
+
+
 @dataclass
 class DiffusionExecutor:
     """Run prefill and denoising passes for one loaded block-diffusion model."""
@@ -61,6 +73,7 @@ class DiffusionExecutor:
     attention_backend: BlockDiffusionAttentionBackend
     settings: DiffusionSettings
     mask_token_id: int
+    _queued: _QueuedPass | None = field(default=None, init=False)
 
     def load(self, options: NativeBackendOptions) -> None:
         """Check that startup options name the loaded architecture."""
@@ -95,33 +108,61 @@ class DiffusionExecutor:
             raise BatchExecutionError("MODEL_EXECUTION_FAILED", str(exc)) from exc
 
     def denoise(self, work: Sequence[BlockWork]) -> tuple[BlockResult, ...]:
-        """Run one pass over every block and return the updated tokens."""
+        """Run one pass over every block and return the updated tokens.
 
+        A pass over a block with undecided tokens always decides one, so the
+        block needs another pass. When that holds for every block, the next
+        pass is queued before this one's tokens are read, which keeps the GPU
+        busy meanwhile. A caller that asks for other work next drops the queued
+        pass; it only wrote pages that any later pass over the block rewrites.
+        """
+
+        steps = tuple((item.request_id, item.position, item.passes) for item in work)
+        queued, self._queued = self._queued, None
         try:
-            tokens = mx.array([item.tokens for item in work], dtype=mx.int32)
-            hidden = self._forward(
-                [(item.request_id, item.cache_handle) for item in work],
-                tokens,
-                ForwardMode.DECODE,
-            )
-            accepted, changed = denoise_block(
-                self.model.project(hidden),
-                tokens,
-                mx.array([item.prompt_length for item in work]),
-                mask_token_id=self.mask_token_id,
-                settings=self.settings,
-                samplings=[item.sampling for item in work],
-                positions=[item.position for item in work],
-                passes=[item.passes for item in work],
-            )
-            mx.eval(accepted, changed)
+            if queued is not None and queued.steps == steps:
+                accepted, changed = queued.accepted, queued.changed
+            else:
+                tokens = mx.array([item.tokens for item in work], dtype=mx.int32)
+                accepted, changed = self._denoise_pass(work, tokens)
+            mx.async_eval(accepted, changed)
+            if all(self.mask_token_id in item.tokens for item in work):
+                self._queue_pass(work, accepted)
+            rows, row_changes = accepted.tolist(), changed.tolist()
         except Exception as exc:
             raise BatchExecutionError("MODEL_EXECUTION_FAILED", str(exc)) from exc
         return tuple(
             BlockResult(item.request_id, tuple(row), row_changed)
-            for item, row, row_changed in zip(
-                work, accepted.tolist(), changed.tolist(), strict=True
-            )
+            for item, row, row_changed in zip(work, rows, row_changes, strict=True)
+        )
+
+    def _queue_pass(self, work: Sequence[BlockWork], tokens: mx.array) -> None:
+        following = [replace(item, passes=item.passes + 1) for item in work]
+        accepted, changed = self._denoise_pass(following, tokens)
+        mx.async_eval(accepted, changed)
+        self._queued = _QueuedPass(
+            tuple((item.request_id, item.position, item.passes) for item in following),
+            accepted,
+            changed,
+        )
+
+    def _denoise_pass(
+        self, work: Sequence[BlockWork], tokens: mx.array
+    ) -> tuple[mx.array, mx.array]:
+        hidden = self._forward(
+            [(item.request_id, item.cache_handle) for item in work],
+            tokens,
+            ForwardMode.DECODE,
+        )
+        return denoise_block(
+            self.model.project(hidden),
+            tokens,
+            mx.array([item.prompt_length for item in work]),
+            mask_token_id=self.mask_token_id,
+            settings=self.settings,
+            samplings=[item.sampling for item in work],
+            positions=[item.position for item in work],
+            passes=[item.passes for item in work],
         )
 
     def _extend(self, request_id: str, cache_handle: str, tokens: int) -> None:

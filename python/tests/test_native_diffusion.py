@@ -169,6 +169,20 @@ def _run(
     return emitted
 
 
+def _run_submitted(
+    scheduler: BlockDiffusionScheduler, joining: SchedulableRequest
+) -> dict[str, list[int]]:
+    """Add a request to a running scheduler and return the tokens that follow."""
+
+    scheduler.submit(joining)
+    tokens: dict[str, list[int]] = {}
+    while not scheduler.idle():
+        for event in scheduler.tick():
+            if event.kind == "token":
+                tokens.setdefault(event.request_id, []).append(event.token_id)
+    return tokens
+
+
 class _WholeSequenceAttention:
     def __init__(self, mask: mx.array) -> None:
         self._mask = mask
@@ -309,6 +323,29 @@ def test_batched_requests_match_requests_run_alone(model: LLaDA2MoeModelLM) -> N
     for request in requests:
         alone = _run(_scheduler(model, settings), [request])[request.request_id]
         assert _flatten(together[request.request_id]) == _flatten(alone)
+
+
+@pytest.mark.parametrize("ticks", [1, 2, 3, 4])
+def test_a_request_that_joins_mid_block_changes_no_tokens(
+    model: LLaDA2MoeModelLM, ticks: int
+) -> None:
+    settings = DiffusionSettings.for_mode("quality")
+    first, second = _request("first", [5, 6, 7], 24), _request("second", [9, 8], 24)
+    alone = {
+        request.request_id: _run(_scheduler(model, settings), [request])
+        for request in (first, second)
+    }
+    scheduler = _scheduler(model, settings)
+    scheduler.submit(first)
+    tokens = [
+        event.token_id
+        for _ in range(ticks)
+        for event in scheduler.tick()
+        if event.kind == "token"
+    ]
+    joined = _run_submitted(scheduler, second)
+    assert tokens + joined["first"] == _flatten(alone["first"]["first"])
+    assert joined["second"] == _flatten(alone["second"]["second"])
 
 
 def test_generation_stops_at_a_terminal_token_inside_a_block(
