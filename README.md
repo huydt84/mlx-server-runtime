@@ -103,6 +103,17 @@ curl http://127.0.0.1:8003/v1/embeddings -H 'Content-Type: application/json' \
   -d '{"model": "mlx-community/Qwen3-Embedding-0.6B-bf16", "input": ["def add(a, b): return a + b"]}'
 ```
 
+Image generation works with FLUX.2-klein, which also edits images, or
+Z-Image-Turbo, on `/v1/images/generations` and `/v1/images/edits`:
+
+```bash
+~/.local/bin/mlx-air serve --model mflux-community/flux2-klein-4b-mflux-q4 \
+  --port 8005 --detach --name images
+curl http://127.0.0.1:8005/v1/images/generations -H 'Content-Type: application/json' \
+  -d '{"model": "mflux-community/flux2-klein-4b-mflux-q4", "prompt": "A red fox resting in fresh snow"}' \
+  | python3 -c 'import base64, json, sys; open("fox.png", "wb").write(base64.b64decode(json.load(sys.stdin)["data"][0]["b64_json"]))'
+```
+
 With `--detach --name NAME --port PORT` the command returns once the instance
 is ready. If the worker cannot start (for example the memory settings cannot
 hold the model), it stops the launchd service and reports the error right
@@ -164,6 +175,9 @@ curl -X POST http://127.0.0.1:8000/v1/chat/completions \
   model is a Qwen3 embedder.
 - `POST /v1/rerank` serves Cohere- and Jina-compatible reranking when the main
   model is a Qwen3 reranker.
+- `POST /v1/images/generations` and `POST /v1/images/edits` serve
+  OpenAI-compatible image generation and editing when the main model is
+  FLUX.2-klein or Z-Image-Turbo (generation only).
 
 ## Telemetry
 

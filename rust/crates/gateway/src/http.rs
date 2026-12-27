@@ -1,13 +1,15 @@
 use crate::config::RuntimeConfig;
 use crate::errors::GatewayError;
+use crate::images::ImageTask;
 use crate::openai::{ChatCompletionHttpRequest, ChatCompletionHttpResponse};
 use crate::supervisor::RuntimeState;
 use crate::telemetry::RequestTracker;
 use mlx_runtime_protocol::{
     AudioTask, BenchmarkResetState, ChatCompletionDelta, ChatCompletionRequest,
     ChatCompletionResponse, ChatMessage, ContentPart, EmbeddingRequest, EmbeddingResponse,
-    MessageContent, MessageRole, ModelKind, ModelState, ModelStatus, RerankRequest, RerankResponse,
-    SpeechRequest, SpeechResponse, TranscriptionRequest, TranscriptionResponse,
+    ImageRequest, ImageResponse, MessageContent, MessageRole, ModelKind, ModelState, ModelStatus,
+    RerankRequest, RerankResponse, SpeechRequest, SpeechResponse, TranscriptionRequest,
+    TranscriptionResponse,
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -60,6 +62,13 @@ pub trait ChatCompletionService: Send + Sync {
     fn synthesize(&self, _request: SpeechRequest) -> Result<SpeechResponse, GatewayError> {
         Err(GatewayError::Protocol(
             "speech synthesis is unavailable".to_string(),
+        ))
+    }
+
+    /// Generate or edit the images of one request.
+    fn generate_images(&self, _request: ImageRequest) -> Result<ImageResponse, GatewayError> {
+        Err(GatewayError::Protocol(
+            "image generation is unavailable".to_string(),
         ))
     }
 
@@ -120,6 +129,10 @@ impl<T: ChatCompletionService + ?Sized> ChatCompletionService for Arc<T> {
         (**self).synthesize(request)
     }
 
+    fn generate_images(&self, request: ImageRequest) -> Result<ImageResponse, GatewayError> {
+        (**self).generate_images(request)
+    }
+
     fn embed(&self, request: EmbeddingRequest) -> Result<EmbeddingResponse, GatewayError> {
         (**self).embed(request)
     }
@@ -166,6 +179,10 @@ impl ChatCompletionService for crate::ipc::WorkerClient {
 
     fn synthesize(&self, request: SpeechRequest) -> Result<SpeechResponse, GatewayError> {
         crate::ipc::WorkerClient::synthesize(self, request)
+    }
+
+    fn generate_images(&self, request: ImageRequest) -> Result<ImageResponse, GatewayError> {
+        crate::ipc::WorkerClient::generate_images(self, request)
     }
 
     fn embed(&self, request: EmbeddingRequest) -> Result<EmbeddingResponse, GatewayError> {
@@ -453,7 +470,10 @@ fn handle_connection(mut stream: TcpStream, state: AppState) -> Result<(), Gatew
     let is_speech = crate::speech::is_speech_route(&request_line);
     let is_chat = request_line.starts_with("POST /v1/chat/completions ");
     let retrieval = RetrievalTask::from_request_line(&request_line);
-    let max_text_body = if is_speech {
+    let image_task = ImageTask::from_request_line(&request_line);
+    let max_text_body = if let Some(task) = image_task {
+        Some(task.max_body_bytes())
+    } else if is_speech {
         Some(crate::speech::MAX_SPEECH_BODY_BYTES)
     } else if is_chat {
         Some(state.limits.max_chat_body_bytes)
@@ -530,6 +550,25 @@ fn handle_connection(mut stream: TcpStream, state: AppState) -> Result<(), Gatew
                 &response.body,
             ),
         };
+    }
+
+    if let Some(task) = image_task {
+        let disconnect_monitor = DisconnectMonitor::start(stream.try_clone()?)?;
+        let response = handle_image_request(
+            task,
+            headers.get("content-type").map(String::as_str),
+            &body,
+            &state,
+            Some(disconnect_monitor.disconnected()),
+        );
+        drop(disconnect_monitor);
+        write_response(
+            &mut stream,
+            &response.status,
+            response.content_type,
+            &response.body,
+        )?;
+        return Ok(());
     }
 
     if let Some(task) = retrieval {
@@ -1341,6 +1380,7 @@ enum ModelEndpoint {
     Chat,
     Transcription,
     Speech,
+    Images,
     Embeddings,
     Rerank,
 }
@@ -1371,6 +1411,7 @@ fn require_endpoint(
         (ModelKind::Chat, ModelEndpoint::Chat)
         | (ModelKind::SpeechToText, ModelEndpoint::Transcription)
         | (ModelKind::TextToSpeech, ModelEndpoint::Speech)
+        | (ModelKind::ImageGeneration, ModelEndpoint::Images)
         | (ModelKind::Embedding, ModelEndpoint::Embeddings)
         | (ModelKind::Rerank, ModelEndpoint::Rerank) => Ok(status),
         (ModelKind::Chat, ModelEndpoint::Transcription) if state.transcription_model.is_some() => {
@@ -1392,6 +1433,7 @@ fn require_endpoint(
                     ModelKind::TextToSpeech => "text-to-speech",
                     ModelKind::Embedding => "embedding",
                     ModelKind::Rerank => "rerank",
+                    ModelKind::ImageGeneration => "image generation",
                 }
             ),
         )),
@@ -1607,6 +1649,82 @@ fn handle_speech_request(
         Err(err) => {
             request_tracker.finish(0, 0, None, cancelled, Some(err.to_string()));
             Err(standalone_model_error_response(&err))
+        }
+    }
+}
+
+fn handle_image_request(
+    task: ImageTask,
+    content_type: Option<&str>,
+    body: &[u8],
+    state: &AppState,
+    disconnected: Option<Arc<AtomicBool>>,
+) -> HttpResponse {
+    let status = match require_endpoint(ModelEndpoint::Images, state) {
+        Ok(status) => status,
+        Err(response) => return response,
+    };
+    let request = match task.parse(content_type, body) {
+        Ok(request) => request,
+        Err(message) => return json_error_response("400 Bad Request", "INVALID_REQUEST", &message),
+    };
+    if request.model != state.model {
+        return json_error_response(
+            "400 Bad Request",
+            "INVALID_REQUEST",
+            &format!(
+                "requested model does not match the configured model '{}'",
+                state.model
+            ),
+        );
+    }
+    if !status.ready {
+        return not_ready_error(&status);
+    }
+
+    let (_permit, queue_time_ms) =
+        match admit_standalone_request(state, "image", disconnected.as_deref()) {
+            Ok(admitted) => admitted,
+            Err(response) => return response,
+        };
+    let request_tracker = RequestTracker::new(
+        state.runtime.metrics.clone(),
+        request.request_id.clone(),
+        request.model.clone(),
+        0,
+        false,
+        queue_time_ms,
+        false,
+        0,
+    );
+    let Some(backend) = standalone_backend(state) else {
+        request_tracker.finish(0, 0, None, false, Some("backend unavailable".to_string()));
+        return not_ready_error(&status);
+    };
+
+    let cancel_on_disconnect = DisconnectCancellation::start(
+        disconnected.clone(),
+        backend.clone(),
+        request.request_id.clone(),
+    );
+    let result = backend.generate_images(request);
+    drop(cancel_on_disconnect);
+    let cancelled = disconnected
+        .as_ref()
+        .is_some_and(|flag| flag.load(Ordering::Relaxed));
+
+    match result {
+        Ok(response) => {
+            request_tracker.finish(0, 0, Some("stop".to_string()), cancelled, None);
+            HttpResponse {
+                status: "200 OK".to_string(),
+                content_type: "application/json",
+                body: crate::images::render_response(&response),
+            }
+        }
+        Err(err) => {
+            request_tracker.finish(0, 0, None, cancelled, Some(err.to_string()));
+            standalone_model_error_response(&err)
         }
     }
 }
@@ -5663,6 +5781,134 @@ mod tests {
         assert!(stream_body(&state, b"{}").starts_with("HTTP/1.1 404"));
         let speech = handle_speech_request(&speech_body("test-model"), &state, None).unwrap_err();
         assert_eq!(speech.status, "404 Not Found");
+    }
+
+    struct ImageService {
+        result: Result<Vec<u8>, GatewayError>,
+        seen: Mutex<Vec<ImageRequest>>,
+    }
+
+    impl ImageService {
+        fn new(result: Result<Vec<u8>, GatewayError>) -> Arc<Self> {
+            Arc::new(Self {
+                result,
+                seen: Mutex::new(Vec::new()),
+            })
+        }
+    }
+
+    impl ChatCompletionService for ImageService {
+        fn complete(
+            &self,
+            _request: ChatCompletionRequest,
+        ) -> Result<ChatCompletionResponse, GatewayError> {
+            Err(GatewayError::Protocol("chat is not used".to_string()))
+        }
+
+        fn generate_images(&self, request: ImageRequest) -> Result<ImageResponse, GatewayError> {
+            let (request_id, model) = (request.request_id.clone(), request.model.clone());
+            self.seen.lock().unwrap().push(request);
+            match &self.result {
+                Ok(image) => Ok(ImageResponse {
+                    request_id,
+                    model,
+                    images_base64: vec![crate::audio::base64_encode(image)],
+                    width: 1024,
+                    height: 1024,
+                    seed: 3,
+                    text_encode_latency_ms: None,
+                    denoise_latency_ms: None,
+                    decode_latency_ms: None,
+                    image_encode_latency_ms: None,
+                }),
+                Err(GatewayError::InvalidRequest(message)) => {
+                    Err(GatewayError::InvalidRequest(message.clone()))
+                }
+                Err(err) => Err(GatewayError::Protocol(err.to_string())),
+            }
+        }
+    }
+
+    fn image_body(model: &str) -> Vec<u8> {
+        json!({"model": model, "prompt": "private words"})
+            .to_string()
+            .into_bytes()
+    }
+
+    #[test]
+    fn image_instance_returns_images_and_serves_nothing_else() {
+        let service = ImageService::new(Ok(b"PNG".to_vec()));
+        let state = state_with_kind(
+            Some(ModelKind::ImageGeneration),
+            ModelState::Ready,
+            service.clone(),
+        );
+        let body = image_body("test-model");
+        let response = handle_image_request(ImageTask::Generate, None, &body, &state, None);
+        assert_eq!(response.status, "200 OK", "{}", response.body);
+        let rendered: Value = serde_json::from_str(&response.body).unwrap();
+        assert_eq!(rendered["data"][0]["b64_json"], "UE5H");
+        assert_eq!(service.seen.lock().unwrap()[0].prompt, "private words");
+
+        let chat = handle_chat_completion(b"{}", &state, None);
+        assert_eq!(error_body(&chat)["code"], "ENDPOINT_NOT_SERVED");
+    }
+
+    #[test]
+    fn image_failures_keep_the_prompt_out_of_the_error() {
+        let ready = Some(ModelKind::ImageGeneration);
+        let failure = |message: &str| Err(GatewayError::Protocol(message.to_string()));
+        let cases = [
+            (
+                Some(ModelKind::Chat),
+                ModelState::Ready,
+                "test-model",
+                Ok(vec![1]),
+                "404 Not Found",
+            ),
+            (
+                None,
+                ModelState::LoadingWeights,
+                "test-model",
+                Ok(vec![1]),
+                "503 Service Unavailable",
+            ),
+            (
+                ready,
+                ModelState::WarmingUp,
+                "test-model",
+                Ok(vec![1]),
+                "503 Service Unavailable",
+            ),
+            (
+                ready,
+                ModelState::Ready,
+                "other-model",
+                Ok(vec![1]),
+                "400 Bad Request",
+            ),
+            (
+                ready,
+                ModelState::Ready,
+                "test-model",
+                Err(GatewayError::InvalidRequest("cannot edit".to_string())),
+                "400 Bad Request",
+            ),
+            (
+                ready,
+                ModelState::Ready,
+                "test-model",
+                failure("image generation failed (RuntimeError)"),
+                "502 Bad Gateway",
+            ),
+        ];
+        for (kind, model_state, model, result, expected) in cases {
+            let state = state_with_kind(kind, model_state, ImageService::new(result));
+            let body = image_body(model);
+            let response = handle_image_request(ImageTask::Generate, None, &body, &state, None);
+            assert_eq!(response.status, expected, "{}", response.body);
+            assert!(!response.body.contains("private"), "{}", response.body);
+        }
     }
 
     #[test]

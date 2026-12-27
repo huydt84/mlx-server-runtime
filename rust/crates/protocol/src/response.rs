@@ -486,6 +486,48 @@ pub struct SpeechResponse {
     pub audio_encode_latency_ms: Option<u32>,
 }
 
+/// The images of one request.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImageResponse {
+    /// Request identifier copied from the request.
+    pub request_id: String,
+    /// Model that served the request.
+    pub model: String,
+    /// PNG files, each standard base64 encoded.
+    pub images_base64: Vec<String>,
+    /// Image width in pixels.
+    pub width: u32,
+    /// Image height in pixels.
+    pub height: u32,
+    /// Noise seed of the first image; each later image adds one.
+    pub seed: u32,
+    /// Time spent encoding the prompt and the reference images.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_encode_latency_ms: Option<u32>,
+    /// Time spent in denoising steps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub denoise_latency_ms: Option<u32>,
+    /// Time spent turning latents into pixels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decode_latency_ms: Option<u32>,
+    /// Time spent encoding PNG files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_encode_latency_ms: Option<u32>,
+}
+
+impl std::fmt::Debug for ImageResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ImageResponse")
+            .field("request_id", &self.request_id)
+            .field("model", &self.model)
+            .field("images", &self.images_base64.len())
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .field("seed", &self.seed)
+            .finish()
+    }
+}
+
 /// Embeddings of one request.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EmbeddingResponse {

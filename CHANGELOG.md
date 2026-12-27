@@ -13,6 +13,11 @@ and versions follow [Semantic Versioning](https://semver.org/).
   at a time and streams each block when it is final.
   `MLX_RUNTIME_DIFFUSION_MODE=speed|quality` selects the published thresholds. The
   `block_diffusion` benchmark suite covers it.
+- `POST /v1/images/generations` and `POST /v1/images/edits` (OpenAI-compatible) on
+  instances that serve FLUX.2-klein-4B or Z-Image-Turbo in mflux format, such as
+  `mlx-air serve --model mflux-community/flux2-klein-4b-mflux-q4`. Z-Image-Turbo
+  generates images but does not edit them. The `image_generation` benchmark suite
+  covers both.
 - `POST /v1/embeddings` (OpenAI-compatible) and `POST /v1/rerank` (Cohere- and
   Jina-compatible) on instances that serve a Qwen3 embedder or reranker, such as
   `mlx-air serve --model mlx-community/Qwen3-Embedding-0.6B-bf16`. The `retrieval`

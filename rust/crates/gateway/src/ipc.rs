@@ -3,8 +3,8 @@ use crate::telemetry::MetricsRegistry;
 use mlx_runtime_protocol::{
     decode_worker_event, encode_gateway_command, BenchmarkResetState, ChatCompletionDelta,
     ChatCompletionRequest, ChatCompletionResponse, EmbeddingRequest, EmbeddingResponse,
-    GatewayCommand, RerankRequest, RerankResponse, SpeechRequest, SpeechResponse,
-    TranscriptionRequest, TranscriptionResponse, WorkerEvent,
+    GatewayCommand, ImageRequest, ImageResponse, RerankRequest, RerankResponse, SpeechRequest,
+    SpeechResponse, TranscriptionRequest, TranscriptionResponse, WorkerEvent,
 };
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
@@ -135,6 +135,30 @@ impl WorkerClient {
             "mlx_audio_output_ms_by_backend_total",
             &[("backend", "mlx-speech")],
             duration_ms(response.duration),
+        );
+        Ok(response)
+    }
+
+    /// Sends an image request and waits for the encoded images.
+    pub fn generate_images(&self, request: ImageRequest) -> Result<ImageResponse, GatewayError> {
+        let request_id = request.request_id.clone();
+        let response = self.request_result(
+            &request_id,
+            GatewayCommand::Image { request },
+            |event| match event {
+                WorkerEvent::Image { response } => Some(response),
+                _ => None,
+            },
+        )?;
+        self.record_latencies(
+            "mlx-image",
+            "image",
+            &[
+                ("image_text_encode", response.text_encode_latency_ms),
+                ("image_denoise", response.denoise_latency_ms),
+                ("image_decode", response.decode_latency_ms),
+                ("image_encode", response.image_encode_latency_ms),
+            ],
         );
         Ok(response)
     }
@@ -324,6 +348,7 @@ impl WorkerClient {
                     WorkerEvent::BenchmarkReset { .. } => continue,
                     WorkerEvent::Transcription { .. }
                     | WorkerEvent::Speech { .. }
+                    | WorkerEvent::Image { .. }
                     | WorkerEvent::Embedding { .. }
                     | WorkerEvent::Rerank { .. } => continue,
                     WorkerEvent::ChatCompletionDelta { delta } => {
@@ -1308,6 +1333,7 @@ impl WorkerClient {
                     WorkerEvent::ChatCompletion { response, .. } => response.request_id.clone(),
                     WorkerEvent::Transcription { response } => response.request_id.clone(),
                     WorkerEvent::Speech { response } => response.request_id.clone(),
+                    WorkerEvent::Image { response } => response.request_id.clone(),
                     WorkerEvent::Embedding { response } => response.request_id.clone(),
                     WorkerEvent::Rerank { response } => response.request_id.clone(),
                     WorkerEvent::Error { request_id, .. } => request_id.clone(),

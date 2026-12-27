@@ -7,6 +7,7 @@ import statistics as stdlib_statistics
 from collections import defaultdict
 from typing import Any
 
+from mlx_benchmark.images import IMAGES
 from mlx_benchmark.retrieval import RETRIEVAL_ENDPOINTS
 
 METRICS = {
@@ -25,6 +26,7 @@ _RETRIEVAL_METRICS = (
     "input_tokens_per_second",
     "requests_per_second",
 )
+_IMAGE_METRICS = ("end_to_end_latency", "requests_per_second")
 _CHAT_METRICS = (
     "ttft",
     "tpot",
@@ -45,7 +47,8 @@ def endpoint_metrics(endpoint: str) -> tuple[str, ...]:
     """Return the metrics a workload on ``endpoint`` can measure.
 
     Args:
-        endpoint: ``chat``, ``transcription``, ``embeddings``, or ``rerank``.
+        endpoint: ``chat``, ``transcription``, ``embeddings``, ``rerank``, or
+            ``images``.
 
     Returns:
         Metric names in report order.
@@ -55,6 +58,8 @@ def endpoint_metrics(endpoint: str) -> tuple[str, ...]:
         return _TRANSCRIPTION_METRICS
     if endpoint in RETRIEVAL_ENDPOINTS:
         return _RETRIEVAL_METRICS
+    if endpoint == IMAGES:
+        return _IMAGE_METRICS
     return _CHAT_METRICS
 
 

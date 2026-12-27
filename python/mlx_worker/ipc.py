@@ -19,7 +19,14 @@ ModelState = Literal[
     "unloading",
 ]
 
-ModelKind = Literal["chat", "speech-to-text", "text-to-speech", "embedding", "rerank"]
+ModelKind = Literal[
+    "chat",
+    "speech-to-text",
+    "text-to-speech",
+    "embedding",
+    "rerank",
+    "image-generation",
+]
 """What a model does, which decides the HTTP endpoints an instance serves."""
 
 SpeechFormat = Literal["opus", "wav"]
@@ -376,6 +383,63 @@ class SpeechResponse:
     duration: float
     inference_latency_ms: int | None = None
     audio_encode_latency_ms: int | None = None
+
+
+@dataclass(frozen=True)
+class ImageRequest:
+    """An image generation or editing request.
+
+    Attributes:
+        request_id: Gateway-assigned request identifier.
+        model: Image model requested by the client.
+        prompt: Text to draw or change to make. Left out of ``repr`` so it
+            cannot reach a log or an error message.
+        width: Image width in pixels, or ``None`` to let the worker choose.
+        height: Image height in pixels, or ``None`` to let the worker choose.
+        steps: Denoising steps, or ``None`` for the model's default.
+        seed: Noise seed, or ``None`` for a random one.
+        count: Images to draw.
+        references_base64: Encoded reference images to edit.
+    """
+
+    request_id: str
+    model: str
+    prompt: str = field(repr=False)
+    width: int | None = None
+    height: int | None = None
+    steps: int | None = None
+    seed: int | None = None
+    count: int = 1
+    references_base64: tuple[str, ...] = field(default=(), repr=False)
+
+
+@dataclass(frozen=True)
+class ImageResponse:
+    """The images of one request.
+
+    Attributes:
+        request_id: Request identifier copied from the request.
+        model: Model that served the request.
+        images_base64: PNG files, each standard base64 encoded.
+        width: Image width in pixels.
+        height: Image height in pixels.
+        seed: Noise seed of the first image; each later image adds one.
+        text_encode_latency_ms: Time spent encoding the prompt and references.
+        denoise_latency_ms: Time spent in denoising steps.
+        decode_latency_ms: Time spent turning latents into pixels.
+        image_encode_latency_ms: Time spent encoding PNG files.
+    """
+
+    request_id: str
+    model: str
+    images_base64: tuple[str, ...] = field(repr=False)
+    width: int
+    height: int
+    seed: int
+    text_encode_latency_ms: int | None = None
+    denoise_latency_ms: int | None = None
+    decode_latency_ms: int | None = None
+    image_encode_latency_ms: int | None = None
 
 
 @dataclass(frozen=True)
@@ -766,6 +830,7 @@ def decode_command(
     | BenchmarkResetRequest
     | TranscriptionRequest
     | SpeechRequest
+    | ImageRequest
     | EmbeddingRequest
     | RerankRequest
     | None
@@ -802,6 +867,10 @@ def decode_command(
             language=request.get("language"),
             response_format=response_format,
         )
+    if payload.get("type") == "image":
+        request = payload["request"]
+        references = tuple(request.get("references_base64", ()))
+        return ImageRequest(**{**request, "references_base64": references})
     if payload.get("type") == "embedding":
         request = payload["request"]
         return EmbeddingRequest(
@@ -856,6 +925,7 @@ def encode_event(
         | BenchmarkResetState
         | TranscriptionResponse
         | SpeechResponse
+        | ImageResponse
         | EmbeddingResponse
         | RerankResponse
     ),
@@ -989,6 +1059,8 @@ def encode_event(
         payload = {"type": "transcription", "response": response}
     elif isinstance(event, SpeechResponse):
         payload = {"type": "speech", "response": asdict(event)}
+    elif isinstance(event, ImageResponse):
+        payload = {"type": "image", "response": asdict(event)}
     elif isinstance(event, EmbeddingResponse):
         payload = {"type": "embedding", "response": asdict(event)}
     elif isinstance(event, RerankResponse):
@@ -1012,6 +1084,7 @@ def decode_event(
     | BenchmarkResetState
     | TranscriptionResponse
     | SpeechResponse
+    | ImageResponse
     | EmbeddingResponse
     | RerankResponse
     | None
@@ -1041,6 +1114,10 @@ def decode_event(
         )
     if payload.get("type") == "speech":
         return SpeechResponse(**payload["response"])
+    if payload.get("type") == "image":
+        response = payload["response"]
+        images = tuple(response["images_base64"])
+        return ImageResponse(**{**response, "images_base64": images})
     if payload.get("type") == "embedding":
         response = payload["response"]
         return EmbeddingResponse(

@@ -16,7 +16,7 @@ from mlx_worker.ipc import (
     BenchmarkResetState,
     decode_event,
 )
-from mlx_worker.speech_worker import _serve
+from mlx_worker.standalone import serve_requests
 from mlx_worker.transcription import (
     TranscriptionService,
     WhisperTranscriptionEngine,
@@ -608,7 +608,7 @@ def test_speech_worker_handles_benchmark_reset() -> None:
         )
         right.sendall(payload)
         right.shutdown(socket.SHUT_WR)
-        _serve(left, lambda _cmd, _cancel: None, "speech-to-text")  # type: ignore[arg-type]
+        serve_requests(left, lambda _cmd, _cancel: None, "speech-to-text")  # type: ignore[arg-type]
         raw = right.recv(4096)
     finally:
         left.close()

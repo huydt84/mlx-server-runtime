@@ -11,12 +11,12 @@ pub use events::{
 };
 pub use request::{
     AudioTask, ChatCompletionRequest, ChatMessage, ContentPart, EmbeddingRequest, FunctionCall,
-    HealthCheck, ImageUrl, MessageContent, MessageRole, RerankRequest, SpeechFormat, SpeechRequest,
-    ToolCall, ToolKind, TranscriptionRequest,
+    HealthCheck, ImageRequest, ImageUrl, MessageContent, MessageRole, RerankRequest, SpeechFormat,
+    SpeechRequest, ToolCall, ToolKind, TranscriptionRequest,
 };
 pub use response::{
     BenchmarkResetState, ChatCompletionDelta, ChatCompletionResponse, EmbeddingResponse,
-    RerankResponse, SchedulerMetricsEvent, SpeechResponse, ToolCallDelta, TranscriptionResponse,
-    TranscriptionSegment, TranscriptionWord, WorkerError, WorkerReady,
+    ImageResponse, RerankResponse, SchedulerMetricsEvent, SpeechResponse, ToolCallDelta,
+    TranscriptionResponse, TranscriptionSegment, TranscriptionWord, WorkerError, WorkerReady,
 };
 pub use status::{ModelError, ModelKind, ModelLoadProgress, ModelState, ModelStatus, ModelSummary};

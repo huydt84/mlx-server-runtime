@@ -35,6 +35,7 @@ All Prometheus metrics exposed at `GET /metrics` (configurable via `telemetry.me
 | `mlx_latency_by_backend_ms{backend="mlx-audio",modality="audio",kind}` | Latest audio latency: `kind="audio_decode"` (upload to samples) or `kind="audio_inference"` (Whisper) |
 | `mlx_latency_by_backend_ms{backend="mlx-speech",modality="audio",kind}` | Latest text-to-speech latency: `kind="speech_inference"` (text to samples) or `kind="speech_encode"` (samples to OGG/Opus or WAV) |
 | `mlx_latency_by_backend_ms{backend="mlx-embedding",modality="text",kind}`, `mlx_latency_by_backend_ms{backend="mlx-rerank",modality="text",kind}` | Latest embedding or rerank latency: `kind="tokenize"` or `kind="inference"` (from the end of tokenization to the last result, including steps shared with other requests) |
+| `mlx_latency_by_backend_ms{backend="mlx-image",modality="image",kind}` | Latest image request: `kind="image_text_encode"` (prompt and uploads), `kind="image_denoise"`, `kind="image_decode"` (latents to pixels), or `kind="image_encode"` (pixels to PNG) |
 | `mlx_latency_by_backend_ms{backend="gateway",modality="audio",kind="gateway_queue"}` | Latest admission queue wait of an audio request |
 
 ## Histograms

@@ -61,3 +61,21 @@ def test_cached_hub_config_is_read_without_a_download(
     )
     monkeypatch.setattr(huggingface_hub, "hf_hub_download", refuse)
     assert detect_model_kind("org/whisper") == "speech-to-text"
+
+
+@pytest.mark.parametrize(
+    ("tensor", "expected"),
+    [
+        ("double_stream_modulation_img.linear.weight", "image-generation"),
+        ("cap_embedder.0.weight", "image-generation"),
+        ("some_other_transformer.weight", "chat"),
+    ],
+)
+def test_image_models_are_known_by_their_transformer(
+    tmp_path: Path, tensor: str, expected: str
+) -> None:
+    folder = tmp_path / "transformer"
+    folder.mkdir()
+    index = {"weight_map": {tensor: "0.safetensors"}}
+    (folder / "model.safetensors.index.json").write_text(json.dumps(index))
+    assert detect_model_kind(str(tmp_path)) == expected

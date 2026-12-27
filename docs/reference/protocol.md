@@ -64,7 +64,7 @@ Status JSON fields:
 | `warmup_passed` | bool | Warmup result |
 | `last_warmup_at` | int or null | Unix timestamp |
 | `last_warmup_latency_ms` | int or null | Warmup duration |
-| `kind` | string or null | What the model does: `chat`, `speech-to-text`, `text-to-speech`, `embedding`, or `rerank`. Decides the HTTP endpoints; null counts as `chat` once the model is ready |
+| `kind` | string or null | What the model does: `chat`, `speech-to-text`, `text-to-speech`, `embedding`, `rerank`, or `image-generation`. Decides the HTTP endpoints; null counts as `chat` once the model is ready |
 
 When `last_error` is present, it may include:
 
@@ -165,6 +165,24 @@ unset; `response_format` is `opus` or `wav`.
     "voice": "F1",
     "language": "en",
     "response_format": "opus"
+  }
+}
+```
+
+**Image:** a picture to draw, or to edit when `references_base64` is present.
+`width`, `height`, `steps`, and `seed` are omitted when the worker should choose.
+
+```json
+{
+  "type": "image",
+  "request": {
+    "request_id": "image-1",
+    "model": "mflux-community/flux2-klein-4b-mflux-q4",
+    "prompt": "A red fox resting in fresh snow",
+    "width": 1024,
+    "height": 1024,
+    "seed": 7,
+    "count": 1
   }
 }
 ```
@@ -294,6 +312,32 @@ input: `INVALID_REQUEST` for an unknown voice or language or a text with nothing
 to speak, and `WORKER_ERROR` for model failures and cancelled requests. A
 speech worker answers a request with `WORKER_ERROR` without running it when its
 `cancel_request` has already arrived.
+
+**Image** (result of an image command): PNG files, base64 encoded, and the time
+spent in each stage.
+
+```json
+{
+  "type": "image",
+  "response": {
+    "request_id": "image-1",
+    "model": "mflux-community/flux2-klein-4b-mflux-q4",
+    "images_base64": ["iVBORw0KGgo..."],
+    "width": 1024,
+    "height": 1024,
+    "seed": 7,
+    "text_encode_latency_ms": 60,
+    "denoise_latency_ms": 20000,
+    "decode_latency_ms": 1200,
+    "image_encode_latency_ms": 40
+  }
+}
+```
+
+An image failure is an `error` event that never quotes the prompt:
+`INVALID_REQUEST` for input the client must change, and `WORKER_ERROR` for model
+failures and cancelled requests. `cancel_request` takes effect between denoising
+steps.
 
 **Embedding** (result of an embedding command): one vector per input, in order.
 Each is a base64 string of little-endian 32-bit floats.

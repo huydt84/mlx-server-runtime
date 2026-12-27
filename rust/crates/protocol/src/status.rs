@@ -41,6 +41,8 @@ pub enum ModelKind {
     Embedding,
     /// Query-document relevance scoring.
     Rerank,
+    /// Image generation and editing.
+    ImageGeneration,
 }
 
 /// Error metadata for a model lifecycle transition.

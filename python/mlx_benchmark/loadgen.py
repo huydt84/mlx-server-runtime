@@ -13,6 +13,7 @@ from functools import partial
 from typing import Any
 from urllib.parse import urlsplit
 
+from mlx_benchmark.images import IMAGES, ImageBody, output_summary, request_body
 from mlx_benchmark.prompts import Prompt, prompt_messages
 from mlx_benchmark.retrieval import (
     RETRIEVAL_ENDPOINTS,
@@ -80,6 +81,17 @@ class _HttpConnection:
             content_type="application/json",
             accept="application/json",
             reader_fn=partial(_read_retrieval_response, endpoint),
+        )
+
+    async def post_image(
+        self, path: str, body: ImageBody
+    ) -> tuple[dict[str, Any], bool]:
+        return await self._post(
+            path,
+            body=body.data,
+            content_type=body.content_type,
+            accept="application/json",
+            reader_fn=_read_image_response,
         )
 
     async def _post(
@@ -198,6 +210,17 @@ class _AsyncHttpPool:
         return await self._run_pooled(
             lambda connection: connection.post_retrieval(
                 f"{self.api_path}/{endpoint}", endpoint, payload
+            ),
+            timeout_seconds,
+        )
+
+    async def post_image(
+        self, model: str, prompt: Prompt, timeout_seconds: int
+    ) -> dict[str, Any]:
+        body = request_body(model, prompt.text, prompt.settings)
+        return await self._run_pooled(
+            lambda connection: connection.post_image(
+                f"{self.api_path}/images/{body.path}", body
             ),
             timeout_seconds,
         )
@@ -363,6 +386,16 @@ async def execute_setup_prompts(
                     "prompt_name": prompt.name,
                     "prompt_sha256": prompt.sha256,
                     "audio_seconds": float(prompt.audio_seconds or 0.0),
+                }
+            if endpoint == IMAGES:
+                await pool.post_image(
+                    model["checkpoint"],
+                    prompt,
+                    int(sampling["request_timeout_seconds"]),
+                )
+                return {
+                    "prompt_name": prompt.name,
+                    "prompt_sha256": prompt.sha256,
                 }
             if endpoint in RETRIEVAL_ENDPOINTS:
                 response = await pool.post_retrieval(
@@ -598,14 +631,17 @@ async def _execute_request(
         return await _execute_transcription_request(
             pool, model, sampling, prompt, record, request_index, state
         )
-    if endpoint in RETRIEVAL_ENDPOINTS:
+    if endpoint == IMAGES or endpoint in RETRIEVAL_ENDPOINTS:
+        timeout_seconds = int(sampling["request_timeout_seconds"])
+        checkpoint = model["checkpoint"]
         try:
             record.update(
-                await pool.post_retrieval(
-                    endpoint,
-                    model["checkpoint"],
-                    prompt,
-                    int(sampling["request_timeout_seconds"]),
+                await (
+                    pool.post_image(checkpoint, prompt, timeout_seconds)
+                    if endpoint == IMAGES
+                    else pool.post_retrieval(
+                        endpoint, checkpoint, prompt, timeout_seconds
+                    )
                 )
             )
             record["status"] = "succeeded"
@@ -738,6 +774,28 @@ async def _read_retrieval_response(
         "total_tokens": int(usage["total_tokens"]),
         "output_sha256": hashlib.sha256(json.dumps(values).encode()).hexdigest(),
         "output_values": values,
+        "finish_reason": "stop",
+    }
+
+
+async def _read_image_response(
+    status: int,
+    headers: dict[str, str],
+    reader: asyncio.StreamReader,
+    first_byte_ns: int,
+) -> dict[str, Any]:
+    body = b"".join([chunk async for chunk in _body_chunks(headers, reader)])
+    completed_ns = time.monotonic_ns()
+    if status != 200:
+        raise LoadGenerationError(f"HTTP {status}: {body.decode(errors='replace')}")
+    digest, thumbnail = output_summary(json.loads(body))
+    return {
+        "first_byte_monotonic_ns": first_byte_ns,
+        "first_token_monotonic_ns": completed_ns,
+        "final_token_monotonic_ns": completed_ns,
+        "completed_monotonic_ns": completed_ns,
+        "output_sha256": digest,
+        "output_values": thumbnail,
         "finish_reason": "stop",
     }
 

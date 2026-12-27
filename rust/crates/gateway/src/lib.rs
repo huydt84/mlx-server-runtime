@@ -13,6 +13,7 @@ mod environment;
 mod errors;
 mod foreground;
 mod http;
+mod images;
 mod instances;
 mod ipc;
 mod openai;

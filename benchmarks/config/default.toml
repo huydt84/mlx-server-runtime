@@ -107,6 +107,34 @@ texts = 1
 shortest_tokens = 24
 target_tokens = 24
 
+# One image per prompt, drawn with the prompt's index as its seed. `editing`
+# starts from a fixed synthetic picture of the same size. `target_tokens` is
+# not used.
+[prompts.image_flux2_1024]
+kind = "image"
+count = 2
+target_tokens = 32
+width = 1024
+height = 1024
+steps = 4
+
+[prompts.image_z_1024]
+kind = "image"
+count = 2
+target_tokens = 32
+width = 1024
+height = 1024
+steps = 8
+
+[prompts.image_edit_1024]
+kind = "image"
+count = 2
+target_tokens = 32
+width = 1024
+height = 1024
+steps = 4
+editing = true
+
 [prompts.rag_passages]
 kind = "text-batch"
 count = 6
@@ -244,6 +272,13 @@ checkpoint = "mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx"
 checkpoint = "mlx-community/LLaDA2.1-mini-4bit"
 cold_cache_allowance_tokens = 32
 
+# Standalone image generation instances; only FLUX.2-klein edits images.
+[models.image_flux2]
+checkpoint = "mflux-community/flux2-klein-4b-mflux-q4"
+
+[models.image_z]
+checkpoint = "mflux-community/z-image-turbo-mflux-q4"
+
 # These configurations pin the KV pool and the prefix-cache entry limit so
 # their results stay comparable across versions; native-mlx's own defaults size
 # both from the memory planner (see mail_native). 2 GiB holds ~14.5k tokens on
@@ -312,6 +347,10 @@ backend = "native-mlx"
 environment = {}
 
 [runtime_configurations.retrieval_default]
+backend = "native-mlx"
+environment = {}
+
+[runtime_configurations.image_default]
 backend = "native-mlx"
 environment = {}
 
@@ -548,6 +587,41 @@ streaming = false
 load_mode = "sequential"
 concurrency = 1
 requests_per_trial = 3
+cache_state = "cold"
+primary_metric = "end_to_end_latency"
+
+# `endpoint = "images"` draws one image per request. Only end_to_end_latency
+# and requests_per_second apply; output_tokens is unused.
+[workloads.image_flux2_1024_c1]
+endpoint = "images"
+prompt_group = "image_flux2_1024"
+output_tokens = 1
+streaming = false
+load_mode = "sequential"
+concurrency = 1
+requests_per_trial = 2
+cache_state = "cold"
+primary_metric = "end_to_end_latency"
+
+[workloads.image_z_1024_c1]
+endpoint = "images"
+prompt_group = "image_z_1024"
+output_tokens = 1
+streaming = false
+load_mode = "sequential"
+concurrency = 1
+requests_per_trial = 2
+cache_state = "cold"
+primary_metric = "end_to_end_latency"
+
+[workloads.image_edit_1024_c1]
+endpoint = "images"
+prompt_group = "image_edit_1024"
+output_tokens = 1
+streaming = false
+load_mode = "sequential"
+concurrency = 1
+requests_per_trial = 2
 cache_state = "cold"
 primary_metric = "end_to_end_latency"
 
@@ -827,6 +901,14 @@ trials = 2
 runtime_configurations = ["retrieval_default"]
 diagnostics = []
 coverage = { embedding = ["embed_codebase_mixed", "embed_query_c1", "embed_single_c16"], reranker = ["rerank_rag_top64"] }
+
+# FLUX.2-klein generation and editing, and Z-Image-Turbo generation.
+[suites.image_generation]
+rounds = 2
+trials = 2
+runtime_configurations = ["image_default"]
+diagnostics = []
+coverage = { image_flux2 = ["image_flux2_1024_c1", "image_edit_1024_c1"], image_z = ["image_z_1024_c1"] }
 
 # Whisper transcription across its serving modes.
 [suites.transcription]

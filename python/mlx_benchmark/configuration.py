@@ -8,6 +8,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from mlx_benchmark.images import IMAGES
+from mlx_benchmark.images import PROMPT_KIND as IMAGE_PROMPT_KIND
 from mlx_benchmark.retrieval import EMBEDDINGS, PROMPT_KIND, RERANK, RETRIEVAL_ENDPOINTS
 from mlx_benchmark.statistics import (
     METRICS,
@@ -29,9 +31,10 @@ _PROMPT_KINDS = {
     "mail-assistant",
     "speech",
     PROMPT_KIND,
+    IMAGE_PROMPT_KIND,
     VLM_PROMPT_KIND,
 }
-_ENDPOINTS = {"chat", "transcription", *RETRIEVAL_ENDPOINTS}
+_ENDPOINTS = {"chat", "transcription", IMAGES, *RETRIEVAL_ENDPOINTS}
 _LOAD_MODES = {"sequential", "burst", "closed-loop"}
 _CACHE_STATES = {"cold", "warm-prefix", "primed", "cache-pressure"}
 _BACKENDS = {"v1", "native-mlx"}
@@ -236,6 +239,12 @@ def _validate(check: _Checker, raw: dict[str, Any]) -> None:
                 )
             if "shared_image" in prompt:
                 check.boolean(prompt, "shared_image", f"{field}.shared_image")
+        if kind == IMAGE_PROMPT_KIND:
+            check.integer(prompt, "width", f"{field}.width", 256, 2_048)
+            check.integer(prompt, "height", f"{field}.height", 256, 2_048)
+            check.integer(prompt, "steps", f"{field}.steps", 1, 50)
+            if "editing" in prompt:
+                check.boolean(prompt, "editing", f"{field}.editing")
         if kind == PROMPT_KIND:
             check.integer(prompt, "texts", f"{field}.texts", 1, 2_048)
             check.integer(
@@ -342,6 +351,11 @@ def _validate_workload(
         check.fail(
             f"{field}.prompt_group",
             f"{PROMPT_KIND} prompt groups and retrieval endpoints need each other",
+        )
+    if (endpoint == IMAGES) != (prompts[group]["kind"] == IMAGE_PROMPT_KIND):
+        check.fail(
+            f"{field}.prompt_group",
+            f"{IMAGE_PROMPT_KIND} prompt groups and the images endpoint need each other",
         )
     if endpoint in (EMBEDDINGS, RERANK) and (endpoint == RERANK) != (
         "query_tokens" in prompts[group]

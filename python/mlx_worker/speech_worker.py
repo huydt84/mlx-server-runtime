@@ -14,17 +14,8 @@ from typing import Any
 import numpy as np
 
 from .audio_codec import OPUS_SAMPLE_RATE, encode_clip, ensure_ffmpeg_on_path
-from .command_stream import (
-    drain_commands,
-    is_cancelled_while_queued,
-    make_should_cancel,
-    read_command_line,
-)
 from .config import WorkerConfig
 from .ipc import (
-    BenchmarkResetRequest,
-    BenchmarkResetState,
-    CancelRequest,
     ModelKind,
     SpeechRequest,
     SpeechResponse,
@@ -32,23 +23,23 @@ from .ipc import (
     TranscriptionResponse,
     WorkerCommandError,
     WorkerReady,
-    decode_command,
     encode_bootstrap_message,
-    encode_event,
 )
-from .standalone import StatusReporter, reject_companion_models
+from .standalone import (
+    CommandHandler,
+    ShouldCancel,
+    StatusReporter,
+    reject_companion_models,
+    require_success,
+    serve_requests,
+    unsupported_command,
+)
 
 WARMUP_REQUEST_ID = "speech-warmup"
 SPEECH_CACHE_LIMIT_BYTES = 256 * 1024 * 1024
 """Synthesis is no faster with more: its buffers are small and vary in size."""
 
 WARMUP_TEXT = "Ready."
-
-ShouldCancel = Callable[[], bool]
-CommandHandler = Callable[
-    [object, ShouldCancel],
-    TranscriptionResponse | SpeechResponse | WorkerCommandError,
-]
 
 
 def run_speech_worker(
@@ -88,7 +79,7 @@ def run_speech_worker(
         return 1
 
     client.sendall(encode_bootstrap_message(WorkerReady()))
-    _serve(client, handler, kind)
+    serve_requests(client, handler, kind)
     return 0
 
 
@@ -120,7 +111,7 @@ def _load_transcription(
         config, model_ref=model_ref, engine_factory=engine_factory
     )
     status.send("warming_up")
-    _require_success(
+    require_success(
         service.handle(
             TranscriptionRequest(
                 request_id=WARMUP_REQUEST_ID,
@@ -136,7 +127,7 @@ def _load_transcription(
         command: object, _should_cancel: ShouldCancel
     ) -> TranscriptionResponse | WorkerCommandError:
         if not isinstance(command, TranscriptionRequest):
-            return _unsupported(command, "speech-to-text")
+            return unsupported_command(command, "speech-to-text")
         return service.handle(command)
 
     return handle
@@ -158,7 +149,7 @@ def _load_speech(
     engine = (engine_factory or load_speech_engine)(model_ref)
     service = SpeechService(model_ref, engine)
     status.send("warming_up")
-    _require_success(
+    require_success(
         service.handle(
             SpeechRequest(
                 request_id=WARMUP_REQUEST_ID,
@@ -174,71 +165,10 @@ def _load_speech(
         command: object, should_cancel: ShouldCancel
     ) -> SpeechResponse | WorkerCommandError:
         if not isinstance(command, SpeechRequest):
-            return _unsupported(command, "text-to-speech")
+            return unsupported_command(command, "text-to-speech")
         return service.handle(command, should_cancel)
 
     return handle
-
-
-def _serve(client: socket.socket, handler: CommandHandler, kind: ModelKind) -> None:
-    read_buffer = bytearray()
-    pending_lines: list[bytes] = []
-    while True:
-        if pending_lines:
-            raw_line = pending_lines.pop(0)
-        else:
-            raw_line = read_command_line(client, read_buffer, block=True)
-        if not raw_line:
-            return
-        try:
-            command = decode_command(raw_line)
-        except (KeyError, TypeError, ValueError) as exc:
-            event = WorkerCommandError(
-                code="INVALID_REQUEST",
-                request_id="unknown",
-                message=f"undecodable worker command ({type(exc).__name__})",
-            )
-        else:
-            if isinstance(command, CancelRequest):
-                continue
-            if isinstance(command, BenchmarkResetRequest):
-                event: object = BenchmarkResetState(
-                    request_id=command.request_id,
-                    scheduler_idle=True,
-                    cache_state={},
-                )
-                client.sendall(encode_event(event))
-                continue
-            drain_commands(client, read_buffer, pending_lines)
-            if command is None:
-                event = _unsupported(command, kind)
-            elif is_cancelled_while_queued(pending_lines, command.request_id):
-                event = WorkerCommandError(
-                    code="WORKER_ERROR",
-                    request_id=command.request_id,
-                    message="request was cancelled while queued",
-                )
-            else:
-                event = handler(
-                    command,
-                    make_should_cancel(
-                        client, read_buffer, pending_lines, command.request_id
-                    ),
-                )
-        client.sendall(encode_event(event))
-
-
-def _unsupported(command: object, kind: ModelKind) -> WorkerCommandError:
-    return WorkerCommandError(
-        code="INVALID_REQUEST",
-        request_id=getattr(command, "request_id", "unknown"),
-        message=f"this worker serves only {kind} requests",
-    )
-
-
-def _require_success(event: object) -> None:
-    if isinstance(event, WorkerCommandError):
-        raise RuntimeError(f"warmup failed: {event.message}")
 
 
 def _silent_wav(sample_rate: int = 16_000) -> bytes:

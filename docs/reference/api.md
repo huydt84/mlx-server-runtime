@@ -596,29 +596,87 @@ done. Requests that wait at the same time share model steps, so a single query
 does not wait for a large batch to finish. A request whose client disconnects
 stops after the current step.
 
+### POST /v1/images/generations
+
+Draw images from a text. OpenAI-compatible JSON request, served only by an
+instance whose main model is FLUX.2-klein or Z-Image-Turbo in mflux format, such
+as `mlx-air serve --model mflux-community/flux2-klein-4b-mflux-q4`.
+
+```bash
+curl http://127.0.0.1:8000/v1/images/generations \
+  -H 'Content-Type: application/json' \
+  -d '{"model": "mflux-community/flux2-klein-4b-mflux-q4", "size": "1024x1024",
+       "prompt": "A red fox resting in fresh snow", "seed": 7}'
+```
+
+| Field | Type | Required | Default | Description |
+|-------|------|----------|---------|-------------|
+| `model` | string | yes | — | Must match the served model |
+| `prompt` | string | yes | — | At most 8,192 characters; the model reads the first 512 tokens |
+| `size` | string | no | `auto` | `<width>x<height>`, each side from 256 to 2048 and a multiple of 16. `auto` is 1024x1024 |
+| `n` | integer | no | `1` | Images to draw, at most 4. They are drawn one after another |
+| `seed` | integer | no | random | Not part of the OpenAI schema. Image `i` uses `seed + i`; the same seed draws the same image |
+| `steps` | integer | no | `4` or `8` | Not part of the OpenAI schema. Denoising steps, at most 50. FLUX.2-klein was trained for 4 and Z-Image-Turbo for 8 |
+| `response_format` | string | no | `b64_json` | Only `b64_json` |
+| `output_format` | string | no | `png` | Only `png` |
+
+**Response 200:**
+
+```json
+{
+  "created": 1766800000,
+  "size": "1024x1024",
+  "output_format": "png",
+  "seed": 7,
+  "data": [{"b64_json": "iVBORw0KGgo..."}]
+}
+```
+
+Requests run one at a time; others wait in the admission queue. A request whose
+client disconnects stops after the current step. Prompts are never logged.
+
+### POST /v1/images/edits
+
+Change one or more uploaded images as the prompt says. A multipart form with the
+fields above plus one to four `image` (or `image[]`) files in PNG, JPEG, or WebP
+format. Only FLUX.2-klein edits images; Z-Image-Turbo returns 400. `mask` is not
+supported.
+
+```bash
+curl http://127.0.0.1:8000/v1/images/edits \
+  -F model=mflux-community/flux2-klein-4b-mflux-q4 \
+  -F prompt="Turn the scene into a snowy night" -F image=@house.png
+```
+
+With `size` `auto`, the result has the shape of the first image, scaled down to
+at most one megapixel. All images are resized to the size of the result. The
+response is that of `/v1/images/generations`.
+
 ### Endpoints by Model Kind
 
 The worker reads the main model's `config.json` and reports what the model
 does. The gateway then serves only the endpoints that model provides:
 
-| Main model | `/v1/chat/completions` | `/v1/audio/transcriptions`, `/v1/audio/translations` | `/v1/audio/speech` | `/v1/embeddings` | `/v1/rerank` |
-|------------|------------------------|------------------------------------------------------|--------------------|------------------|--------------|
-| Chat | yes | only with a transcription model | 404 | 404 | 404 |
-| Speech-to-text (Whisper) | 404 | yes | 404 | 404 | 404 |
-| Text-to-speech (Supertonic 3) | 404 | 404 | yes | 404 | 404 |
-| Embedding (Qwen3-Embedding) | 404 | 404 | 404 | yes | 404 |
-| Reranking (Qwen3-Reranker) | 404 | 404 | 404 | 404 | yes |
+| Main model | `/v1/chat/completions` | `/v1/audio/transcriptions`, `/v1/audio/translations` | `/v1/audio/speech` | `/v1/embeddings` | `/v1/rerank` | `/v1/images/generations`, `/v1/images/edits` |
+|------------|------------------------|------------------------------------------------------|--------------------|------------------|--------------|--------------|
+| Chat | yes | only with a transcription model | 404 | 404 | 404 | 404 |
+| Speech-to-text (Whisper) | 404 | yes | 404 | 404 | 404 | 404 |
+| Text-to-speech (Supertonic 3) | 404 | 404 | yes | 404 | 404 | 404 |
+| Embedding (Qwen3-Embedding) | 404 | 404 | 404 | yes | 404 | 404 |
+| Reranking (Qwen3-Reranker) | 404 | 404 | 404 | 404 | yes | 404 |
+| Image generation (FLUX.2-klein, Z-Image-Turbo) | 404 | 404 | 404 | 404 | 404 | yes |
 
 Chat models, embedders, and rerankers of the Qwen3 family have the same
 `config.json`. A checkpoint is an embedder when its `modules.json` lists a pooling
 module, and a reranker when `modules.json` lists `LogitScore` or its chat template
 reads `query` and `document` messages. A checkpoint with none of these files is
 served as a chat model, which includes some quantized conversions of
-Qwen3-Embedding.
+Qwen3-Embedding. An image checkpoint has no `config.json` of its own and is
+recognized by the tensors of its `transformer` folder.
 
 A 404 from these endpoints means the instance is running the wrong kind of
 model. While the kind is still unknown, right after startup, an endpoint that
-might be served returns 503 instead. A speech, embedding, or reranking model is
+might be served returns 503 instead. A speech, embedding, reranking, or image model is
 served alone: combining it with `transcription_model`, `vlm_model`, or `drafter` fails at startup.
 
 ## Error Responses
@@ -631,13 +689,13 @@ served alone: combining it with `transcription_model`, `vlm_model`, or `drafter`
 | 404 | `ENDPOINT_NOT_SERVED` | The instance's model does not provide this endpoint |
 | 404 | `TRANSCRIPTION_NOT_CONFIGURED` | Audio endpoint called on a chat instance without a transcription model |
 | 413 | `AUDIO_TOO_LARGE` | Audio upload exceeds `limits.max_audio_bytes` |
-| 413 | `REQUEST_TOO_LARGE` | The body of a speech request exceeds 1 MiB, an embedding or rerank request exceeds 16 MiB, or `/v1/chat/completions` exceeds `limits.max_chat_body_bytes` (32 MiB by default) |
+| 413 | `REQUEST_TOO_LARGE` | The body of a speech request exceeds 1 MiB, an embedding or rerank request exceeds 16 MiB, an image generation request exceeds 1 MiB, an image edit exceeds 32 MiB, or `/v1/chat/completions` exceeds `limits.max_chat_body_bytes` (32 MiB by default) |
 | 429 | `QUEUE_FULL` | Max pending requests exceeded |
 | 429 | `QUEUE_TIMEOUT` | Queue wait exceeded `request_timeout_seconds` |
 | 503 | `MODEL_NOT_READY` | Model not yet loaded or warming up |
 | 503 | `MODEL_LOAD_FAILED` | Worker failed to load the model |
 | 500 | `INTERNAL_ERROR` | Unexpected server or protocol error |
-| 502 | `MODEL_FAILED` | The model of a speech, embedding, or reranking instance failed on this request |
+| 502 | `MODEL_FAILED` | The model of a speech, embedding, reranking, or image instance failed on this request |
 
 Error body:
 

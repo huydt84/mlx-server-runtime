@@ -1,20 +1,37 @@
-"""Startup reporting shared by workers whose only model is not a chat model."""
+"""Startup and request loop shared by workers whose only model is not a chat model."""
 
 from __future__ import annotations
 
 import socket
 import time
+from collections.abc import Callable
 
+from .command_stream import (
+    drain_commands,
+    is_cancelled_while_queued,
+    make_should_cancel,
+    read_command_line,
+)
 from .config import WorkerConfig
 from .ipc import (
+    BenchmarkResetRequest,
+    BenchmarkResetState,
+    CancelRequest,
     ModelError,
     ModelKind,
     ModelLoadProgress,
     ModelState,
     ModelStatus,
+    WorkerCommandError,
     WorkerError,
+    decode_command,
     encode_bootstrap_message,
+    encode_event,
 )
+
+ShouldCancel = Callable[[], bool]
+CommandHandler = Callable[[object, ShouldCancel], object]
+"""Serves one decoded command and returns the event that answers it."""
 
 
 def reject_companion_models(config: WorkerConfig, kind: ModelKind) -> None:
@@ -88,6 +105,75 @@ class StatusReporter:
                 )
             )
         )
+
+
+def serve_requests(
+    client: socket.socket, handler: CommandHandler, kind: ModelKind
+) -> None:
+    """Serve one request at a time until the gateway closes the socket."""
+
+    read_buffer = bytearray()
+    pending_lines: list[bytes] = []
+    while True:
+        if pending_lines:
+            raw_line = pending_lines.pop(0)
+        else:
+            raw_line = read_command_line(client, read_buffer, block=True)
+        if not raw_line:
+            return
+        try:
+            command = decode_command(raw_line)
+        except (KeyError, TypeError, ValueError) as exc:
+            event = WorkerCommandError(
+                code="INVALID_REQUEST",
+                request_id="unknown",
+                message=f"undecodable worker command ({type(exc).__name__})",
+            )
+        else:
+            if isinstance(command, CancelRequest):
+                continue
+            if isinstance(command, BenchmarkResetRequest):
+                event: object = BenchmarkResetState(
+                    request_id=command.request_id,
+                    scheduler_idle=True,
+                    cache_state={},
+                )
+                client.sendall(encode_event(event))
+                continue
+            drain_commands(client, read_buffer, pending_lines)
+            if command is None:
+                event = unsupported_command(command, kind)
+            elif is_cancelled_while_queued(pending_lines, command.request_id):
+                event = WorkerCommandError(
+                    code="WORKER_ERROR",
+                    request_id=command.request_id,
+                    message="request was cancelled while queued",
+                )
+            else:
+                event = handler(
+                    command,
+                    make_should_cancel(
+                        client, read_buffer, pending_lines, command.request_id
+                    ),
+                )
+        client.sendall(encode_event(event))
+
+
+def unsupported_command(command: object, kind: ModelKind) -> WorkerCommandError:
+    """Return the error for a command another kind of model serves."""
+
+    return WorkerCommandError(
+        code="INVALID_REQUEST",
+        request_id=getattr(command, "request_id", "unknown"),
+        message=f"this worker serves only {kind} requests",
+    )
+
+
+def require_success(event: object) -> None:
+    """Raise when a warm-up request failed."""
+
+    if isinstance(event, WorkerCommandError):
+        raise RuntimeError(f"warmup failed: {event.message}")
 
 
 def _now() -> int:

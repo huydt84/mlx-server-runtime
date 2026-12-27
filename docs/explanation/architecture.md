@@ -70,6 +70,7 @@ The Python worker now has two serving paths with different ownership splits:
 | Speech-to-text (either backend) | `mlx_audio` Whisper (`model.generate`) | One request at a time, run to completion; next to a chat model, between text/VLM scheduler steps |
 | Text-to-speech (either backend) | Repo-owned Supertonic 3 networks (`mlx_worker/supertonic`) | One request at a time, one sentence-sized chunk after another |
 | Embedding and reranking (either backend) | Native Qwen3 weights in a cache-free packed forward pass (`mlx_worker/retrieval`) | Texts of all waiting requests share steps of up to 4,096 tokens |
+| Image generation (either backend) | Repo-owned FLUX.2-klein and Z-Image-Turbo networks (`mlx_worker/images`) | One request at a time, one image after another |
 
 For native text serving, Rust still owns HTTP/SSE, outer admission, worker
 supervision, and telemetry projection. Python owns prompt construction,
@@ -137,6 +138,11 @@ KV cache, so it does not use the chat scheduler. A step lays whole texts end to
 end without padding and attends within each text. The documents of a rerank
 request share one copy of the instruction and query in each step
 ([ADR-0024](../adr/0024-packed-forward-for-retrieval-models.md)).
+
+An image checkpoint is served by `mlx_worker/image_worker.py`. A Qwen3 text
+encoder turns the prompt into features, a transformer removes noise from a latent
+image in 4 or 8 steps, and an autoencoder turns the result into pixels. The
+worker polls for cancellation between steps.
 
 Worker scheduling and cache behavior are controlled with backend-specific
 environment variables:

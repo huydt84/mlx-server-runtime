@@ -33,6 +33,7 @@ from mlx_worker.speech import (
     SpeechInputError,
     SpeechService,
 )
+from mlx_worker.standalone import serve_requests
 
 needs_ffmpeg = pytest.mark.skipif(
     not ensure_ffmpeg_on_path(), reason="ffmpeg is not installed"
@@ -286,7 +287,7 @@ def test_speech_worker_cancels_the_active_request() -> None:
 
     with worker_end, gateway_end:
         gateway_end.sendall(_speech_line(_request()))
-        speech_worker._serve(worker_end, cancel_once_started, "text-to-speech")
+        serve_requests(worker_end, cancel_once_started, "text-to-speech")
         event = decode_event(gateway_end.recv(65536))
 
     assert event.message == "speech synthesis was cancelled"

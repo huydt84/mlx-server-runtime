@@ -7,6 +7,7 @@ import random
 from dataclasses import dataclass
 from typing import Any
 
+from mlx_benchmark import images as image_prompts
 from mlx_benchmark import mail_assistant, retrieval, speech, vlm
 
 _WORDS = (
@@ -59,6 +60,7 @@ class Prompt:
     audio_seconds: float | None = None
     texts: tuple[str, ...] = ()
     images: tuple[str, ...] = ()
+    settings: str = ""
 
 
 def prompt_messages(prompt: Prompt) -> list[dict[str, Any]]:
@@ -259,6 +261,20 @@ def _generate_group(
                     text=text,
                     sha256=digest,
                     images=images,
+                )
+            )
+            continue
+        if kind == image_prompts.PROMPT_KIND:
+            text, settings = image_prompts.image_prompt(definition, index)
+            prompts.append(
+                Prompt(
+                    group=name,
+                    name=f"{name}-{index:04d}",
+                    index=index,
+                    target_tokens=target_tokens,
+                    text=text,
+                    sha256=image_prompts.prompt_digest(text, settings),
+                    settings=settings,
                 )
             )
             continue

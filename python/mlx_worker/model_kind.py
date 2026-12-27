@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from .images.checkpoint import find_index, read_architecture
 from .ipc import ModelKind
 
 CONFIG_FILE = "config.json"
@@ -37,8 +38,18 @@ def detect_model_kind(model_ref: str) -> ModelKind:
         if config.get("model_type") in RETRIEVAL_MODEL_TYPES:
             return _retrieval_kind(model_ref) or "chat"
     except Exception:
-        return "chat"
+        return "image-generation" if _is_image_model(model_ref) else "chat"
     return _kind_from_config(config)
+
+
+def _is_image_model(model_ref: str) -> bool:
+    """Report whether a checkpoint without a config generates images."""
+
+    try:
+        index = find_index(model_ref)
+        return index is not None and read_architecture(index) is not None
+    except Exception:
+        return False
 
 
 def _retrieval_kind(model_ref: str) -> ModelKind | None:

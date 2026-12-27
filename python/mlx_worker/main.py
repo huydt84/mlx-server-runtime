@@ -73,6 +73,13 @@ def main(
             client.connect(config.socket_path)
             return run_retrieval_worker(client, config, model_kind)
 
+    if model_kind == "image-generation":
+        from .image_worker import run_image_worker
+
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.connect(config.socket_path)
+            return run_image_worker(client, config)
+
     if model_kind != "chat":
         from .speech_worker import run_speech_worker
 

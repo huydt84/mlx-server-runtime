@@ -1,10 +1,11 @@
 use super::request::{
-    ChatCompletionRequest, EmbeddingRequest, RerankRequest, SpeechRequest, TranscriptionRequest,
+    ChatCompletionRequest, EmbeddingRequest, ImageRequest, RerankRequest, SpeechRequest,
+    TranscriptionRequest,
 };
 use super::response::{
     BenchmarkResetState, ChatCompletionDelta, ChatCompletionResponse, EmbeddingResponse,
-    RerankResponse, SchedulerMetricsEvent, SpeechResponse, TranscriptionResponse, WorkerError,
-    WorkerReady,
+    ImageResponse, RerankResponse, SchedulerMetricsEvent, SpeechResponse, TranscriptionResponse,
+    WorkerError, WorkerReady,
 };
 use super::status::ModelStatus;
 use core::fmt;
@@ -83,6 +84,8 @@ pub enum GatewayCommand {
     Transcription { request: TranscriptionRequest },
     /// A text-to-speech request.
     Speech { request: SpeechRequest },
+    /// An image generation or editing request.
+    Image { request: ImageRequest },
     /// A text embedding request.
     Embedding { request: EmbeddingRequest },
     /// A request to score documents against a query.
@@ -191,6 +194,8 @@ pub enum WorkerEvent {
     Transcription { response: TranscriptionResponse },
     /// A synthesized clip.
     Speech { response: SpeechResponse },
+    /// The images of one request.
+    Image { response: ImageResponse },
     /// The embeddings of one request.
     Embedding { response: EmbeddingResponse },
     /// The relevance scores of one request.
@@ -499,6 +504,47 @@ mod tests {
         let rendered = format!("{request:?}");
         assert!(!rendered.contains("private"));
         assert!(rendered.contains("input_characters: 13"));
+    }
+
+    #[test]
+    fn image_command_and_event_round_trip_and_hide_their_content() {
+        let command = GatewayCommand::Image {
+            request: crate::ImageRequest {
+                request_id: "req-image".to_string(),
+                model: "painter".to_string(),
+                prompt: "private words".to_string(),
+                width: Some(1024),
+                height: Some(768),
+                steps: None,
+                seed: Some(7),
+                count: 1,
+                references_base64: vec!["cHJpdmF0ZQ==".to_string()],
+            },
+        };
+        let encoded = encode_gateway_command(&command).unwrap();
+        assert!(encoded.contains("\"type\":\"image\""));
+        assert!(!encoded.contains("steps"));
+        assert_eq!(decode_gateway_command(&encoded).unwrap(), command);
+        let rendered = format!("{command:?}");
+        assert!(!rendered.contains("private") && !rendered.contains("cHJpdmF0ZQ"));
+
+        let event = WorkerEvent::Image {
+            response: ImageResponse {
+                request_id: "req-image".to_string(),
+                model: "painter".to_string(),
+                images_base64: vec!["iVBORw==".to_string()],
+                width: 1024,
+                height: 768,
+                seed: 7,
+                text_encode_latency_ms: Some(20),
+                denoise_latency_ms: Some(4_000),
+                decode_latency_ms: Some(300),
+                image_encode_latency_ms: Some(40),
+            },
+        };
+        let encoded = encode_worker_event(&event).unwrap();
+        assert_eq!(decode_worker_event(&encoded).unwrap(), event);
+        assert!(!format!("{event:?}").contains("iVBORw"));
     }
 
     #[test]
