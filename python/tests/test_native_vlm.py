@@ -701,3 +701,163 @@ def test_deepseek_ocr2_config_weight_adapter_and_tiny_runtime(tmp_path: Path) ->
     )
     assert (r2.cached_tokens or 0) == 0
     runtime.close()
+
+
+def test_vision_metal_kernels_match_reference() -> None:
+    from mlx_worker.native_mlx.models.qwen3_vl import (
+        _apply_vision_rope_ref,
+        _rotate_half,
+    )
+    from mlx_worker.native_mlx.vision.kernels import (
+        apply_mrope_3d_interleaved_metal,
+        apply_vision_qkv_rope_2d_hsd_metal,
+        apply_vision_rope_2d_metal,
+        build_varlen_q_blocks,
+        sam_relpos_attention_metal,
+        varlen_attention_metal,
+    )
+
+    mx.random.seed(7)
+    seq_len, heads, head_dim = 96, 8, 64
+    qkv = mx.random.normal((seq_len, 3 * heads * head_dim)).astype(mx.bfloat16)
+    freqs = mx.random.uniform(-2.0, 2.0, (seq_len, head_dim // 2)).astype(mx.float32)
+    q_ref = _apply_vision_rope_ref(
+        qkv.reshape(seq_len, 3, heads, head_dim)[:, 0], freqs
+    )
+    k_ref = _apply_vision_rope_ref(
+        qkv.reshape(seq_len, 3, heads, head_dim)[:, 1], freqs
+    )
+    v_ref = qkv.reshape(seq_len, 3, heads, head_dim)[:, 2]
+
+    q_2d, k_2d = apply_vision_rope_2d_metal(
+        qkv.reshape(seq_len, 3, heads, head_dim)[:, 0],
+        qkv.reshape(seq_len, 3, heads, head_dim)[:, 1],
+        freqs,
+    )
+    q_hsd, k_hsd, v_hsd = apply_vision_qkv_rope_2d_hsd_metal(
+        qkv, freqs, heads, head_dim
+    )
+    mx.eval(q_ref, k_ref, v_ref, q_2d, k_2d, q_hsd, k_hsd, v_hsd)
+    assert (
+        float(mx.max(mx.abs(q_ref.astype(mx.float32) - q_2d.astype(mx.float32))).item())
+        < 0.05
+    )
+    assert (
+        float(mx.max(mx.abs(k_ref.astype(mx.float32) - k_2d.astype(mx.float32))).item())
+        < 0.05
+    )
+    assert (
+        float(
+            mx.max(
+                mx.abs(
+                    q_ref.transpose(1, 0, 2).astype(mx.float32)
+                    - q_hsd.astype(mx.float32)
+                )
+            ).item()
+        )
+        < 0.05
+    )
+    assert (
+        float(
+            mx.max(
+                mx.abs(
+                    v_ref.transpose(1, 0, 2).astype(mx.float32)
+                    - v_hsd.astype(mx.float32)
+                )
+            ).item()
+        )
+        == 0.0
+    )
+
+    cu = mx.array([0, 40, 96], dtype=mx.int32)
+    blocks = build_varlen_q_blocks(cu)
+    scale = head_dim**-0.5
+    for causal in (False, True):
+        out_metal = varlen_attention_metal(
+            q_hsd,
+            k_hsd,
+            v_hsd,
+            cu,
+            scale=scale,
+            causal=causal,
+            q_blocks=blocks,
+            layout="hsd",
+        )
+        mask_arg = "causal" if causal else None
+        p0 = mx.fast.scaled_dot_product_attention(
+            q_hsd[None, :, :40, :],
+            k_hsd[None, :, :40, :],
+            v_hsd[None, :, :40, :],
+            scale=scale,
+            mask=mask_arg,
+        )
+        p1 = mx.fast.scaled_dot_product_attention(
+            q_hsd[None, :, 40:, :],
+            k_hsd[None, :, 40:, :],
+            v_hsd[None, :, 40:, :],
+            scale=scale,
+            mask=mask_arg,
+        )
+        ref_varlen = mx.concatenate([p0, p1], axis=2)[0].transpose(1, 0, 2)
+        mx.eval(out_metal, ref_varlen)
+        assert (
+            float(
+                mx.max(
+                    mx.abs(out_metal.astype(mx.float32) - ref_varlen.astype(mx.float32))
+                ).item()
+            )
+            < 0.05
+        )
+
+    qm = mx.random.normal((1, 8, 48, 64)).astype(mx.bfloat16)
+    km = mx.random.normal((1, 2, 48, 64)).astype(mx.bfloat16)
+    pos3 = mx.random.randint(0, 64, (3, 1, 48)).astype(mx.int32)
+    inv_freq = (
+        1.0 / (10_000.0 ** (mx.arange(0, 64, 2, dtype=mx.float32) / 64))
+    ).astype(mx.float32)
+    selector = mx.array([i % 3 for i in range(32)], dtype=mx.int32)
+    chosen = (
+        mx.take(pos3, selector, axis=0).transpose(1, 2, 0).astype(mx.float32) * inv_freq
+    )
+    emb = mx.concatenate([chosen, chosen], axis=-1)
+    cos_b = mx.cos(emb).astype(qm.dtype)[:, None, :, :]
+    sin_b = mx.sin(emb).astype(qm.dtype)[:, None, :, :]
+    rq = ((qm * cos_b) + (_rotate_half(qm) * sin_b)).astype(qm.dtype)
+    rk = ((km * cos_b) + (_rotate_half(km) * sin_b)).astype(km.dtype)
+    mq, mk = apply_mrope_3d_interleaved_metal(qm, km, pos3, inv_freq, selector)
+    mx.eval(rq, rk, mq, mk)
+    assert (
+        float(mx.max(mx.abs(rq.astype(mx.float32) - mq.astype(mx.float32))).item())
+        < 0.05
+    )
+    assert (
+        float(mx.max(mx.abs(rk.astype(mx.float32) - mk.astype(mx.float32))).item())
+        < 0.05
+    )
+
+    for h, w in ((14, 14), (16, 16)):
+        s = h * w
+        bh = 6
+        sq = mx.random.normal((bh, s, 64)).astype(mx.bfloat16)
+        sk = mx.random.normal((bh, s, 64)).astype(mx.bfloat16)
+        sv = mx.random.normal((bh, s, 64)).astype(mx.bfloat16)
+        rh = mx.random.normal((bh, s, h)).astype(mx.bfloat16) * 0.1
+        rw = mx.random.normal((bh, s, w)).astype(mx.bfloat16) * 0.1
+        bias = (rh.reshape(1, bh, s, h, 1) + rw.reshape(1, bh, s, 1, w)).reshape(
+            1, bh, s, s
+        )
+        ref_sam = mx.fast.scaled_dot_product_attention(
+            sq[None], sk[None], sv[None], scale=scale, mask=bias
+        )[0]
+        met_sam = sam_relpos_attention_metal(
+            sq, sk, sv, rh, rw, height=h, width=w, scale=scale, bk=16
+        )
+        mx.eval(ref_sam, met_sam)
+        assert (
+            float(
+                mx.max(
+                    mx.abs(ref_sam.astype(mx.float32) - met_sam.astype(mx.float32))
+                ).item()
+            )
+            < 0.05
+        )

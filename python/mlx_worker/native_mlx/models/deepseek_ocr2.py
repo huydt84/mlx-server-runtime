@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import time
 from collections.abc import Sequence
@@ -31,6 +32,7 @@ from ..mapping import (
     WeightMappingEntry,
     WeightMappingPlan,
 )
+from ..vision.kernels import sam_relpos_attention_metal
 from ..vision.preprocess import (
     DecodedImage,
     build_multimodal_prefix_keys,
@@ -319,6 +321,18 @@ class SamAttention(nn.Module):
         self.proj = nn.Linear(dim, dim, bias=True)
         self.rel_pos_h = mx.zeros((2 * input_size[0] - 1, head_dim))
         self.rel_pos_w = mx.zeros((2 * input_size[1] - 1, head_dim))
+        self._rel_pos_cache: dict[tuple[int, int], tuple[mx.array, mx.array]] = {}
+        self._use_fused_relpos_attn: bool = False
+
+    def _cached_rel_pos(self, h: int, w: int) -> tuple[mx.array, mx.array]:
+        key = (h, w)
+        cached = self._rel_pos_cache.get(key)
+        if cached is not None:
+            return cached
+        rh = _get_rel_pos(h, h, self.rel_pos_h)
+        rw = _get_rel_pos(w, w, self.rel_pos_w)
+        self._rel_pos_cache[key] = (rh, rw)
+        return rh, rw
 
     def __call__(self, x: mx.array) -> mx.array:
         batch_size, h, w, _ = x.shape
@@ -329,23 +343,39 @@ class SamAttention(nn.Module):
         )
         qkv_flat = qkv.reshape(3, batch_size * self.num_heads, h * w, -1)
         q_flat, k_flat, v_flat = qkv_flat[0], qkv_flat[1], qkv_flat[2]
-        rel_h, rel_w = _decomposed_rel_pos_bias(
-            q_flat, self.rel_pos_h, self.rel_pos_w, (h, w), (h, w)
+        rh, rw = self._cached_rel_pos(h, w)
+        rq = q_flat.reshape(batch_size * self.num_heads, h, w, -1)
+        rel_h = mx.einsum("bhwc,hkc->bhwk", rq, rh).reshape(
+            batch_size * self.num_heads, h * w, h
         )
+        rel_w = mx.einsum("bhwc,wkc->bhwk", rq, rw).reshape(
+            batch_size * self.num_heads, h * w, w
+        )
+        if self._use_fused_relpos_attn and q_flat.shape[-1] in {64, 128}:
+            out = sam_relpos_attention_metal(
+                q_flat,
+                k_flat,
+                v_flat,
+                rel_h,
+                rel_w,
+                height=h,
+                width=w,
+                scale=self.scale,
+                bk=16,
+            )
+            out = (
+                out.reshape(batch_size, self.num_heads, h, w, -1)
+                .transpose(0, 2, 3, 1, 4)
+                .reshape(batch_size, h, w, -1)
+            )
+            return self.proj(out)
         q = q_flat.reshape(batch_size, self.num_heads, h * w, -1)
         k = k_flat.reshape(batch_size, self.num_heads, h * w, -1)
         v = v_flat.reshape(batch_size, self.num_heads, h * w, -1)
-        rel_h = rel_h.reshape(
-            batch_size, self.num_heads, rel_h.shape[1], rel_h.shape[2], rel_h.shape[3]
-        )
-        rel_w = rel_w.reshape(
-            batch_size, self.num_heads, rel_w.shape[1], rel_w.shape[2], rel_w.shape[3]
-        )
-        attn_bias = (rel_h + rel_w).reshape(
-            batch_size,
-            self.num_heads,
-            rel_h.shape[2],
-            rel_h.shape[3] * rel_w.shape[4],
+        rel_h_5d = rel_h.reshape(batch_size, self.num_heads, h * w, h, 1)
+        rel_w_5d = rel_w.reshape(batch_size, self.num_heads, h * w, 1, w)
+        attn_bias = (rel_h_5d + rel_w_5d).reshape(
+            batch_size, self.num_heads, h * w, h * w
         )
         out = mx.fast.scaled_dot_product_attention(
             q, k, v, scale=self.scale, mask=attn_bias
@@ -448,10 +478,21 @@ class DeepseekOCR2SamEncoder(nn.Module):
         self.net_3 = nn.Conv2d(
             512, config.final_out_chans, kernel_size=3, stride=2, padding=1, bias=False
         )
+        self._pos_embed_cache: dict[int, mx.array] = {}
+
+    def _cached_abs_pos(self, tgt_size: int) -> mx.array:
+        if tgt_size == self.pos_embed.shape[1]:
+            return self.pos_embed
+        cached = self._pos_embed_cache.get(tgt_size)
+        if cached is not None:
+            return cached
+        resized = _get_abs_pos_sam(self.pos_embed, tgt_size)
+        self._pos_embed_cache[tgt_size] = resized
+        return resized
 
     def __call__(self, x: mx.array) -> mx.array:
         x = self.patch_embed(x)
-        x = x + _get_abs_pos_sam(self.pos_embed, x.shape[1])
+        x = x + self._cached_abs_pos(x.shape[1])
         for block in self.blocks:
             x = block(x)
         for layer in self.neck:
@@ -480,8 +521,6 @@ class Qwen2EncoderAttention(nn.Module):
         self,
         hidden_states: mx.array,
         attention_mask: mx.array,
-        cos: mx.array,
-        sin: mx.array,
     ) -> mx.array:
         bsz, seq_len, _ = hidden_states.shape
         q = (
@@ -499,11 +538,22 @@ class Qwen2EncoderAttention(nn.Module):
             .reshape(bsz, seq_len, self.num_kv_heads, self.head_dim)
             .transpose(0, 2, 1, 3)
         )
-        q = (q * cos) + (_rotate_half(q) * sin)
-        k = (k * cos) + (_rotate_half(k) * sin)
-        if self.num_kv_groups > 1:
-            k = mx.repeat(k, self.num_kv_groups, axis=1)
-            v = mx.repeat(v, self.num_kv_groups, axis=1)
+        q = mx.fast.rope(
+            q,
+            self.head_dim,
+            traditional=False,
+            base=self.rope_theta,
+            scale=1.0,
+            offset=0,
+        )
+        k = mx.fast.rope(
+            k,
+            self.head_dim,
+            traditional=False,
+            base=self.rope_theta,
+            scale=1.0,
+            offset=0,
+        )
         out = mx.fast.scaled_dot_product_attention(
             q, k, v, scale=self.scale, mask=attention_mask
         )
@@ -524,22 +574,6 @@ class Qwen2EncoderMLP(nn.Module):
         return self.down_proj(swiglu(self.gate_proj(x), self.up_proj(x)))
 
 
-class _Qwen2EncoderRMSNorm(nn.Module):
-    """BF16-exact RMSNorm matching DeepEncoder V2 Qwen2-0.5B weight scaling."""
-
-    def __init__(self, hidden_size: int, eps: float = 1e-6) -> None:
-        super().__init__()
-        self.weight = mx.ones((hidden_size,))
-        self.eps = eps
-
-    def __call__(self, x: mx.array) -> mx.array:
-        dtype = x.dtype
-        x_f32 = x.astype(mx.float32)
-        variance = mx.mean(x_f32**2, axis=-1, keepdims=True)
-        normed = (x_f32 * mx.rsqrt(variance + self.eps)).astype(dtype)
-        return self.weight * normed
-
-
 class Qwen2EncoderLayer(nn.Module):
     """One Qwen2-0.5B visual flow encoder layer."""
 
@@ -547,20 +581,16 @@ class Qwen2EncoderLayer(nn.Module):
         super().__init__()
         self.self_attn = Qwen2EncoderAttention(config)
         self.mlp = Qwen2EncoderMLP(config)
-        self.input_layernorm = _Qwen2EncoderRMSNorm(config.dim, eps=config.rms_norm_eps)
-        self.post_attention_layernorm = _Qwen2EncoderRMSNorm(
-            config.dim, eps=config.rms_norm_eps
-        )
+        self.input_layernorm = nn.RMSNorm(config.dim, eps=config.rms_norm_eps)
+        self.post_attention_layernorm = nn.RMSNorm(config.dim, eps=config.rms_norm_eps)
 
     def __call__(
         self,
         hidden_states: mx.array,
         attention_mask: mx.array,
-        cos: mx.array,
-        sin: mx.array,
     ) -> mx.array:
         hidden_states = hidden_states + self.self_attn(
-            self.input_layernorm(hidden_states), attention_mask, cos, sin
+            self.input_layernorm(hidden_states), attention_mask
         )
         return hidden_states + self.mlp(self.post_attention_layernorm(hidden_states))
 
@@ -574,16 +604,16 @@ class DeepseekOCR2Qwen2Encoder(nn.Module):
         self.query_1024 = mx.zeros((config.query_1024_tokens, config.dim))
         self.query_768 = mx.zeros((config.query_768_tokens, config.dim))
         self.layers = [Qwen2EncoderLayer(config) for _ in range(config.layers)]
-        self.norm = _Qwen2EncoderRMSNorm(config.dim, eps=config.rms_norm_eps)
-        head_dim = config.dim // config.heads
-        self._inv_freq = 1.0 / (
-            config.rope_theta
-            ** (mx.arange(0, head_dim, 2, dtype=mx.float32) / head_dim)
-        )
+        self.norm = nn.RMSNorm(config.dim, eps=config.rms_norm_eps)
+        self._hybrid_mask_cache: dict[tuple[int, int, mx.Dtype], mx.array] = {}
 
     def _build_hybrid_mask(
         self, num_image_tokens: int, num_queries: int, dtype: mx.Dtype
     ) -> mx.array:
+        key = (num_image_tokens, num_queries, dtype)
+        cached = self._hybrid_mask_cache.get(key)
+        if cached is not None:
+            return cached
         top_left = mx.zeros((num_image_tokens, num_image_tokens), dtype=mx.float32)
         top_right = mx.full((num_image_tokens, num_queries), -1e9, dtype=mx.float32)
         bottom_left = mx.zeros((num_queries, num_image_tokens), dtype=mx.float32)
@@ -592,7 +622,9 @@ class DeepseekOCR2Qwen2Encoder(nn.Module):
         )
         top = mx.concatenate([top_left, top_right], axis=1)
         bottom = mx.concatenate([bottom_left, bottom_right], axis=1)
-        return mx.concatenate([top, bottom], axis=0).astype(dtype)[None, None, :, :]
+        mask = mx.concatenate([top, bottom], axis=0).astype(dtype)[None, None, :, :]
+        self._hybrid_mask_cache[key] = mask
+        return mask
 
     def __call__(self, sam_features: mx.array) -> mx.array:
         batch_size = sam_features.shape[0]
@@ -607,17 +639,11 @@ class DeepseekOCR2Qwen2Encoder(nn.Module):
             query_embed[None, :, :], (batch_size, num_queries, self.config.dim)
         )
         hidden = mx.concatenate([flat, queries], axis=1)
-        seq_len = hidden.shape[1]
         attention_mask = self._build_hybrid_mask(
             num_image_tokens, num_queries, hidden.dtype
         )
-        pos = mx.arange(seq_len, dtype=mx.float32)[:, None]
-        freqs = pos * self._inv_freq[None, :]
-        emb = mx.concatenate([freqs, freqs], axis=-1)
-        cos = mx.cos(emb).astype(hidden.dtype)[None, None, :, :]
-        sin = mx.sin(emb).astype(hidden.dtype)[None, None, :, :]
         for layer in self.layers:
-            hidden = layer(hidden, attention_mask, cos, sin)
+            hidden = layer(hidden, attention_mask)
         hidden = self.norm(hidden)
         return hidden[:, -num_queries:, :]
 
@@ -869,13 +895,11 @@ class DeepseekOCR2ForCausalLM(nn.Module):
     def _encode_single_entry(self, entry: DeepseekOCR2ImageEntry) -> mx.array:
         parts: list[mx.array] = []
         if entry.local_patches is not None and entry.local_patches.shape[0] > 0:
-            num_patches = entry.local_patches.shape[0]
-            for patch_idx in range(num_patches):
-                patch = entry.local_patches[patch_idx : patch_idx + 1]
-                patch_hwc = patch.transpose(0, 2, 3, 1)
-                sam_feats = self.sam_model(patch_hwc)
-                vis_feats = self.vision_model(sam_feats)
-                parts.append(self.projector(vis_feats)[0])
+            patches_hwc = entry.local_patches.transpose(0, 2, 3, 1)
+            sam_local = self.sam_model(patches_hwc)
+            vis_local = self.vision_model(sam_local)
+            proj_local = self.projector(vis_local)
+            parts.append(proj_local.reshape(-1, proj_local.shape[-1]))
         global_hwc = entry.global_image.transpose(0, 2, 3, 1)
         sam_global = self.sam_model(global_hwc)
         vis_global = self.vision_model(sam_global)
@@ -1557,9 +1581,19 @@ def build_deepseek_ocr2_model(
     sanitized = [(name, _sanitize_conv2d_weight(name, arr)) for name, arr in stacked]
     _quantize_deepseek_ocr2(model, config, sanitized)
     model.load_weights(sanitized, strict=True)
+    _configure_deepseek_ocr2_kernels(model)
     model.eval()
     mx.eval(model.parameters())
     return model
+
+
+def _configure_deepseek_ocr2_kernels(model: DeepseekOCR2ForCausalLM) -> None:
+    if not mx.metal.is_available():
+        return
+    raw = os.environ.get("MLX_RUNTIME_VLM_PACKED_VIT_ATTENTION", "").strip().lower()
+    use_fused_sam = raw in {"1", "true", "yes", "on"}
+    for block in model.sam_model.blocks:
+        block.attn._use_fused_relpos_attn = use_fused_sam
 
 
 def _quantize_deepseek_ocr2(

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import os
 import re
 import time
 from collections.abc import Sequence
@@ -29,6 +30,12 @@ from ..mapping import (
     WeightMappingBug,
     WeightMappingEntry,
     WeightMappingPlan,
+)
+from ..vision.kernels import (
+    apply_mrope_3d_interleaved_metal,
+    apply_vision_qkv_rope_2d_hsd_metal,
+    build_varlen_q_blocks,
+    varlen_attention_metal,
 )
 from ..vision.preprocess import (
     Qwen3VLImageConfig,
@@ -134,8 +141,18 @@ class Qwen3VLPatchEmbed(nn.Module):
             stride=kernel,
             bias=True,
         )
+        self._linear_weight: mx.array | None = None
+
+    def precompute_linear_weight(self) -> None:
+        """Flatten stride-equal Conv3d weights into a dense GEMM matrix."""
+
+        self._linear_weight = self.proj.weight.moveaxis(4, 1).reshape(
+            self.hidden_size, -1
+        )
 
     def __call__(self, hidden_states: mx.array) -> mx.array:
+        if self._linear_weight is not None:
+            return hidden_states @ self._linear_weight.T + self.proj.bias
         hidden_states = hidden_states.reshape(
             -1,
             self.in_channels,
@@ -188,25 +205,55 @@ class Qwen3VLVisionAttention(nn.Module):
         rotary_pos_emb: mx.array,
         *,
         cu_seqlens: mx.array | None = None,
+        q_blocks: mx.array | None = None,
+        qkv_rope_hsd_fn: Any | None = None,
         rope_fn: Any | None = None,
         varlen_attn_fn: Any | None = None,
     ) -> mx.array:
         seq_len = x.shape[0]
-        qkv = self.qkv(x).reshape(seq_len, 3, self.num_heads, self.head_dim)
-        q = qkv[:, 0, :, :]
-        k = qkv[:, 1, :, :]
-        v = qkv[:, 2, :, :]
-        if rope_fn is not None:
-            q, k = rope_fn(q, k, rotary_pos_emb)
+        qkv_raw = self.qkv(x)
+        if qkv_rope_hsd_fn is not None:
+            q_hsd, k_hsd, v_hsd = qkv_rope_hsd_fn(
+                qkv_raw, rotary_pos_emb, self.num_heads, self.head_dim
+            )
+            if varlen_attn_fn is not None and cu_seqlens is not None:
+                out = varlen_attn_fn(
+                    q_hsd,
+                    k_hsd,
+                    v_hsd,
+                    cu_seqlens,
+                    scale=self.scale,
+                    q_blocks=q_blocks,
+                    layout="hsd",
+                )
+                return self.proj(out.reshape(seq_len, -1))
+            q = q_hsd[None]
+            k = k_hsd[None]
+            v = v_hsd[None]
         else:
-            q = _apply_vision_rope_ref(q, rotary_pos_emb)
-            k = _apply_vision_rope_ref(k, rotary_pos_emb)
-        if varlen_attn_fn is not None and cu_seqlens is not None:
-            out = varlen_attn_fn(q, k, v, cu_seqlens, scale=self.scale)
-            return self.proj(out.reshape(seq_len, -1))
-        q = q.transpose(1, 0, 2)[None]
-        k = k.transpose(1, 0, 2)[None]
-        v = v.transpose(1, 0, 2)[None]
+            qkv = qkv_raw.reshape(seq_len, 3, self.num_heads, self.head_dim)
+            q = qkv[:, 0, :, :]
+            k = qkv[:, 1, :, :]
+            v = qkv[:, 2, :, :]
+            if rope_fn is not None:
+                q, k = rope_fn(q, k, rotary_pos_emb)
+            else:
+                q = _apply_vision_rope_ref(q, rotary_pos_emb)
+                k = _apply_vision_rope_ref(k, rotary_pos_emb)
+            if varlen_attn_fn is not None and cu_seqlens is not None:
+                out = varlen_attn_fn(
+                    q,
+                    k,
+                    v,
+                    cu_seqlens,
+                    scale=self.scale,
+                    q_blocks=q_blocks,
+                    layout="shd",
+                )
+                return self.proj(out.reshape(seq_len, -1))
+            q = q.transpose(1, 0, 2)[None]
+            k = k.transpose(1, 0, 2)[None]
+            v = v.transpose(1, 0, 2)[None]
         if not split_points:
             out = mx.fast.scaled_dot_product_attention(q, k, v, scale=self.scale)
         else:
@@ -252,6 +299,8 @@ class Qwen3VLVisionBlock(nn.Module):
         rotary_pos_emb: mx.array,
         *,
         cu_seqlens: mx.array | None = None,
+        q_blocks: mx.array | None = None,
+        qkv_rope_hsd_fn: Any | None = None,
         rope_fn: Any | None = None,
         varlen_attn_fn: Any | None = None,
     ) -> mx.array:
@@ -260,6 +309,8 @@ class Qwen3VLVisionBlock(nn.Module):
             split_points,
             rotary_pos_emb,
             cu_seqlens=cu_seqlens,
+            q_blocks=q_blocks,
+            qkv_rope_hsd_fn=qkv_rope_hsd_fn,
             rope_fn=rope_fn,
             varlen_attn_fn=varlen_attn_fn,
         )
@@ -291,8 +342,10 @@ class Qwen3VLVisionTower(nn.Module):
             Qwen3VLPatchMerger(config, use_postshuffle_norm=True)
             for _ in range(len(config.deepstack_visual_indexes))
         ]
+        self._qkv_rope_hsd_fn: Any | None = None
         self._vision_rope_fn: Any | None = None
         self._varlen_attn_fn: Any | None = None
+        self._force_varlen_attn: bool = False
 
     def rot_pos_emb(self, grids: Sequence[tuple[int, int, int]]) -> mx.array:
         """Compute 2D rotary frequency table for packed image patches."""
@@ -389,6 +442,11 @@ class Qwen3VLVisionTower(nn.Module):
         hidden_states = self.patch_embed(pixel_values.astype(dtype))
         hidden_states = hidden_states + self.fast_pos_embed_interpolate(grids)
         rotary_pos_emb = self.rot_pos_emb(grids)
+        rotary_cos_sin = (
+            (mx.cos(rotary_pos_emb), mx.sin(rotary_pos_emb))
+            if self._qkv_rope_hsd_fn is not None
+            else None
+        )
         seqlens: list[int] = []
         for t, h, w in grids:
             seqlens.extend([h * w] * t)
@@ -398,9 +456,12 @@ class Qwen3VLVisionTower(nn.Module):
             running += length
             cu.append(running)
         split_points = tuple(cu[1:-1])
-        cu_arr = (
-            mx.array(cu, dtype=mx.int32) if self._varlen_attn_fn is not None else None
+        use_varlen = self._varlen_attn_fn is not None and (
+            self._force_varlen_attn or len(split_points) >= 16
         )
+        cu_arr = mx.array(cu, dtype=mx.int32) if use_varlen else None
+        q_blocks = build_varlen_q_blocks(cu) if use_varlen else None
+        active_varlen = self._varlen_attn_fn if use_varlen else None
         deepstack_map = {
             layer_idx: slot
             for slot, layer_idx in enumerate(self.deepstack_visual_indexes)
@@ -410,10 +471,12 @@ class Qwen3VLVisionTower(nn.Module):
             hidden_states = block(
                 hidden_states,
                 split_points,
-                rotary_pos_emb,
+                rotary_cos_sin if rotary_cos_sin is not None else rotary_pos_emb,
                 cu_seqlens=cu_arr,
+                q_blocks=q_blocks,
+                qkv_rope_hsd_fn=self._qkv_rope_hsd_fn,
                 rope_fn=self._vision_rope_fn,
-                varlen_attn_fn=self._varlen_attn_fn,
+                varlen_attn_fn=active_varlen,
             )
             slot = deepstack_map.get(layer_idx)
             if slot is not None:
@@ -1231,9 +1294,45 @@ def build_qwen3_vl_model(
     ]
     _quantize_qwen3_vl(model, config, sanitized)
     model.load_weights(sanitized, strict=True)
+    if _env_flag("MLX_RUNTIME_VLM_FAST_PATCH_GEMM", default=False):
+        model.vision_tower.patch_embed.precompute_linear_weight()
+    _configure_qwen3_vl_kernels(model)
     model.eval()
     mx.eval(model.parameters())
     return model
+
+
+def _env_flag(name: str, *, default: bool) -> bool:
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _configure_qwen3_vl_kernels(model: Qwen3VLForConditionalGeneration) -> None:
+    if not mx.metal.is_available():
+        return
+    use_vision_rope = _env_flag("MLX_RUNTIME_VLM_METAL_VISION_ROPE", default=True)
+    if use_vision_rope:
+        model.vision_tower._qkv_rope_hsd_fn = apply_vision_qkv_rope_2d_hsd_metal
+        model._use_fused_mrope = True
+        for layer in model.language_model.model.layers:
+            layer.self_attn._mrope_fn = apply_mrope_3d_interleaved_metal
+    head_dim = (
+        model.config.vision_config.hidden_size // model.config.vision_config.num_heads
+    )
+    if head_dim in {64, 128}:
+        raw_varlen = (
+            os.environ.get("MLX_RUNTIME_VLM_PACKED_VIT_ATTENTION", "").strip().lower()
+        )
+        if raw_varlen not in {"0", "false", "no", "off"}:
+            model.vision_tower._varlen_attn_fn = varlen_attention_metal
+            model.vision_tower._force_varlen_attn = raw_varlen in {
+                "1",
+                "true",
+                "yes",
+                "on",
+            }
 
 
 def _quantize_qwen3_vl(
