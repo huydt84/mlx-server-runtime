@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import base64
 import io
+import weakref
 from collections.abc import Callable
 from itertools import pairwise
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -20,6 +22,12 @@ from mlx_worker.images.pipeline import (
     _unpatch,
     from_pixels,
     to_pixels,
+)
+from mlx_worker.images.residency import (
+    WORKING_BYTES,
+    CaptionCache,
+    Component,
+    fits_resident,
 )
 from mlx_worker.images.service import ImageService, edit_size
 from mlx_worker.ipc import (
@@ -187,3 +195,51 @@ def test_noise_levels_fall_from_one_to_zero(sigmas) -> None:
     assert sigmas[0] == pytest.approx(1.0)
     assert sigmas[-1] == 0.0
     assert all(high > low for high, low in pairwise(sigmas))
+
+
+@pytest.mark.parametrize(("resident", "loads"), [(True, 1), (False, 3)])
+def test_a_component_that_does_not_fit_is_loaded_for_every_use(
+    resident: bool, loads: int
+) -> None:
+    loaded: list[object] = []
+
+    def load() -> list[object]:
+        loaded.append(None)
+        return loaded
+
+    component = Component(load, resident=resident)
+    for _ in range(3):
+        assert component.run(lambda model: model is loaded)
+    assert len(loaded) == loads
+
+
+def test_an_evicted_component_is_unreachable_after_its_stage() -> None:
+    class Network:
+        pass
+
+    alive = []
+    component = Component(Network, resident=False)
+    component.run(lambda model: alive.append(weakref.ref(model)))
+    assert alive[0]() is None
+
+
+def test_components_stay_loaded_only_within_the_budget(tmp_path: Path) -> None:
+    for name in ("text_encoder", "transformer", "vae"):
+        folder = tmp_path / name
+        folder.mkdir()
+        (folder / "0.safetensors").write_bytes(b"0" * 100)
+    needed = 300 + WORKING_BYTES
+    assert fits_resident(tmp_path, None)
+    assert fits_resident(tmp_path, needed)
+    assert not fits_resident(tmp_path, needed - 1)
+
+
+def test_the_caption_cache_drops_the_least_recently_used_prompt() -> None:
+    cache = CaptionCache(capacity=2)
+    cache.put((1,), mx.array(1))
+    cache.put((2,), mx.array(2))
+    assert cache.get((1,)).item() == 1
+    cache.put((3,), mx.array(3))
+    assert cache.get((2,)) is None
+    assert cache.get((1,)).item() == 1
+    assert cache.get((3,)).item() == 3

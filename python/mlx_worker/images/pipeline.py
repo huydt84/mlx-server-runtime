@@ -16,6 +16,7 @@ import numpy as np
 from . import flux2, z_image
 from .autoencoder import SPATIAL_SCALE, Autoencoder, load_autoencoder
 from .flow import resolution_shifted_sigmas, static_shifted_sigmas
+from .residency import CaptionCache, Component, fits_resident
 from .text_encoder import TextEncoder, load_text_encoder
 
 MAX_CAPTION_TOKENS = 512
@@ -121,46 +122,23 @@ class CaptionTokenizer:
         return int(self._tokenizer.pad_token_id)
 
 
-class Flux2Pipeline:
-    """FLUX.2-klein-4B, distilled to four steps without guidance."""
-
-    default_steps = 4
-    max_references = 4
-    caption_taps = (9, 18, 27)
-    caption_buckets = (32, 64, 128, 256, MAX_CAPTION_TOKENS)
-    normalization_eps = 1e-4
+class _StagedPipeline[Transformer]:
+    """Runs the stages of a request and loads the network each one needs."""
 
     def __init__(
         self,
         tokenizer: CaptionTokenizer,
-        text_encoder: TextEncoder,
-        transformer: flux2.Flux2Transformer,
-        autoencoder: Autoencoder,
+        text_encoder: Component[TextEncoder],
+        transformer: Component[Transformer],
+        autoencoder: Component[Autoencoder],
+        dtype: mx.Dtype,
     ) -> None:
         self._tokenizer = tokenizer
         self._text_encoder = text_encoder
         self._transformer = transformer
         self._autoencoder = autoencoder
-
-    @classmethod
-    def load(cls, checkpoint: Path, dtype: mx.Dtype = mx.bfloat16) -> Flux2Pipeline:
-        """Load every component of a checkpoint folder.
-
-        Args:
-            checkpoint: Folder with one subfolder per component.
-            dtype: Type to compute in. float32 is for comparing with a reference.
-        """
-
-        return cls(
-            CaptionTokenizer(checkpoint / "tokenizer", enable_thinking=False),
-            load_text_encoder(
-                checkpoint / "text_encoder", max(cls.caption_taps), dtype
-            ),
-            flux2.load_flux2_transformer(checkpoint / "transformer", dtype),
-            load_autoencoder(
-                checkpoint / "vae", 32, projects_latents=True, encodes=True, dtype=dtype
-            ),
-        )
+        self._dtype = dtype
+        self._captions = CaptionCache()
 
     def generate(
         self, job: ImageJob, should_cancel: Callable[[], bool]
@@ -169,46 +147,147 @@ class Flux2Pipeline:
 
         timings = StageTimings()
         with timings.measure("text_encode"):
-            caption = self.encode_caption(job.prompt)
-            references = self.encode_references(job.references)
-        images = []
-        for index in range(job.count):
-            numbered = replace(job, seed=job.seed + index)
-            with timings.measure("denoise"):
-                latents = self.denoise(numbered, caption, references, should_cancel)
-            with timings.measure("decode"):
-                images.append(to_pixels(self.decode(latents, job.grid)))
+            caption = self._encode_caption(job.prompt)
+            references = self._encode_references(job.references)
+
+        def denoise(transformer: Transformer) -> list[mx.array]:
+            return [
+                self._denoise(
+                    transformer,
+                    replace(job, seed=job.seed + index),
+                    caption,
+                    references,
+                    should_cancel,
+                )
+                for index in range(job.count)
+            ]
+
+        with timings.measure("denoise"):
+            latents = self._transformer.run(denoise)
+
+        def decode(autoencoder: Autoencoder) -> list[np.ndarray]:
+            return [
+                to_pixels(self._decode(autoencoder, image, job.grid))
+                for image in latents
+            ]
+
+        with timings.measure("decode"):
+            images = self._autoencoder.run(decode)
         return images, timings
 
-    def encode_caption(self, prompt: str) -> mx.array:
+    def _encode_caption(self, prompt: str) -> mx.array:
+        tokens = tuple(self._tokenizer.encode(prompt))
+        caption = self._captions.get(tokens)
+        if caption is None:
+            caption = self._text_encoder.run(
+                lambda encoder: self._read_caption(encoder, list(tokens))
+            )
+            self._captions.put(tokens, caption)
+        return caption
+
+    def _read_caption(self, encoder: TextEncoder, tokens: list[int]) -> mx.array:
+        raise NotImplementedError
+
+    def _encode_references(self, images: Sequence[np.ndarray]) -> mx.array | None:
+        raise NotImplementedError
+
+    def _denoise(
+        self,
+        transformer: Transformer,
+        job: ImageJob,
+        caption: mx.array,
+        references: mx.array | None,
+        should_cancel: Callable[[], bool],
+    ) -> mx.array:
+        raise NotImplementedError
+
+    def _decode(
+        self, autoencoder: Autoencoder, latents: mx.array, grid: tuple[int, int]
+    ) -> mx.array:
+        raise NotImplementedError
+
+
+class Flux2Pipeline(_StagedPipeline[flux2.Flux2Transformer]):
+    """FLUX.2-klein-4B, distilled to four steps without guidance."""
+
+    default_steps = 4
+    max_references = 4
+    caption_taps = (9, 18, 27)
+    caption_buckets = (32, 64, 128, 256, MAX_CAPTION_TOKENS)
+    normalization_eps = 1e-4
+
+    @classmethod
+    def load(
+        cls,
+        checkpoint: Path,
+        *,
+        budget_bytes: int | None = None,
+        dtype: mx.Dtype = mx.bfloat16,
+    ) -> Flux2Pipeline:
+        """Prepare a checkpoint folder; networks are loaded on first use.
+
+        Args:
+            checkpoint: Folder with one subfolder per component.
+            budget_bytes: Memory the model may use, or ``None`` for no limit.
+            dtype: Type to compute in. float32 is for comparing with a reference.
+        """
+
+        resident = fits_resident(checkpoint, budget_bytes)
+        layers = max(cls.caption_taps)
+        return cls(
+            CaptionTokenizer(checkpoint / "tokenizer", enable_thinking=False),
+            Component(
+                lambda: load_text_encoder(checkpoint / "text_encoder", layers, dtype),
+                resident=resident,
+            ),
+            Component(
+                lambda: flux2.load_flux2_transformer(checkpoint / "transformer", dtype),
+                resident=resident,
+            ),
+            Component(
+                lambda: load_autoencoder(
+                    checkpoint / "vae",
+                    32,
+                    projects_latents=True,
+                    encodes=True,
+                    dtype=dtype,
+                ),
+                resident=resident,
+            ),
+            dtype,
+        )
+
+    def _read_caption(self, encoder: TextEncoder, tokens: list[int]) -> mx.array:
         """Return text features padded to the smallest bucket that fits."""
 
-        tokens = self._tokenizer.encode(prompt)
         length = next(size for size in self.caption_buckets if size >= len(tokens))
         padding = [self._tokenizer.padding_token] * (length - len(tokens))
-        caption = self._text_encoder(
-            mx.array([tokens + padding]), len(tokens), self.caption_taps
-        )
+        caption = encoder(mx.array([tokens + padding]), len(tokens), self.caption_taps)
         mx.eval(caption)
         return caption
 
-    def encode_references(self, images: Sequence[np.ndarray]) -> mx.array | None:
+    def _encode_references(self, images: Sequence[np.ndarray]) -> mx.array | None:
         """Return the packed latents of all reference images."""
 
         if not images:
             return None
-        packed = []
-        for image in images:
-            latents = self._autoencoder.encode(
-                from_pixels(image).astype(self._transformer.dtype)
-            )
-            mean, deviation = self._latent_statistics()
-            packed.append((_pack(latents) - mean) / deviation)
-            mx.eval(packed)
-        return mx.concatenate(packed, axis=1)
 
-    def denoise(
+        def encode(autoencoder: Autoencoder) -> mx.array:
+            mean, deviation = self._latent_statistics(autoencoder)
+            packed = []
+            for image in images:
+                latents = autoencoder.encode(from_pixels(image).astype(self._dtype))
+                packed.append((_pack(latents) - mean) / deviation)
+                mx.eval(packed)
+            joined = mx.concatenate(packed, axis=1)
+            mx.eval(joined)
+            return joined
+
+        return self._autoencoder.run(encode)
+
+    def _denoise(
         self,
+        transformer: flux2.Flux2Transformer,
         job: ImageJob,
         caption: mx.array,
         references: mx.array | None,
@@ -221,9 +300,7 @@ class Flux2Pipeline:
         noise = mx.random.normal(
             (1, flux2.LATENT_CHANNELS, rows, columns), key=mx.random.key(job.seed)
         )
-        latents = (
-            noise.reshape(1, -1, tokens).swapaxes(1, 2).astype(self._transformer.dtype)
-        )
+        latents = noise.reshape(1, -1, tokens).swapaxes(1, 2).astype(self._dtype)
         rotary = flux2.rotary_positions(caption.shape[1], job.grid, len(job.references))
         sigmas = resolution_shifted_sigmas(job.steps, tokens)
         for sigma, following in pairwise(sigmas):
@@ -232,28 +309,29 @@ class Flux2Pipeline:
             image = latents
             if references is not None:
                 image = mx.concatenate([latents, references], axis=1)
-            flow = self._transformer(
-                image, caption, self._transformer.condition(sigma), rotary
-            )[:, :tokens]
-            latents = latents + mx.array(following - sigma, latents.dtype) * flow
+            flow = transformer(image, caption, transformer.condition(sigma), rotary)
+            step = mx.array(following - sigma, latents.dtype)
+            latents = latents + step * flow[:, :tokens]
             mx.eval(latents)
         return latents
 
-    def decode(self, latents: mx.array, grid: tuple[int, int]) -> mx.array:
+    def _decode(
+        self, autoencoder: Autoencoder, latents: mx.array, grid: tuple[int, int]
+    ) -> mx.array:
         """Return the image of one set of packed latents."""
 
-        mean, deviation = self._latent_statistics()
-        return self._autoencoder.decode(_unpack(latents * deviation + mean, grid))
+        mean, deviation = self._latent_statistics(autoencoder)
+        return autoencoder.decode(_unpack(latents * deviation + mean, grid))
 
-    def _latent_statistics(self) -> tuple[mx.array, mx.array]:
-        statistics = self._autoencoder.bn
+    def _latent_statistics(self, autoencoder: Autoencoder) -> tuple[mx.array, mx.array]:
+        statistics = autoencoder.bn
         return (
             statistics.running_mean,
             mx.sqrt(statistics.running_var + self.normalization_eps),
         )
 
 
-class ZImagePipeline:
+class ZImagePipeline(_StagedPipeline[z_image.ZImageTransformer]):
     """Z-Image-Turbo, distilled to eight steps without guidance."""
 
     default_steps = 8
@@ -263,101 +341,96 @@ class ZImagePipeline:
     latent_scale = 0.3611
     latent_shift = 0.1159
 
-    def __init__(
-        self,
-        tokenizer: CaptionTokenizer,
-        text_encoder: TextEncoder,
-        transformer: z_image.ZImageTransformer,
-        autoencoder: Autoencoder,
-    ) -> None:
-        self._tokenizer = tokenizer
-        self._text_encoder = text_encoder
-        self._transformer = transformer
-        self._autoencoder = autoencoder
-
     @classmethod
-    def load(cls, checkpoint: Path, dtype: mx.Dtype = mx.bfloat16) -> ZImagePipeline:
-        """Load every component of a checkpoint folder.
+    def load(
+        cls,
+        checkpoint: Path,
+        *,
+        budget_bytes: int | None = None,
+        dtype: mx.Dtype = mx.bfloat16,
+    ) -> ZImagePipeline:
+        """Prepare a checkpoint folder; networks are loaded on first use.
 
         Args:
             checkpoint: Folder with one subfolder per component.
+            budget_bytes: Memory the model may use, or ``None`` for no limit.
             dtype: Type to compute in. float32 is for comparing with a reference.
         """
 
+        resident = fits_resident(checkpoint, budget_bytes)
+        layers = cls.caption_layers
         return cls(
             CaptionTokenizer(checkpoint / "tokenizer", enable_thinking=True),
-            load_text_encoder(checkpoint / "text_encoder", cls.caption_layers, dtype),
-            z_image.load_z_image_transformer(checkpoint / "transformer", dtype),
-            load_autoencoder(
-                checkpoint / "vae",
-                16,
-                projects_latents=False,
-                encodes=False,
-                dtype=dtype,
+            Component(
+                lambda: load_text_encoder(checkpoint / "text_encoder", layers, dtype),
+                resident=resident,
             ),
+            Component(
+                lambda: z_image.load_z_image_transformer(
+                    checkpoint / "transformer", dtype
+                ),
+                resident=resident,
+            ),
+            Component(
+                lambda: load_autoencoder(
+                    checkpoint / "vae",
+                    16,
+                    projects_latents=False,
+                    encodes=False,
+                    dtype=dtype,
+                ),
+                resident=resident,
+            ),
+            dtype,
         )
 
-    def generate(
-        self, job: ImageJob, should_cancel: Callable[[], bool]
-    ) -> tuple[list[np.ndarray], StageTimings]:
-        """Return one uint8 RGB array per image, and where the time went."""
-
-        timings = StageTimings()
-        with timings.measure("text_encode"):
-            caption = self.encode_caption(job.prompt)
-        images = []
-        for index in range(job.count):
-            numbered = replace(job, seed=job.seed + index)
-            with timings.measure("denoise"):
-                latents = self.denoise(numbered, caption, should_cancel)
-            with timings.measure("decode"):
-                images.append(to_pixels(self.decode(latents)))
-        return images, timings
-
-    def encode_caption(self, prompt: str) -> mx.array:
-        """Return refined caption tokens."""
-
-        tokens = self._tokenizer.encode(prompt)
-        features = self._text_encoder(
-            mx.array([tokens]), len(tokens), (self.caption_layers,)
-        )
-        caption = self._transformer.refine_caption(features)
+    def _read_caption(self, encoder: TextEncoder, tokens: list[int]) -> mx.array:
+        caption = encoder(mx.array([tokens]), len(tokens), (self.caption_layers,))
         mx.eval(caption)
         return caption
 
-    def denoise(
+    def _encode_references(self, images: Sequence[np.ndarray]) -> None:
+        if images:
+            raise ValueError("Z-Image does not edit images")
+
+    def _denoise(
         self,
+        transformer: z_image.ZImageTransformer,
         job: ImageJob,
         caption: mx.array,
+        references: mx.array | None,
         should_cancel: Callable[[], bool],
     ) -> mx.array:
-        """Return the ``(1, rows, columns, 16)`` latents of one image."""
+        """Return the patched latents of one image."""
 
         rows, columns = job.grid
         noise = mx.random.normal(
             (1, 16, PATCH * rows, PATCH * columns), key=mx.random.key(job.seed)
         )
         latents = _patch(noise.transpose(0, 2, 3, 1))
-        rotary = z_image.rotary_positions(caption.shape[1], job.grid)
+        refined = transformer.refine_caption(caption)
+        rotary = z_image.rotary_positions(refined.shape[1], job.grid)
         sigmas = static_shifted_sigmas(job.steps, self.sigma_shift)
         for sigma, following in pairwise(sigmas):
             if should_cancel():
                 raise ImageCancelled
-            flow = self._transformer(
-                latents.astype(self._transformer.dtype),
-                caption,
-                self._transformer.embed_timestep(sigma),
+            flow = transformer(
+                latents.astype(self._dtype),
+                refined,
+                transformer.embed_timestep(sigma),
                 rotary,
             )
             latents = latents + (sigma - following) * flow
-            mx.eval(latents)
-        return _unpatch(latents, job.grid)
+            mx.eval(latents, refined)
+        return latents
 
-    def decode(self, latents: mx.array) -> mx.array:
+    def _decode(
+        self, autoencoder: Autoencoder, latents: mx.array, grid: tuple[int, int]
+    ) -> mx.array:
         """Return the image of one set of latents."""
 
-        latents = latents / self.latent_scale + self.latent_shift
-        return self._autoencoder.decode(latents.astype(self._transformer.dtype))
+        scaled = _unpatch(latents, grid) / self.latent_scale + self.latent_shift
+        return autoencoder.decode(scaled.astype(self._dtype))
 
 
 def _pack(latents: mx.array) -> mx.array:

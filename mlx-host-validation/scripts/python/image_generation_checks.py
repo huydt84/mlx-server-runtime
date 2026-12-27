@@ -161,7 +161,7 @@ def draw_exact(arguments: argparse.Namespace) -> dict[str, np.ndarray]:
 
     side, steps = arguments.side, STEPS[arguments.kind]
     loader = Flux2Pipeline if arguments.kind == "flux2" else ZImagePipeline
-    pipeline = loader.load(checkpoint_folder(arguments.model), mx.float32)
+    pipeline = loader.load(checkpoint_folder(arguments.model), dtype=mx.float32)
 
     def draw_job(job: ImageJob) -> np.ndarray:
         images, _ = pipeline.generate(job, lambda: False)
