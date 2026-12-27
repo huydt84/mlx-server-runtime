@@ -163,6 +163,9 @@ def build_native_artifacts(
             execution_backend_id,
         ) from exc
     architecture = detect_native_architecture(model)
+    if architecture.spec.denoises_blocks:
+        diffusion = diffusion or DiffusionSettings()
+        kv_page_size = diffusion.block_size
     if stage_callback:
         stage_callback("artifact_validation", "verifying")
     try:
@@ -310,6 +313,7 @@ def build_native_artifacts(
                 architecture_class=architecture.architecture_class,
                 model=native_model,
                 cache_backend=cache_backend,
+                attention_backend=attention_backend,
                 settings=diffusion or DiffusionSettings(),
                 mask_token_id=config.mask_token_id,
             )

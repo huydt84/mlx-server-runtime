@@ -339,6 +339,8 @@ def _build_scheduler(
             artifacts.executor,
             artifacts.cache_coordinator,
             max_batch_size=memory.max_active_requests,
+            prefill_step_size=memory.prefill_tokens // memory.prefill_rows,
+            idle_prefill_tokens=memory.prefill_tokens,
             terminal_token_ids=artifacts.eos_token_ids,
         )
     return NativeContinuousScheduler(

@@ -358,7 +358,7 @@ _REGISTRY: dict[str, ArchitectureSpec] = {
             head_dim=int(config.head_dim),
             dtype=_KV_DTYPES[config.kv_cache_dtype],
         ),
-        supports_prefix_cache=False,
+        cache_family="block_diffusion",
         denoises_blocks=True,
     ),
     "Gemma3ForCausalLM": ArchitectureSpec(

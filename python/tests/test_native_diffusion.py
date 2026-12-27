@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import mlx.core as mx
@@ -27,11 +28,15 @@ from mlx_worker.native_mlx.models.llada2 import (
     build_llada2_model,
     parse_llada2_config,
 )
-from mlx_worker.native_mlx.prefix_cache import NoPrefixCache
+from mlx_worker.native_mlx.prefix_cache import (
+    PrefixCompatibilityFingerprint,
+    RadixPrefixCache,
+)
 from mlx_worker.native_mlx.registry import get_architecture_spec
 
 MASK = 63
 GREEDY = SamplingParams()
+SPEED = DiffusionSettings.for_mode(block_size=8)
 
 
 def _payload() -> dict[str, object]:
@@ -61,10 +66,15 @@ def _payload() -> dict[str, object]:
 
 @pytest.fixture(scope="module")
 def model() -> LLaDA2MoeModelLM:
+    """Build a float32 model, whose cached and full passes choose equal tokens.
+
+    In bfloat16 the two round differently, which flips near ties.
+    """
+
     mx.random.seed(11)
     config = parse_llada2_config(_payload())
     weights = [
-        (name, (mx.random.normal(value.shape) * 0.3).astype(mx.bfloat16))
+        (name, mx.random.normal(value.shape) * 0.3)
         for name, value in tree_flatten(LLaDA2MoeModelLM(config).parameters())
     ]
     return build_llada2_model(config, weights)
@@ -76,14 +86,18 @@ def _scheduler(
     *,
     terminal: tuple[int, ...] = (),
     max_batch_size: int = 4,
+    prefill_step_size: int = 1024,
+    pages: int = 64,
 ) -> BlockDiffusionScheduler:
     spec = get_architecture_spec("LLaDA2MoeModelLM")
     assert spec is not None
+    geometry = replace(spec.cache_geometry_factory(model.config), dtype=mx.float32)
+    token_bytes = 8 * geometry.num_layers * geometry.num_kv_heads * geometry.head_dim
     bundle = build_native_execution_backend(
         "native-metal-paged-sdpa",
-        spec.cache_geometry_factory(model.config),
+        geometry,
         page_size=settings.block_size,
-        cache_budget_bytes=1 << 22,
+        cache_budget_bytes=pages * settings.block_size * token_bytes,
         cache_family=spec.cache_family,
     )
     return BlockDiffusionScheduler(
@@ -91,11 +105,31 @@ def _scheduler(
             architecture_class="LLaDA2MoeModelLM",
             model=model,
             cache_backend=bundle.cache_backend,
+            attention_backend=bundle.attention_backend,
             settings=settings,
             mask_token_id=MASK,
         ),
-        NativeCacheCoordinator(bundle.cache_backend, NoPrefixCache()),
+        NativeCacheCoordinator(
+            bundle.cache_backend,
+            RadixPrefixCache(
+                backend=bundle.cache_backend,
+                compatibility=PrefixCompatibilityFingerprint(
+                    checkpoint="synthetic",
+                    architecture_class="LLaDA2MoeModelLM",
+                    tokenizer_assets_hash="",
+                    model_dtype="bfloat16",
+                    kv_dtype="bfloat16",
+                    quantization="None",
+                    page_size=settings.block_size,
+                ),
+                page_size=settings.block_size,
+                max_entries=pages,
+                max_bytes=1 << 30,
+            ),
+        ),
         max_batch_size=max_batch_size,
+        prefill_step_size=prefill_step_size,
+        idle_prefill_tokens=1024,
         terminal_token_ids=terminal,
     )
 
@@ -350,3 +384,102 @@ def test_diffusion_settings_load_from_the_environment(monkeypatch) -> None:
             scope.setenv(f"MLX_RUNTIME_DIFFUSION_{name}", value)
             with pytest.raises(ValueError, match=name):
                 load_config()
+
+
+def _cache_metrics(scheduler: BlockDiffusionScheduler) -> dict[str, object]:
+    return scheduler._cache_coordinator.metrics()
+
+
+def test_a_denoising_pass_runs_only_the_active_block(
+    model: LLaDA2MoeModelLM, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sizes: list[int] = []
+    hidden_states = LLaDA2MoeModelLM.hidden_states
+
+    def record(self, token_ids, positions, forward_batch):
+        sizes.append(int(token_ids.shape[1]))
+        return hidden_states(self, token_ids, positions, forward_batch)
+
+    monkeypatch.setattr(LLaDA2MoeModelLM, "hidden_states", record)
+
+    _run(_scheduler(model, SPEED), [_request("a", list(range(1, 51)), 12)])
+
+    assert sizes[0] == 48
+    assert set(sizes[1:]) == {8}
+
+
+@pytest.mark.parametrize("tail", [0, 5])
+def test_a_repeated_prompt_reuses_whole_blocks(
+    model: LLaDA2MoeModelLM, tail: int
+) -> None:
+    prompt = [(5 * index + 2) % 60 for index in range(40 + tail)]
+    scheduler = _scheduler(model, SPEED)
+    first = _run(scheduler, [_request("a", prompt, 20)])["a"]
+
+    scheduler.submit(_request("b", prompt, 20))
+    admitted = next(e for e in scheduler.tick() if e.kind == "prefill_progress")
+    scheduler.cancel("b")
+    scheduler.tick()
+    second = _run(scheduler, [_request("c", prompt, 20)])["c"]
+
+    assert admitted.metrics["cached_tokens"] == 40
+    assert _flatten(second) == _flatten(first)
+
+
+def test_a_follow_up_turn_reuses_generated_blocks(model: LLaDA2MoeModelLM) -> None:
+    prompt = list(range(1, 14))
+    scheduler = _scheduler(model, SPEED)
+    answer = _flatten(_run(scheduler, [_request("a", prompt, 24)])["a"])
+    follow_up = [*prompt, *answer, 7, 7, 7]
+
+    scheduler.submit(_request("b", follow_up, 8))
+    admitted = next(e for e in scheduler.tick() if e.kind == "prefill_progress")
+
+    assert admitted.metrics["cached_tokens"] == 32
+
+
+def test_cancellation_inside_a_block_frees_its_pages(model: LLaDA2MoeModelLM) -> None:
+    scheduler = _scheduler(model, DiffusionSettings(block_size=8, threshold=0.99))
+    scheduler.submit(_request("a", [1, 2, 3], 16))
+    scheduler.tick()
+    held = _cache_metrics(scheduler)["used_pages"]
+
+    scheduler.cancel("a")
+    scheduler.tick()
+
+    assert held == 1
+    assert _cache_metrics(scheduler)["used_pages"] == 0
+
+
+def test_a_request_waits_until_running_requests_leave_enough_pages(
+    model: LLaDA2MoeModelLM,
+) -> None:
+    scheduler = _scheduler(model, SPEED, pages=6)
+    scheduler.submit(_request("a", list(range(1, 17)), 16))
+    scheduler.submit(_request("b", list(range(20, 36)), 16))
+
+    first = scheduler.tick()
+    emitted: dict[str, int] = {}
+    while not scheduler.idle():
+        for event in scheduler.tick():
+            assert event.kind != "execution_error", event.message
+            if event.kind == "token":
+                emitted[event.request_id] = emitted.get(event.request_id, 0) + 1
+
+    started = [e.request_id for e in first if e.kind == "prefill_progress"]
+    assert set(started) == {"a"}
+    assert emitted == {"a": 16, "b": 16}
+
+
+def test_a_long_prompt_does_not_stop_running_blocks(model: LLaDA2MoeModelLM) -> None:
+    scheduler = _scheduler(model, SPEED, prefill_step_size=8)
+    scheduler.submit(_request("short", [1, 2, 3], 40))
+    scheduler.tick()
+    scheduler.submit(_request("long", list(range(1, 60)), 8))
+
+    phases = [
+        next(e.phase for e in reversed(events) if e.kind == "metrics")
+        for events in (scheduler.tick() for _ in range(6))
+    ]
+
+    assert phases == ["prefill", "decode"] * 3

@@ -20,6 +20,10 @@ from .cache import (
     KVCacheGeometry,
     PagedKVCacheBackend,
 )
+from .diffusion_cache import (
+    BlockDiffusionAttentionBackend,
+    BlockDiffusionCacheBackend,
+)
 from .mla_attention import MlaPagedMetalAttentionBackend
 from .mla_cache import MlaPagedKVCacheBackend
 from .qwen4_attention import Qwen4PagedMetalAttentionBackend
@@ -66,6 +70,8 @@ def _build_native_metal_paged_sdpa(
         return _build_qwen4(geometry, page_size, cache_budget_bytes)
     if cache_family == "mla":
         return _build_mla(geometry, page_size, cache_budget_bytes)
+    if cache_family == "block_diffusion":
+        return _build_block_diffusion(geometry, page_size, cache_budget_bytes)
     backend_type = (
         HybridPagedKVCacheBackend if cache_family == "hybrid" else PagedKVCacheBackend
     )
@@ -151,6 +157,25 @@ def _build_mla(
             dtype=geometry.dtype,
         ),
         attention_backend=MlaPagedMetalAttentionBackend(),
+    )
+    bundle.validate()
+    return bundle
+
+
+def _build_block_diffusion(
+    geometry: KVCacheGeometry, page_size: int, cache_budget_bytes: int
+) -> NativeExecutionBackendBundle:
+    bundle = NativeExecutionBackendBundle(
+        backend_id=DEFAULT_NATIVE_EXECUTION_BACKEND,
+        cache_backend=BlockDiffusionCacheBackend(
+            num_layers=geometry.num_layers,
+            num_kv_heads=geometry.num_kv_heads,
+            head_dim=geometry.head_dim,
+            page_size=page_size,
+            budget_bytes=cache_budget_bytes,
+            dtype=geometry.dtype,
+        ),
+        attention_backend=BlockDiffusionAttentionBackend(),
     )
     bundle.validate()
     return bundle
