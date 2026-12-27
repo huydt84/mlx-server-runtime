@@ -284,3 +284,24 @@ def test_teacache_reuses_the_flow_until_the_input_has_drifted() -> None:
     assert _denoise_with("teacache", sigmas, 0.0)[0] == [1.0, 0.6]
     assert _denoise_with("teacache", sigmas, 0.11)[0] == [1.0, 0.8, 0.6]
     assert _denoise_with("teacache", sigmas, 0.5)[0] == sigmas
+
+
+def test_teacache_handles_zero_signal_without_nan_skip() -> None:
+    cache = create_step_cache("teacache")
+    computed: list[float] = []
+    signals = [mx.zeros((4,)), mx.zeros((4,)), mx.ones((4,)), mx.ones((4,))]
+    sigmas = [1.0, 0.8, 0.5, 0.1]
+    for index, (sigma, sig) in enumerate(zip(sigmas, signals, strict=True)):
+
+        def compute(sigma: float = sigma) -> mx.array:
+            computed.append(sigma)
+            return mx.array([sigma])
+
+        cache.flow(
+            sigma,
+            last=index == len(sigmas) - 1,
+            signal=lambda sig=sig: sig,
+            compute=compute,
+        )
+
+    assert computed == [1.0, 0.5, 0.1]

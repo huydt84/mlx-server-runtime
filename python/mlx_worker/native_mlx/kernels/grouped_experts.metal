@@ -123,30 +123,74 @@ inline void grouped_experts(
   const device T* source_x = x + size_t(rows[active.x ? lines.x : first]) * INPUTS + row;
   const device T* source_y = x + size_t(rows[active.y ? lines.y : first]) * INPUTS + row;
 
+  constexpr int GROUPS = INPUTS / GROUP;
+  constexpr int GROUP_WORDS = GROUP / 8;
   output_row += row;
   const device uint32_t* packed = weight + output_row * WORDS;
-  const device T* scale = scales + output_row * (INPUTS / GROUP);
-  const device T* bias = biases + output_row * (INPUTS / GROUP);
+  const device T* scale = scales + output_row * GROUPS;
+  const device T* bias = biases + output_row * GROUPS;
   uint2 shift = uint2(col, col + 1) * 4;
 
   simdgroup_matrix<float, 8, 8> sums[TILES];
   for (int t = 0; t < TILES; t++) {
     sums[t] = simdgroup_matrix<float, 8, 8>(0.0f);
   }
-  for (int word = 0; word < WORDS; word++) {
-    simdgroup_matrix<half, 8, 8> x_tile;
-    mma_tile_share(x_tile) = select(
-        vec<half, 2>(0.0h),
-        vec<half, 2>(half(source_x[word * 8]), half(source_y[word * 8])),
-        active);
-    int g = word / (GROUP / 8);
+  for (int g = 0; g < GROUPS; g++) {
+    float s[TILES];
+    float b[TILES];
+#pragma unroll
     for (int t = 0; t < TILES; t++) {
-      uint bits = packed[t * MMA_TILE * WORDS + word];
-      half s = half(scale[t * MMA_TILE * (INPUTS / GROUP) + g]);
-      half b = half(bias[t * MMA_TILE * (INPUTS / GROUP) + g]);
-      simdgroup_matrix<half, 8, 8> w_tile;
-      mma_tile_share(w_tile) = vec<half, 2>((uint2(bits) >> shift) & 15u) * s + b;
-      simdgroup_multiply_accumulate(sums[t], w_tile, x_tile, sums[t]);
+      s[t] = float(scale[t * MMA_TILE * GROUPS + g]);
+      b[t] = float(bias[t * MMA_TILE * GROUPS + g]);
+    }
+    int word_base = g * GROUP_WORDS;
+    if constexpr (GROUP_WORDS % 4 == 0 && WORDS % 4 == 0) {
+      for (int offset = 0; offset < GROUP_WORDS; offset += 4) {
+        int word0 = word_base + offset;
+        simdgroup_matrix<T, 8, 8> x_tiles[4];
+#pragma unroll
+        for (int k = 0; k < 4; k++) {
+          int index = (word0 + k) * 8;
+          mma_tile_share(x_tiles[k]) = select(
+              vec<T, 2>(static_cast<T>(0.0f)),
+              vec<T, 2>(source_x[index], source_y[index]),
+              active);
+        }
+#pragma unroll
+        for (int t = 0; t < TILES; t++) {
+          uint4 bits4 = *(const device uint4*)(
+              packed + t * MMA_TILE * WORDS + word0);
+          uint words[4] = {bits4.x, bits4.y, bits4.z, bits4.w};
+          float st = s[t];
+          float bt = b[t];
+#pragma unroll
+          for (int k = 0; k < 4; k++) {
+            simdgroup_matrix<T, 8, 8> w_tile;
+            float2 wf = float2((uint2(words[k]) >> shift) & 15u) * st + bt;
+            mma_tile_share(w_tile) =
+                vec<T, 2>(static_cast<T>(wf.x), static_cast<T>(wf.y));
+            simdgroup_multiply_accumulate(sums[t], w_tile, x_tiles[k], sums[t]);
+          }
+        }
+      }
+    } else {
+      for (int offset = 0; offset < GROUP_WORDS; offset++) {
+        int word = word_base + offset;
+        simdgroup_matrix<T, 8, 8> x_tile;
+        mma_tile_share(x_tile) = select(
+            vec<T, 2>(static_cast<T>(0.0f)),
+            vec<T, 2>(source_x[word * 8], source_y[word * 8]),
+            active);
+#pragma unroll
+        for (int t = 0; t < TILES; t++) {
+          uint bits = packed[t * MMA_TILE * WORDS + word];
+          simdgroup_matrix<T, 8, 8> w_tile;
+          float2 wf = float2((uint2(bits) >> shift) & 15u) * s[t] + b[t];
+          mma_tile_share(w_tile) =
+              vec<T, 2>(static_cast<T>(wf.x), static_cast<T>(wf.y));
+          simdgroup_multiply_accumulate(sums[t], w_tile, x_tile, sums[t]);
+        }
+      }
     }
   }
   for (int t = 0; t < TILES; t++) {

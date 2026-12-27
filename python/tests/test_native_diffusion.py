@@ -520,3 +520,35 @@ def test_a_long_prompt_does_not_stop_running_blocks(model: LLaDA2MoeModelLM) -> 
     ]
 
     assert phases == ["prefill", "decode"] * 3
+
+
+def test_zero_refinement_steps_does_not_queue_an_extra_pass(
+    model: LLaDA2MoeModelLM, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = DiffusionSettings(block_size=8, threshold=0.0, refinement_steps=0)
+    scheduler = _scheduler(model, settings)
+    passes = 0
+    original = DiffusionExecutor._denoise_pass
+
+    def count_passes(self, work, tokens):
+        nonlocal passes
+        passes += 1
+        return original(self, work, tokens)
+
+    monkeypatch.setattr(DiffusionExecutor, "_denoise_pass", count_passes)
+    emitted = _run(scheduler, [_request("a", [1, 2, 3], 5)])["a"]
+
+    assert len(_flatten(emitted)) == 5
+    assert passes == 1
+    assert scheduler._executor._queued is None
+
+
+def test_prefill_and_close_clear_any_queued_pass(model: LLaDA2MoeModelLM) -> None:
+    settings = DiffusionSettings(block_size=8, threshold=0.99, refinement_steps=1)
+    scheduler = _scheduler(model, settings)
+    scheduler.submit(_request("a", [1, 2, 3], 16))
+    scheduler.tick()
+    assert scheduler._executor._queued is not None
+
+    scheduler.close()
+    assert scheduler._executor._queued is None

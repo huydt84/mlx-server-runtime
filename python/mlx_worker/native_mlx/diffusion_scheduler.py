@@ -190,6 +190,7 @@ class BlockDiffusionScheduler:
 
         if not self.idle():
             raise RuntimeError("benchmark reset requires an idle scheduler")
+        self._executor.clear_queued()
         return self._cache_coordinator.reset(
             clear_cache=clear_cache, reset_counters=reset_counters
         )
@@ -197,6 +198,7 @@ class BlockDiffusionScheduler:
     def close(self) -> None:
         """Drop every request."""
 
+        self._executor.clear_queued()
         for request_id in (*self._waiting, *self._running):
             self.finish(request_id)
 

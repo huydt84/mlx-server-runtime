@@ -84,3 +84,23 @@ def test_unsupported_geometry_is_rejected() -> None:
             max_length=PAGE,
             scale=1.0,
         )
+
+
+def test_block_attention_preserves_bfloat16_range_above_float16_max() -> None:
+    queries = mx.full((1, QUERY_HEADS, PAGE, HEAD_DIM), 0.1, dtype=mx.bfloat16)
+    keys = mx.full((1, PAGE, KV_HEADS, HEAD_DIM), 0.1, dtype=mx.bfloat16)
+    values = mx.full((1, PAGE, KV_HEADS, HEAD_DIM), 1e5, dtype=mx.bfloat16)
+    output = block_diffusion_attention(
+        queries,
+        keys,
+        values,
+        mx.zeros((1, 1), dtype=mx.int32),
+        mx.array([PAGE], dtype=mx.int32),
+        max_length=PAGE,
+        scale=HEAD_DIM**-0.5,
+    )
+    mx.eval(output)
+    assert mx.all(mx.isfinite(output)).item()
+    assert mx.allclose(
+        output.astype(mx.float32), mx.full(output.shape, 1e5), rtol=2e-2
+    ).item()

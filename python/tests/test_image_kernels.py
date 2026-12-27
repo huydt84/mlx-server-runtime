@@ -41,6 +41,11 @@ def test_group_normalization_matches_mlx(size: tuple[int, int]) -> None:
     assert _difference(actual, nn.silu(norm(x))) < 1e-4
 
 
+def test_group_statistics_rejects_batch_other_than_one() -> None:
+    with pytest.raises(ValueError, match="batch size 1"):
+        kernels.group_statistics(mx.zeros((2, 8, 8, 64)))
+
+
 @pytest.mark.parametrize("rows", [5, 8, 9, 24])
 def test_convolution_in_bands_matches_a_whole_convolution(
     monkeypatch: pytest.MonkeyPatch, rows: int

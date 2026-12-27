@@ -86,6 +86,11 @@ class DiffusionExecutor:
 
         self._extend(request_id, cache_handle, self.settings.block_size)
 
+    def clear_queued(self) -> None:
+        """Drop any pass queued ahead of the host readout."""
+
+        self._queued = None
+
     def prefill(
         self, request_id: str, cache_handle: str, position: int, tokens: Sequence[int]
     ) -> None:
@@ -95,6 +100,7 @@ class DiffusionExecutor:
         block that ended while its tokens were still changing leaves such pages.
         """
 
+        self._queued = None
         held = self.cache_backend.length(cache_handle) - position
         self._extend(request_id, cache_handle, len(tokens) - held)
         try:
@@ -110,11 +116,12 @@ class DiffusionExecutor:
     def denoise(self, work: Sequence[BlockWork]) -> tuple[BlockResult, ...]:
         """Run one pass over every block and return the updated tokens.
 
-        A pass over a block with undecided tokens always decides one, so the
-        block needs another pass. When that holds for every block, the next
-        pass is queued before this one's tokens are read, which keeps the GPU
-        busy meanwhile. A caller that asks for other work next drops the queued
-        pass; it only wrote pages that any later pass over the block rewrites.
+        A pass over a block with undecided tokens always decides one, so with
+        refinement enabled the block needs another pass. When that holds for
+        every block, the next pass is queued before this one's tokens are read,
+        which keeps the GPU busy meanwhile. A caller that asks for other work
+        next drops the queued pass; it only wrote pages that any later pass
+        over the block rewrites.
         """
 
         steps = tuple((item.request_id, item.position, item.passes) for item in work)
@@ -126,7 +133,9 @@ class DiffusionExecutor:
                 tokens = mx.array([item.tokens for item in work], dtype=mx.int32)
                 accepted, changed = self._denoise_pass(work, tokens)
             mx.async_eval(accepted, changed)
-            if all(self.mask_token_id in item.tokens for item in work):
+            if self.settings.refinement_steps > 0 and all(
+                self.mask_token_id in item.tokens for item in work
+            ):
                 self._queue_pass(work, accepted)
             rows, row_changes = accepted.tolist(), changed.tolist()
         except Exception as exc:

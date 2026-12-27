@@ -171,7 +171,7 @@ inline void block_diffusion_attention(
       for (int h = 0; h < QUERY_TILES; h++) {
         int w = (s * MMA_TILE + tile_col) * QUERIES + h * MMA_TILE + tile_row;
         mma_tile_share(weights[h]) =
-            vec<Mma, 2>(scratch.scores[w], scratch.scores[w + QUERIES]);
+            vec<Mma, 2>(Mma(scratch.scores[w]), Mma(scratch.scores[w + QUERIES]));
       }
       const device KV* values = value_pages +
           (size_t(table[value_key / PAGE_SIZE]) * PAGE_SIZE + value_key % PAGE_SIZE +

@@ -421,6 +421,25 @@ def test_paged_mla_decode_reports_unsupported_geometry() -> None:
     assert heads_per_group(16, 4096, 512) == 0
 
 
+def test_paged_mla_decode_preserves_bfloat16_range_above_float16_max() -> None:
+    queries = mx.full((1, 8, 1, 128), 1e-5, dtype=mx.bfloat16)
+    pool = mx.full((1, 8, 128), 1e5, dtype=mx.bfloat16)
+    output = paged_mla_decode_attention(
+        queries,
+        pool,
+        mx.zeros((1, 1), dtype=mx.int32),
+        mx.array([8], dtype=mx.int32),
+        value_dim=64,
+        max_length=8,
+        scale=128**-0.5,
+    )
+    mx.eval(output)
+    assert mx.all(mx.isfinite(output)).item()
+    assert mx.allclose(
+        output.astype(mx.float32), mx.full(output.shape, 1e5), rtol=2e-2
+    ).item()
+
+
 def test_ragged_mla_decode_reads_the_pool_without_gathering(monkeypatch) -> None:
     payload = _tiny_mla_payload() | {
         "num_attention_heads": 8,

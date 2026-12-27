@@ -78,8 +78,13 @@ class TeaCache:
 
         current = signal().astype(mx.float32)
         if self._signal is not None:
-            change = mx.abs(current - self._signal).mean()
-            self._drift += (change / mx.abs(self._signal).mean()).item()
+            change = mx.abs(current - self._signal).mean().item()
+            baseline = mx.abs(self._signal).mean().item()
+            if baseline == 0.0:
+                if change > 0.0:
+                    self._drift = float("inf")
+            else:
+                self._drift += change / baseline
         self._signal = current
         if self._flow is None or last or self._drift >= self._threshold:
             self._flow = compute()

@@ -127,6 +127,11 @@ def paged_mla_decode_attention(
     splits = splits_for(rows, head_groups, max_length)
     partial_rows = rows * query_heads * splits if splits > 1 else 1
     out_shape = (rows, query_heads, 1, value_dim)
+    mma_dtype = (
+        mx.bfloat16
+        if mx.bfloat16 in (queries.dtype, latent_pages.dtype)
+        else mx.float16
+    )
     out, partial_out, partial_max, partial_sum = _kernel()(
         inputs=[
             queries,
@@ -136,7 +141,7 @@ def paged_mla_decode_attention(
             _scale_array(float(scale)),
         ],
         template=[
-            ("MMA", mx.float16),
+            ("MMA", mma_dtype),
             ("Q", queries.dtype),
             ("KV", latent_pages.dtype),
             ("QUERY_HEADS", query_heads),

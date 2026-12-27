@@ -87,7 +87,9 @@ def group_statistics(x: mx.array) -> tuple[mx.array, mx.array]:
         Two ``(32,)`` arrays.
     """
 
-    _, rows, columns, channels = x.shape
+    batch, rows, columns, channels = x.shape
+    if batch != 1:
+        raise ValueError(f"group_statistics expects batch size 1, got {batch}")
     total = rows * columns
     chunks = -(-total // STATISTICS_PIXELS)
     means, squares = _group_statistics_kernel()(

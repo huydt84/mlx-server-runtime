@@ -74,3 +74,27 @@ def test_unsupported_layers_keep_the_generic_path(switch: SwitchGLU) -> None:
     assert not supports_grouped_experts(
         SwitchGLU(INPUTS, HIDDEN, EXPERTS), mx.bfloat16, 64
     )
+
+
+def test_grouped_experts_preserve_bfloat16_range_above_float16_max() -> None:
+    layer = SwitchGLU(INPUTS, HIDDEN, EXPERTS)
+    for name in ("gate_proj", "up_proj", "down_proj"):
+        quantized = getattr(layer, name).to_quantized()
+        quantized.weight = mx.full(quantized.weight.shape, 0x11111111, dtype=mx.uint32)
+        scale = 1e-4 if name != "down_proj" else 1e-3
+        quantized.scales = mx.full(quantized.scales.shape, scale, dtype=mx.bfloat16)
+        quantized.biases = mx.zeros(quantized.biases.shape, dtype=mx.bfloat16)
+        setattr(layer, name, quantized)
+    experts = mx.zeros((8, TOP_K), dtype=mx.uint32)
+    x = mx.full((8, INPUTS), 1e5, dtype=mx.bfloat16)
+
+    actual = grouped_expert_glu(layer, x, experts)
+    expected = layer(x, experts)
+    mx.eval(actual, expected)
+
+    assert mx.all(mx.isfinite(actual)).item()
+    rel = (
+        mx.abs(actual.astype(mx.float32) - expected.astype(mx.float32)).max().item()
+        / mx.abs(expected.astype(mx.float32)).max().item()
+    )
+    assert rel < 0.05

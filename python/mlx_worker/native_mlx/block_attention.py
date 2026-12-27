@@ -123,6 +123,9 @@ def block_diffusion_attention(
     splits = splits_for(rows, groups, max_length)
     vectors = rows * query_heads * block
     partial_rows = vectors * splits if splits > 1 else 1
+    mma_dtype = (
+        mx.bfloat16 if mx.bfloat16 in (queries.dtype, key_pages.dtype) else mx.float16
+    )
     out, partial_out, partial_max, partial_sum = _kernel()(
         inputs=[
             queries,
@@ -133,7 +136,7 @@ def block_diffusion_attention(
             _scale_array(float(scale)),
         ],
         template=[
-            ("MMA", mx.float16),
+            ("MMA", mma_dtype),
             ("Q", queries.dtype),
             ("KV", key_pages.dtype),
             ("BLOCK", block),

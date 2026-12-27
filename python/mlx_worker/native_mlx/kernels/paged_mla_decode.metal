@@ -160,7 +160,7 @@ inline void paged_mla_decode_attention(
         int head = h * MMA_TILE + tile_row;
         int w = (s * MMA_TILE + tile_col) * HEADS + head;
         mma_tile_share(weights[h]) =
-            vec<Mma, 2>(scratch.scores[w], scratch.scores[w + HEADS]);
+            vec<Mma, 2>(Mma(scratch.scores[w]), Mma(scratch.scores[w + HEADS]));
       }
       const device KV* latent = latent_pages +
           (size_t(table[value_key / PAGE_SIZE]) * PAGE_SIZE + value_key % PAGE_SIZE +
