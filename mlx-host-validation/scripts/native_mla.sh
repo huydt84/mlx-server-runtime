@@ -11,7 +11,7 @@
 #   - greedy completions of a short and an 8K-token prompt match mlx-lm,
 #     up to a token whose lead in mlx-lm is within float16 rounding
 #   - a repeated 8K-token prompt reuses at least 4096 cached latent tokens and
-#     returns the same completion
+#     its completion matches mlx-lm by the same rule
 #   - four ragged rows sharing a prefix decode together correctly
 #   - abandoning a generation returns every latent page it owned
 #   - a prompt of at least 30K tokens recalls a needle while active KV memory
@@ -25,6 +25,7 @@
 # Expected success signals:
 #   - `mla_short_parity_ok=1`
 #   - `mla_long_parity_ok=1`
+#   - `mla_reused_parity_ok=1`
 #   - `mla_prefix_reuse_ok=1`
 #   - `mla_concurrent_decode_ok=1`
 #   - `mla_cancellation_ok=1`
