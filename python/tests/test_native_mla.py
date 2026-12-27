@@ -219,6 +219,31 @@ def test_deepseek_v2_registry_and_mla_latent_bundle_parity() -> None:
     )
     assert float(mx.max(mx.abs(dec_dense - dec_mla)).item()) < 2e-2
 
+    mla_unabsorbed = MlaPagedMetalAttentionBackend(absorb_crossover=0)
+    h_unabs = mla_backend.create("req-unabs")
+    logits_unabs = _run_step(
+        loaded,
+        mla_backend,
+        mla_unabsorbed,
+        h_unabs,
+        "req-unabs",
+        prefill_tokens,
+        0,
+        ForwardMode.PREFILL,
+    )
+    assert float(mx.max(mx.abs(logits_mla - logits_unabs)).item()) < 2e-2
+    dec_unabs = _run_step(
+        loaded,
+        mla_backend,
+        mla_unabsorbed,
+        h_unabs,
+        "req-unabs",
+        [next_tok],
+        len(prefill_tokens),
+        ForwardMode.DECODE,
+    )
+    assert float(mx.max(mx.abs(dec_mla - dec_unabs)).item()) < 2e-2
+
 
 def test_mla_latent_pool_memory_footprint_and_radix_prefix_reuse() -> None:
     backend = MlaPagedKVCacheBackend(

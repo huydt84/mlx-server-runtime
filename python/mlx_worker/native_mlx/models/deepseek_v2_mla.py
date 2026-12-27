@@ -412,6 +412,33 @@ class DeepseekV2Attention(nn.Module):
             base=config.rope_theta,
             rope_scaling=config.rope_scaling,
         )
+        self._w_uk: mx.array | None = None
+        self._w_uv: mx.array | None = None
+
+    def prepare_absorbed_weights(self) -> None:
+        """Dequantize ``kv_b_proj`` once into FP16/BF16 ``W_UK`` and ``W_UV``."""
+
+        proj = self.kv_b_proj
+        if isinstance(proj, nn.QuantizedLinear):
+            full = mx.dequantize(
+                proj.weight,
+                proj.scales,
+                proj.biases,
+                group_size=proj.group_size,
+                bits=proj.bits,
+                mode=proj.mode,
+            )
+        else:
+            full = proj.weight
+        reshaped = full.reshape(
+            self.num_heads,
+            self.qk_nope_head_dim + self.v_head_dim,
+            self.kv_lora_rank,
+        )
+        self._w_uk = mx.contiguous(reshaped[:, : self.qk_nope_head_dim, :])
+        self._w_uv = mx.contiguous(
+            reshaped[:, self.qk_nope_head_dim :, :].swapaxes(-1, -2)
+        )
 
     def __call__(
         self,
@@ -449,6 +476,8 @@ class DeepseekV2Attention(nn.Module):
                 kv_latent,
                 k_pe,
                 expand_kv=self._expand_kv_latent,
+                w_uk=self._w_uk,
+                w_uv=self._w_uv,
                 scale=self.scale,
                 mask=attention_mask,
             )
@@ -825,5 +854,13 @@ def build_deepseek_v2_model(
             class_predicate=predicate,
         )
     model.load_weights(normalized, strict=True)
-    mx.eval(model.parameters())
+    for layer in model.model.layers:
+        layer.self_attn.prepare_absorbed_weights()
+    absorbed = [
+        tensor
+        for layer in model.model.layers
+        for tensor in (layer.self_attn._w_uk, layer.self_attn._w_uv)
+        if tensor is not None
+    ]
+    mx.eval(model.parameters(), *absorbed)
     return model

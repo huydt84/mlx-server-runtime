@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -17,10 +18,33 @@ from .mla_cache import MlaBatchReservation, MlaPagedKVCacheBackend
 
 ExpandKvFn = Callable[[mx.array], tuple[mx.array, mx.array]]
 
+DEFAULT_MLA_ABSORB_CROSSOVER = 128
+
+
+def _mla_absorb_crossover_from_env() -> int:
+    raw = os.environ.get("MLX_RUNTIME_MLA_ABSORB_CROSSOVER")
+    if raw is None or not raw.strip():
+        return DEFAULT_MLA_ABSORB_CROSSOVER
+    return max(0, int(raw.strip()))
+
+
+def _should_use_absorbed(
+    *,
+    seq_len: int,
+    cache_len: int,
+    has_absorbed_weights: bool,
+    crossover: int,
+) -> bool:
+    if not has_absorbed_weights or crossover <= 0:
+        return False
+    if seq_len >= crossover:
+        return False
+    return cache_len > 0 or seq_len == 1
+
 
 @dataclass
 class MlaPagedLayerAttentionContext:
-    """Layer-local MLA latent append and attention dispatch."""
+    """Layer-local MLA latent append and dual-path absorbed/unabsorbed dispatch."""
 
     reservation: MlaBatchReservation
     layer_index: int
@@ -58,7 +82,6 @@ class MlaPagedLayerAttentionContext:
     ) -> mx.array:
         """Append ``[kv_latent || k_pe]`` to the latent pool and attend."""
 
-        del w_uk, w_uv
         if mask not in (None, "causal"):
             raise ValueError("MLA paged attention received unsupported mask")
         batch_size, num_heads, seq_len, _ = (int(size) for size in q_nope.shape)
@@ -71,37 +94,64 @@ class MlaPagedLayerAttentionContext:
             self.layer_index, packed_latent
         )
         started = time.perf_counter()
+        max_cache_len = max(self.reservation.cache_lengths)
+        use_absorbed = _should_use_absorbed(
+            seq_len=seq_len,
+            cache_len=max_cache_len,
+            has_absorbed_weights=(w_uk is not None and w_uv is not None),
+            crossover=self.attention_backend.absorb_crossover,
+        )
+
         if self.reservation.cache_lengths == (0,):
-            full_latent = kv_latent
-            full_k_pe = k_pe
+            dense_latent = packed_latent
         else:
             dense_latent = self.reservation.gather_dense_latent(latent_cache)
-            full_latent = dense_latent[..., :kv_lora_rank]
-            full_k_pe = dense_latent[..., kv_lora_rank:][:, None, :, :]
 
-        k_nope, values = expand_kv(full_latent)
-        total_len = int(full_k_pe.shape[2])
-        k_pe_expanded = mx.broadcast_to(
-            full_k_pe,
-            (batch_size, num_heads, total_len, int(full_k_pe.shape[-1])),
-        )
-        queries = mx.concatenate([q_nope, q_pe], axis=-1)
-        keys = mx.concatenate([k_nope, k_pe_expanded], axis=-1)
         if None not in self.step_masks:
             self.step_masks[None] = _step_attention_mask(
                 self.reservation.cache_lengths,
                 self.reservation.token_lengths,
                 seq_len,
-                total_len,
+                int(dense_latent.shape[1]),
                 window_size=None,
             )
-        output = mx.fast.scaled_dot_product_attention(
-            queries,
-            keys,
-            values,
-            scale=scale,
-            mask=self.step_masks[None],
-        )
+
+        if use_absorbed:
+            assert w_uk is not None and w_uv is not None
+            q_absorbed = mx.matmul(q_nope, w_uk[None, :, :, :])
+            q_full = mx.concatenate([q_absorbed, q_pe], axis=-1)
+            k_full = dense_latent[:, None, :, :]
+            v_latent = dense_latent[:, None, :, :kv_lora_rank]
+            attn_latent = mx.fast.scaled_dot_product_attention(
+                q_full,
+                k_full,
+                v_latent,
+                scale=scale,
+                mask=self.step_masks[None],
+            )
+            output = mx.matmul(attn_latent, w_uv[None, :, :, :])
+        else:
+            full_latent = dense_latent[..., :kv_lora_rank]
+            full_k_pe = dense_latent[..., kv_lora_rank:][:, None, :, :]
+            k_nope, values = expand_kv(full_latent)
+            k_pe_expanded = mx.broadcast_to(
+                full_k_pe,
+                (
+                    batch_size,
+                    num_heads,
+                    int(full_k_pe.shape[2]),
+                    int(full_k_pe.shape[-1]),
+                ),
+            )
+            queries = mx.concatenate([q_nope, q_pe], axis=-1)
+            keys = mx.concatenate([k_nope, k_pe_expanded], axis=-1)
+            output = mx.fast.scaled_dot_product_attention(
+                queries,
+                keys,
+                values,
+                scale=scale,
+                mask=self.step_masks[None],
+            )
         self.attention_backend.record_attention(
             self.forward_mode.value,
             max(0, int((time.perf_counter() - started) * 1000)),
@@ -122,6 +172,7 @@ class MlaPagedMetalAttentionBackend:
         requires_metal=True,
         consumes_page_tables_directly=True,
     )
+    absorb_crossover: int = field(default_factory=_mla_absorb_crossover_from_env)
     _attention_time_ms: int = field(default=0, init=False)
     _dispatch_counts: dict[str, int] = field(
         default_factory=lambda: {"prefill": 0, "decode": 0, "mixed": 0},
