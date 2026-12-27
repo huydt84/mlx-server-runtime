@@ -42,10 +42,12 @@ from .diagnostics import (
 from .interfaces import NativeRuntime
 from .memory import KVMemorySettings
 from .pipeline_profile import PipelineProfiler
+from .registry import ArchitectureSpec
 from .runtime import NativeRuntime as NativeRequestRuntime
 from .scheduler import NativeContinuousScheduler
 
 _RECV_BYTES = 1 << 20
+_REREADING_PREFILL_CHUNKS = 2
 
 __all__ = [
     "NativeParityResult",
@@ -293,21 +295,7 @@ def create_native_worker(
     scheduler = NativeContinuousScheduler(
         artifacts.executor,
         artifacts.cache_coordinator,
-        prefill_batch_size=getattr(
-            config,
-            "text_prompt_concurrency",
-            getattr(config, "prompt_concurrency", 4),
-        ),
-        prefill_step_size=getattr(
-            config,
-            "text_prefill_chunk_size",
-            getattr(config, "prefill_chunk_size", 256),
-        ),
-        idle_prefill_tokens=(
-            memory.prefill_tokens
-            if artifacts.architecture.spec.shares_idle_prefill
-            else None
-        ),
+        **_prefill_schedule(artifacts.architecture.spec, memory),
         scheduling_policy=getattr(config, "native_scheduling_policy", "fcfs"),
         execution_mode=getattr(config, "native_execution_mode", "overlap"),
         terminal_token_ids=artifacts.eos_token_ids,
@@ -334,6 +322,32 @@ def create_native_worker(
         multimodal_processor=artifacts.multimodal_processor,
         supports_images=artifacts.supports_images,
     )
+
+
+def _prefill_schedule(
+    spec: ArchitectureSpec, memory: KVMemorySettings
+) -> dict[str, int | None]:
+    """Return how many prompts share a prefill step and how long its chunks are.
+
+    A family that rereads the cached prompt on every prefill step runs one
+    prompt at a time, with twice the configured chunk while others decode and
+    the whole step's token budget while none do.
+    """
+
+    chunk = memory.prefill_tokens // memory.prefill_rows
+    if spec.rereads_prompt_when_prefilling:
+        return {
+            "prefill_batch_size": 1,
+            "prefill_step_size": chunk * _REREADING_PREFILL_CHUNKS,
+            "idle_prefill_tokens": memory.prefill_tokens,
+        }
+    return {
+        "prefill_batch_size": memory.prefill_rows,
+        "prefill_step_size": chunk,
+        "idle_prefill_tokens": (
+            memory.prefill_tokens if spec.shares_idle_prefill else None
+        ),
+    }
 
 
 def _warmup_prompt_lengths(executor: Any) -> tuple[int, ...]:

@@ -23,6 +23,7 @@ from mlx_worker.native_mlx.execution_backends import (
 )
 from mlx_worker.native_mlx.interfaces import ForwardBatch, ForwardMode
 from mlx_worker.native_mlx.mapping import WeightIndex
+from mlx_worker.native_mlx.memory import KVMemorySettings
 from mlx_worker.native_mlx.mla_attention import MlaPagedMetalAttentionBackend
 from mlx_worker.native_mlx.mla_cache import MlaPagedKVCacheBackend
 from mlx_worker.native_mlx.models.deepseek_v2_mla import (
@@ -41,6 +42,7 @@ from mlx_worker.native_mlx.prefix_cache import (
     RadixPrefixCache,
 )
 from mlx_worker.native_mlx.registry import get_architecture_spec
+from mlx_worker.native_mlx.worker import _prefill_schedule
 
 
 def _tiny_mla_payload(
@@ -530,3 +532,21 @@ def test_append_after_an_unresolved_step_does_not_copy_the_latent_pool() -> None
 
     assert mx.get_peak_memory() - before < budget // 2
     assert backend.length(handle) == 2
+
+
+def test_mla_prefills_one_prompt_at_a_time_in_longer_steps() -> None:
+    memory = KVMemorySettings(prefill_tokens=1024, prefill_rows=4)
+    mla = get_architecture_spec("DeepseekV2ForCausalLM")
+    dense = get_architecture_spec("Qwen2ForCausalLM")
+    assert mla is not None and dense is not None
+
+    assert _prefill_schedule(mla, memory) == {
+        "prefill_batch_size": 1,
+        "prefill_step_size": 512,
+        "idle_prefill_tokens": 1024,
+    }
+    assert _prefill_schedule(dense, memory) == {
+        "prefill_batch_size": 4,
+        "prefill_step_size": 256,
+        "idle_prefill_tokens": None,
+    }

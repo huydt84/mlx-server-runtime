@@ -80,6 +80,11 @@ class ArchitectureSpec:
     """Replaces the estimate of activation memory where it does not fit."""
     shares_idle_prefill: bool = False
     """Whether prompts split a full prefill step while no request decodes."""
+    rereads_prompt_when_prefilling: bool = False
+    """Whether every prefill step pays again for all cached prompt tokens.
+
+    Such a family prefills one prompt at a time in longer steps.
+    """
     supports_images: bool = False
     """Whether this chat architecture natively accepts multimodal image inputs."""
     multimodal_processor_factory_name: str | None = None
@@ -315,6 +320,7 @@ _REGISTRY: dict[str, ArchitectureSpec] = {
         ),
         supports_prefix_cache=True,
         cache_family="mla",
+        rereads_prompt_when_prefilling=True,
         config_loader_name="load_deepseek_v2_config",
     ),
     "DeepseekV3ForCausalLM": ArchitectureSpec(
@@ -333,6 +339,7 @@ _REGISTRY: dict[str, ArchitectureSpec] = {
         ),
         supports_prefix_cache=True,
         cache_family="mla",
+        rereads_prompt_when_prefilling=True,
         config_loader_name="load_deepseek_v2_config",
     ),
     "Gemma3ForCausalLM": ArchitectureSpec(
