@@ -275,11 +275,26 @@ reservation by `max_active_requests`, adding a live host-contention guard to
 
 ---
 
+**Dec 27, 2026 · 9 min read**
+
+### [Native Vision-Language & Document OCR on Apple Silicon: PIL-Exact Metal Resize, Bit-Exact Vision RoPE, Batched DeepEncoder V2, and Multimodal Prefix Caching](2026-12-27-native-vlm-ocr-metal-navit-and-multimodal-prefix-caching.md)
+
+Why a 1440×900 Qwen3-VL screenshot took 3,310 ms to first token, a 1024×1448
+DeepSeek-OCR-2 PDF page took 2,142 ms, and even warm multi-turn cache hits paid
+87 ms; building a zero-pixel-error fixed-point Metal bicubic resizer (6.6×–12.2×
+faster), fixing Metal `-ffast-math` RoPE drift, batching DeepEncoder V2 crops,
+making preprocessing lazy behind collision-free negative radix keys and a
+bounded `VisionFeatureCache`, rejecting three kernels that lost to Steel or
+drifted by 1 ULP, and cutting DeepSeek-OCR-2 E2E latency to 1,852 ms (-13.5%)
+and warm Qwen3-VL TTFT to 67.3 ms (-22.7%, 46.7× faster than cold).
+
+---
+
 ## Reading paths
 
 - **New to LLM inference:** 2, 5, 3, 6, 8, 11, 18.
-- **Apple Silicon and MLX specifics:** 3, 4, 6, 9, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24.
-- **Running or operating MLX Air:** 1, 10, 11, 18, 23, 24.
+- **Apple Silicon and MLX specifics:** 3, 4, 6, 9, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25.
+- **Running or operating MLX Air:** 1, 10, 11, 18, 23, 24, 25.
 
 ## Writing a post
 

@@ -220,7 +220,7 @@ Generate a chat completion. Supports streaming and non-streaming modes.
 | Field | Type | Required | Default | Description |
 |-------|------|----------|---------|-------------|
 | `model` | string | yes | — | Must match configured `worker.model` |
-| `messages` | array | yes | — | Chat messages with role `system`, `user`, `assistant` or `tool`. `content` is a string or a list of parts; text parts are joined. It may be empty or null only on `tool` messages and on `assistant` messages with `tool_calls` or `reasoning_content` |
+| `messages` | array | yes | — | Chat messages with role `system`, `user`, `assistant` or `tool`. `content` is a string or a list of parts (`text` and, on VLM instances, `image_url`); text parts are joined. It may be empty or null only on `tool` messages and on `assistant` messages with `tool_calls` or `reasoning_content` |
 | `max_tokens` | integer | no | config default | Max generation tokens |
 | `temperature` | float | no | config default | Sampling temperature |
 | `top_p` | float | no | config default | Nucleus sampling threshold |
@@ -345,6 +345,24 @@ only carries thinking or calls.
 `tool_choice: "required"`, a named function, `functions` and `function_call` are
 rejected with `INVALID_REQUEST`. `strict` and `reasoning_effort` are accepted
 and have no effect.
+
+#### Multimodal images (native VLMs)
+
+When `worker.model` is a supported native vision-language or OCR architecture
+(`Qwen3VLForConditionalGeneration` or `DeepseekOCR2ForCausalLM`), `/v1/chat/completions`
+accepts OpenAI `image_url` content parts alongside text parts in the same
+instance:
+
+- Inline base64 data URIs (`data:image/png;base64,...`, `image/jpeg`, `image/webp`)
+  are accepted up to `limits.max_chat_body_bytes` (default 32 MiB), up to
+  `limits.max_vlm_images` images per request, and up to 33.5M decoded pixels per
+  image (67.1M pixels total per request).
+- Remote `http(s)://` and `file://` image URLs are rejected to avoid SSRF and
+  arbitrary local file reads. Bare local file paths are rejected unless
+  `limits.allow_local_image_paths = true` (`MLX_RUNTIME_VLM_ALLOW_LOCAL_PATHS=1`).
+- Repeated turns over the same image share KV pages through collision-free
+  content-hashed radix keys, and cross-system-prompt requests reuse projected
+  vision features from the bounded `VisionFeatureCache`.
 
 ### POST /v1/audio/transcriptions
 
@@ -613,7 +631,7 @@ served alone: combining it with `transcription_model`, `vlm_model`, or `drafter`
 | 404 | `ENDPOINT_NOT_SERVED` | The instance's model does not provide this endpoint |
 | 404 | `TRANSCRIPTION_NOT_CONFIGURED` | Audio endpoint called on a chat instance without a transcription model |
 | 413 | `AUDIO_TOO_LARGE` | Audio upload exceeds `limits.max_audio_bytes` |
-| 413 | `REQUEST_TOO_LARGE` | The body of a speech request exceeds 1 MiB, or that of an embedding or rerank request 16 MiB |
+| 413 | `REQUEST_TOO_LARGE` | The body of a speech request exceeds 1 MiB, an embedding or rerank request exceeds 16 MiB, or `/v1/chat/completions` exceeds `limits.max_chat_body_bytes` (32 MiB by default) |
 | 429 | `QUEUE_FULL` | Max pending requests exceeded |
 | 429 | `QUEUE_TIMEOUT` | Queue wait exceeded `request_timeout_seconds` |
 | 503 | `MODEL_NOT_READY` | Model not yet loaded or warming up |

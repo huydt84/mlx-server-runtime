@@ -52,6 +52,8 @@ compatibility contract.
 | `request_timeout_seconds` | integer | `300` | Queue wait timeout before 429 |
 | `max_vlm_images` | integer | `5` | Max images in one VLM request |
 | `max_audio_bytes` | integer or size string | `26214400` (25 MiB) | Max audio upload size; larger uploads get 413 before the body is read. Accepts sizes such as `"50MiB"` |
+| `max_chat_body_bytes` | integer or size string | `33554432` (32 MiB) | Max JSON request body size for `/v1/chat/completions`, sized to accept high-resolution base64 multimodal images |
+| `allow_local_image_paths` | bool | `false` | Allow native VLM requests to read bare local image file paths (`MLX_RUNTIME_VLM_ALLOW_LOCAL_PATHS`); inline `data:image/*;base64,...` URIs are always allowed, and remote `http(s)://` / `file://` URLs are rejected |
 
 ## [memory]
 

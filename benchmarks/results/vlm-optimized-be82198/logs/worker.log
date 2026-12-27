@@ -1,0 +1,8 @@
+native-mlx memory kv_pool=4.67GiB source=memory_utilization utilization=0.5 working_set=17.76GiB weights=2.88GiB reserve=1.33GiB max_total_tokens_per_request=3120 drafter=none
+native-mlx tool_call_parser=json_tools
+native-mlx memory kv_pool=5.20GiB source=memory_utilization utilization=0.5 working_set=17.76GiB weights=2.38GiB reserve=1.30GiB max_total_tokens_per_request=2784 drafter=none
+native-mlx tool_call_parser=none
+native-mlx memory kv_pool=4.67GiB source=memory_utilization utilization=0.5 working_set=17.76GiB weights=2.88GiB reserve=1.33GiB max_total_tokens_per_request=3120 drafter=none
+native-mlx tool_call_parser=json_tools
+native-mlx memory kv_pool=5.20GiB source=memory_utilization utilization=0.5 working_set=17.76GiB weights=2.38GiB reserve=1.30GiB max_total_tokens_per_request=2784 drafter=none
+native-mlx tool_call_parser=none

@@ -29,6 +29,7 @@ Suites, focuses, workloads, and models are defined in
 | `loyal_gguf` | 1 × 2 | `LoyalAI/loyal-6gb` GGUF ternary checkpoint (`hybrid_loyal_gguf`) on native-mlx `overlap`: interactive TTFT, 128-token decode TPOT, 4-request concurrent decode, and 2K cold prefill. |
 | `transcription` | 2 × 2 | Standalone Whisper (`mlx-community/whisper-large-v3-turbo-asr-fp16`) across `transcription_default` (VAD batched chunks), `transcription_sequential` (`MLX_RUNTIME_TRANSCRIPTION_VAD=off`), and `transcription_8bit` (`MLX_RUNTIME_TRANSCRIPTION_QUANTIZATION=8bit`) on short and long synthesized English speech, reporting latency, throughput (`audio s/s`), and WER. |
 | `retrieval` | 2 × 2 | Text embedding (`mlx-community/Qwen3-Embedding-0.6B-bf16`) on 64 texts of 64 to 2,048 tokens, a 24-token query, and 16 concurrent 256-token texts; reranking (`mlx-community/Qwen3-Reranker-0.6B-4bit`) of 64 passages of 256 to 512 tokens. |
+| `vlm` | 2 × 2 | Native vision-language and document OCR on `mlx-community/Qwen3-VL-4B-Instruct-4bit` (`vlm_screenshot_ttft_c1` cold `1440×900` UI screenshot TTFT, `vlm_multiturn_cached_image` warm-prefix follow-up turn) and `mlx-community/DeepSeek-OCR-2-4bit` (`ocr_dense_pdf_page` `1024×1448` multi-crop PDF OCR end-to-end latency). |
 
 The `smoke`, `optimization`, `release`, and `exhaustive` suites run the native
 `serial` and `overlap` runtime configurations. The `mlx_lm` runtime
@@ -71,7 +72,7 @@ are non-streaming with a 400-token output cap, one at a time
 client itself samples at 0.2 and retries malformed JSON at 0.
 
 `--focus` is optional. A focus (`gateway`, `prefill`, `decode`, `scheduler`,
-`cache`, `mail_assistant`, `embedding`, `rerank`, `transcription`) narrows the suite to the focus's
+`cache`, `mail_assistant`, `embedding`, `rerank`, `transcription`, `vlm`) narrows the suite to the focus's
 models and workloads.
 
 Use `--benchmark-config PATH` to load a different TOML file. Use

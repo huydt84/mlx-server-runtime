@@ -24,10 +24,13 @@ The registered architecture classes and their known-good checkpoints are:
 | `Inkling2LoopForConditionalGeneration` (LookAtMyQuant packs, text only) | `shinmegamiboson/Inkling-2-Mini-LookAtMyQuant-5.4GB`, `shinmegamiboson/Inkling-2-Mini-LookAtMyQuant-12.8GB` |
 | `Neutrino2` (Apple silicon container, text only) | `FermionResearch/Neutrino-2` |
 | `Qwen4MoeForConditionalGeneration` (text only, SSD Engram + budgeted MoE residency) | `unsloth/Qwen4-35B-A3B-MLX-4bit` |
+| `Qwen3VLForConditionalGeneration` (native VLM: text + images) | `mlx-community/Qwen3-VL-4B-Instruct-4bit` |
+| `DeepseekOCR2ForCausalLM` (native document OCR: text + images) | `mlx-community/DeepSeek-OCR-2-4bit` |
 
 A checkpoint without `architectures` is matched by model type only where a
 registered class implements its weight format: `prism_hadamard_qwen35` maps to
-`Qwen3_5ForConditionalGeneration`.
+`Qwen3_5ForConditionalGeneration`, and `deepseekocr_2` maps to
+`DeepseekOCR2ForCausalLM`.
 
 Support is architecture-class based, not model-family-name based. A checkpoint
 declaring an unsupported architecture must fail before serving. A supported
@@ -39,7 +42,7 @@ unless the checkpoint itself is malformed.
 
 - universal Hugging Face model support;
 - automatic replacement of v1;
-- VLM support;
+- sidecar `vlm_model` support (load native VLM checkpoints directly as `worker.model`);
 - SGLang or vLLM feature parity;
 - FlashAttention or FlashInfer equivalence;
 - multi-model serving in one process.
@@ -127,6 +130,11 @@ Useful native-v2 environment variables:
 | `MLX_RUNTIME_TEXT_CACHE_BUDGET_BYTES` | positive integer | Legacy name for `MLX_RUNTIME_KV_CACHE_BYTES`, used when that is unset. The pool is allocated at startup and shared by in-flight requests and the prefix cache; new requests wait until their prompt plus `max_tokens` fits |
 | `MLX_RUNTIME_TEXT_CACHE_MAX_ENTRIES` | positive integer | Prefix-cache entry bound; each cached KV page (`MLX_RUNTIME_NATIVE_KV_PAGE_SIZE` tokens) is one entry. Unset, the prefix cache may hold every page of the KV pool: when admitting a request needs pages, the scheduler first evicts least recently used prefix entries that no running request uses |
 | `MLX_RUNTIME_NATIVE_MLX_CACHE_LIMIT_BYTES` | non-negative integer | Freed MLX device buffers kept for reuse; defaults to 1 GiB so changing batch shapes cannot fill device memory and push the host into swap. A model family can lower it: Inkling-2-Mini keeps at most 256 MiB |
+| `MLX_RUNTIME_VLM_ALLOW_LOCAL_PATHS` | `0`, `1` | Allow bare local filesystem image paths in native VLM requests; off by default (set from `[limits] allow_local_image_paths`) |
+| `MLX_RUNTIME_VLM_VISION_CACHE_BYTES` | non-negative integer | Bounded LRU cache size for projected vision features (default `268435456`, 256 MiB; `0` disables) |
+| `MLX_RUNTIME_VLM_METAL_RESIZE` | `0`, `1` | PIL-exact fixed-point Metal bicubic resize and fused patchify/view preprocessing (`1` by default) |
+| `MLX_RUNTIME_VLM_PACKED_VIT_ATTENTION` | `0`, `1` | Opt-in packed `varlen` ViT FlashAttention and fused SAM relative-position attention (`0` by default; `varlen` auto-engages for 16+ packed images) |
+| `MLX_RUNTIME_VLM_FAST_PATCH_GEMM` | `0`, `1` | Opt-in Qwen3-VL `PatchEmbed` Conv3d-to-GEMM path (`0` by default to preserve bit-exact greedy parity) |
 
 Invalid native execution-backend, execution-mode, page-size, KV-bits, prefix-cache
 strategy, or scheduler-policy values must fail startup. They must not silently
@@ -546,7 +554,7 @@ request totals.
 - Qwen3.5 mixture-of-experts checkpoints and the Qwen3.5 vision tower are not
   implemented.
 - Native decoding supports `temperature` and `top_p`. `temperature: 0` is greedy and bit-identical to `argmax`; a positive temperature scales the logits, keeps the smallest set of tokens whose probability reaches `top_p`, and draws on the device with the Gumbel-max trick. Each request gets a random seed, and every draw is keyed by that seed and the token position, so the random draw does not depend on serial or overlap execution, batch composition, or prompt chunking. The logits themselves can differ in the last bits with batch composition and with how much of the prompt came from the prefix cache, so two runs of the same prompt are not guaranteed to produce identical text. A per-request `seed` field is not exposed yet. `top_k`, penalties, and logprobs are not supported.
-- VLM requests remain outside `native-mlx`; a `vlm_model` with the native backend fails at startup with `VLM_UNSUPPORTED`.
+- Sidecar `vlm_model` requests remain outside `native-mlx`; setting `worker.vlm_model` with the native backend fails at startup with `VLM_UNSUPPORTED`. Load supported VLM checkpoints (`Qwen3VLForConditionalGeneration`, `DeepseekOCR2ForCausalLM`) directly via `worker.model` ([ADR-0025](../adr/0025-native-vlm-and-multimodal-prefix-cache.md)).
 - `overlap` is the default execution mode; set
   `MLX_RUNTIME_NATIVE_EXECUTION_MODE=serial` for the synchronous coordinator.
 

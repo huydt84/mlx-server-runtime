@@ -52,8 +52,11 @@ Mac's Metal working set for the weights and KV cache together, like vLLM's
 
 The default backend is `native-mlx`, which serves the architectures listed in
 [native-mlx](docs/reference/native-mlx-v2.md#support-boundary) with a paged KV
-cache. Add `--backend v1` to serve any other `mlx-lm` checkpoint or a VLM; a
-checkpoint native-mlx does not implement fails at startup and names that flag.
+cache, including native vision-language and document OCR models
+(`Qwen3-VL-4B-Instruct-4bit`, `DeepSeek-OCR-2-4bit`) directly via `--model`.
+Add `--backend v1` to serve any other `mlx-lm` checkpoint or a legacy
+`--vlm-model` sidecar; a checkpoint native-mlx does not implement fails at
+startup and names that flag.
 
 Add `--transcription-model` to serve Whisper speech-to-text next to the chat
 model on `/v1/audio/transcriptions` and `/v1/audio/translations`. WAV, MP3,
