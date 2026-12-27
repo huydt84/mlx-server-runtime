@@ -6,11 +6,28 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-28
+
 ### Added
 
+- `native-mlx` serves native vision-language and document OCR models directly as
+  `--model` on `/v1/chat/completions`, including Qwen3-VL (`Qwen3VLForConditionalGeneration`)
+  and DeepSeek-OCR-2 (`DeepseekOCR2ForCausalLM`), with inline data-URI image
+  bounds, opt-in local image paths, PIL-exact Metal bicubic resize, packed vision
+  attention, fused 2D/3D vision RoPE, batched DeepEncoder V2 crops, and a bounded
+  `VisionFeatureCache` with collision-free multimodal radix prefix keys.
+- `native-mlx` serves DeepSeek-V2 and DeepSeek-V3 Multi-Head Latent Attention
+  (MLA) checkpoints (`DeepseekV2ForCausalLM`, `DeepseekV3ForCausalLM`), storing
+  576-wide compressed latent KV pages (10.67× smaller per token than expanded
+  keys/values) with load-time FP16 `W_UK`/`W_UV` weight absorption, a shared-latent
+  Metal paged decode kernel (`paged_mla_decode.metal`), and a Flash MLA prefill
+  Metal kernel (`flash_mla_prefill.metal`) with 4,096-token sliced FP16 expansion.
+  The `mla` benchmark suite covers it.
 - `native-mlx` serves the block-diffusion model LLaDA2.1-mini, such as
   `mlx-air serve --model mlx-community/LLaDA2.1-mini-4bit`. It denoises 32 tokens
-  at a time and streams each block when it is final.
+  at a time against in-place active-block KV pages with paged block attention
+  (`block_diffusion_attention.metal`), grouped expert reads (`grouped_experts.metal`),
+  and streams each block when it is final.
   `MLX_RUNTIME_DIFFUSION_MODE=speed|quality` selects the published thresholds. The
   `block_diffusion` benchmark suite covers it.
 - `POST /v1/images/generations` and `POST /v1/images/edits` (OpenAI-compatible) on
@@ -58,6 +75,20 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 - New connections are accepted without a delay of up to 20 ms, and responses that
   are not streamed no longer wait up to 50 ms for the client-disconnect check.
+
+### Fixed
+
+- Preserved `bfloat16` MMA tiles in `grouped_experts.metal`,
+  `block_diffusion_attention.metal`, and `paged_mla_decode.metal`, avoiding
+  silent `float16` overflow above 65,504 on `bfloat16` checkpoints and cutting
+  `bfloat16` block-attention overhead.
+- Prevented `DiffusionExecutor` from queuing a wasted follow-up pass when
+  `refinement_steps == 0` and cleared queued pass state on prefill, close, and
+  benchmark reset.
+- Guarded `TeaCache` against division by zero on all-zero signals and rejected
+  unsupported `batch != 1` inputs in `group_statistics`.
+- Capped `packed_matmul` pair-LUT launches to 8 simdgroups (256 threads) on
+  pre-Apple9 GPUs (M1/M2) so threadgroup size stays within hardware limits.
 
 ## [0.7.0] - 2026-12-26
 
@@ -253,7 +284,8 @@ and versions follow [Semantic Versioning](https://semver.org/).
   bounded.
 - Decode rows are never padded to a prefill chunk.
 
-[Unreleased]: https://github.com/huydt84/mlx-server-runtime/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/huydt84/mlx-server-runtime/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/huydt84/mlx-server-runtime/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/huydt84/mlx-server-runtime/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/huydt84/mlx-server-runtime/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/huydt84/mlx-server-runtime/compare/v0.4.0...v0.5.0
