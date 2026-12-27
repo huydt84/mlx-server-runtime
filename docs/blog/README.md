@@ -304,11 +304,24 @@ output token at 16K fell to 15.3 ms (-49%).
 
 ---
 
+**Dec 27, 2026 · 9 min read**
+
+### [Block-Diffusion LLMs on Apple Silicon: Caching a Block That Keeps Changing](2026-12-27-block-diffusion-llms-on-apple-silicon-llada2-metal.md)
+
+LLaDA2.1-mini writes 32 tokens at a time but ran the whole sequence through the
+model on every pass, about 135 ms each. Pages that the active block overwrites in
+place, a Metal kernel that reads each distinct expert once instead of once per
+token, and a pass queued before the last one is read brought that to about 31 ms.
+Also why tokens per second misleads for a model whose text changes with batch
+shape.
+
+---
+
 ## Reading paths
 
 - **New to LLM inference:** 2, 5, 3, 6, 8, 11, 18.
-- **Apple Silicon and MLX specifics:** 3, 4, 6, 9, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26.
-- **Running or operating MLX Air:** 1, 10, 11, 18, 23, 24, 25, 26.
+- **Apple Silicon and MLX specifics:** 3, 4, 6, 9, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27.
+- **Running or operating MLX Air:** 1, 10, 11, 18, 23, 24, 25, 26, 27.
 
 ## Writing a post
 

@@ -8,6 +8,11 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `native-mlx` serves the block-diffusion model LLaDA2.1-mini, such as
+  `mlx-air serve --model mlx-community/LLaDA2.1-mini-4bit`. It denoises 32 tokens
+  at a time and streams each block when it is final.
+  `MLX_RUNTIME_DIFFUSION_MODE=speed|quality` selects the published thresholds. The
+  `block_diffusion` benchmark suite covers it.
 - `POST /v1/embeddings` (OpenAI-compatible) and `POST /v1/rerank` (Cohere- and
   Jina-compatible) on instances that serve a Qwen3 embedder or reranker, such as
   `mlx-air serve --model mlx-community/Qwen3-Embedding-0.6B-bf16`. The `retrieval`

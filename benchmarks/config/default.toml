@@ -124,6 +124,11 @@ kind = "coding"
 count = 8
 target_tokens = 64
 
+[prompts.coding_batch]
+kind = "coding"
+count = 24
+target_tokens = 64
+
 # Deterministic synthetic desktop UI screenshots for VLM TTFT and multi-turn
 # image prefix-cache benchmarks.
 [prompts.vlm_screenshot]
@@ -671,13 +676,15 @@ cache_state = "cold"
 primary_metric = "end_to_end_latency"
 secondary_metrics = ["ttft", "tpot", "aggregate_output_tokens_per_second"]
 
+# Arrival timing decides which blocks share a pass, and that changes the text of
+# this 4-bit model and how many passes it takes. 24 requests average that out.
 [workloads.diffusion_batch_c4]
-prompt_group = "coding"
+prompt_group = "coding_batch"
 output_tokens = 128
 streaming = true
 load_mode = "closed-loop"
 concurrency = 4
-requests_per_trial = 8
+requests_per_trial = 24
 cache_state = "cold"
 primary_metric = "aggregate_output_tokens_per_second"
 secondary_metrics = ["ttft", "tpot", "end_to_end_latency"]

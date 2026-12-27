@@ -28,7 +28,7 @@ The registered architecture classes and their known-good checkpoints are:
 | `DeepseekOCR2ForCausalLM` (native document OCR: text + images) | `mlx-community/DeepSeek-OCR-2-4bit` |
 | `DeepseekV2ForCausalLM` ([MLA with a latent KV pool](../adr/0026-mla-weight-absorption-and-latent-kv-cache.md)) | `mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx` |
 | `DeepseekV3ForCausalLM` (same graph; checked with synthetic weights only) | none validated |
-| `LLaDA2MoeModelLM` (block diffusion) | `mlx-community/LLaDA2.1-mini-4bit` |
+| `LLaDA2MoeModelLM` ([block diffusion](../adr/0027-block-diffusion-llm-scheduler-and-dual-kv.md)) | `mlx-community/LLaDA2.1-mini-4bit` |
 
 A checkpoint without `architectures` is matched by model type only where a
 registered class implements its weight format: `prism_hadamard_qwen35` maps to
@@ -100,6 +100,13 @@ whole step's token budget otherwise
 already decoding are not paused for longer, but a request that arrives while a
 lone long prompt is read waits for its current chunk, up to about 2.4 s for
 Neutrino-2 on an M4 Pro.
+
+Block-diffusion models fill 32 masked tokens at once and rewrite them until a
+pass changes nothing. Each step is one pass over the active block of every
+running request, or one prefill chunk of one prompt; the two alternate when both
+are pending. A stream receives a block when it is final, so tokens arrive in
+groups of up to 32, and the prefix cache matches whole blocks only
+([ADR-0027](../adr/0027-block-diffusion-llm-scheduler-and-dual-kv.md)).
 
 ## Configuration
 

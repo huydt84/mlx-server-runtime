@@ -31,6 +31,7 @@ Suites, focuses, workloads, and models are defined in
 | `retrieval` | 2 × 2 | Text embedding (`mlx-community/Qwen3-Embedding-0.6B-bf16`) on 64 texts of 64 to 2,048 tokens, a 24-token query, and 16 concurrent 256-token texts; reranking (`mlx-community/Qwen3-Reranker-0.6B-4bit`) of 64 passages of 256 to 512 tokens. |
 | `vlm` | 2 × 2 | Native vision-language and document OCR on `mlx-community/Qwen3-VL-4B-Instruct-4bit` (`vlm_screenshot_ttft_c1` cold `1440×900` UI screenshot TTFT, `vlm_multiturn_cached_image` warm-prefix follow-up turn) and `mlx-community/DeepSeek-OCR-2-4bit` (`ocr_dense_pdf_page` `1024×1448` multi-crop PDF OCR end-to-end latency). |
 | `mla` | 2 × 2 | Long-context decode on `mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx` with a latent KV pool: 128 tokens after a prompt of about 16,000 tokens (`mla_long_context_16k_c1`, TPOT), and four concurrent sessions of about 8,000 tokens sharing a prefix (`mla_long_context_32k_c4`, output throughput). |
+| `block_diffusion` | 2 × 2 | Block diffusion on `mlx-community/LLaDA2.1-mini-4bit` with the published speed (`diffusion_speed`) and quality (`diffusion_quality`) thresholds: 256 tokens for one request at a time (`diffusion_code_c1`, end-to-end latency) and 128 tokens for four at once (`diffusion_batch_c4`, output throughput). |
 
 The `smoke`, `optimization`, `release`, and `exhaustive` suites run the native
 `serial` and `overlap` runtime configurations. The `mlx_lm` runtime
@@ -73,7 +74,7 @@ are non-streaming with a 400-token output cap, one at a time
 client itself samples at 0.2 and retries malformed JSON at 0.
 
 `--focus` is optional. A focus (`gateway`, `prefill`, `decode`, `scheduler`,
-`cache`, `mail_assistant`, `embedding`, `rerank`, `transcription`, `vlm`, `mla`) narrows the suite to the focus's
+`cache`, `mail_assistant`, `embedding`, `rerank`, `transcription`, `vlm`, `mla`, `block_diffusion`) narrows the suite to the focus's
 models and workloads.
 
 Use `--benchmark-config PATH` to load a different TOML file. Use
