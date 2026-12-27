@@ -300,12 +300,12 @@ environment = {}
 backend = "native-mlx"
 environment = { MLX_RUNTIME_CONTINUOUS_BATCHING = "1", MLX_RUNTIME_NATIVE_EXECUTION_MODE = "overlap" }
 
-# Fixed 5.5 GiB KV budget so the unabsorbed MHA baseline (~5.1 GiB active at
-# 16K) and the latent MLA cache (~489 MiB active at 16K) run the exact same
-# suite on a 24 GB host without triggering macOS memory pressure.
+# Fixed 5.2 GiB KV budget and 256 MiB MLX buffer cache so the unabsorbed MHA
+# baseline (~5.1 GiB active at 16K) and the latent MLA cache (~489 MiB active
+# at 16K) run the exact same suite on a 24 GB host without memory pressure.
 [runtime_configurations.mla_native]
 backend = "native-mlx"
-environment = { MLX_RUNTIME_CONTINUOUS_BATCHING = "1", MLX_RUNTIME_NATIVE_EXECUTION_MODE = "overlap", MLX_RUNTIME_KV_CACHE_BYTES = "5905580032" }
+environment = { MLX_RUNTIME_CONTINUOUS_BATCHING = "1", MLX_RUNTIME_NATIVE_EXECUTION_MODE = "overlap", MLX_RUNTIME_KV_CACHE_BYTES = "5583457484", MLX_RUNTIME_NATIVE_MLX_CACHE_LIMIT_BYTES = "268435456" }
 
 [runtime_configurations.transcription_sequential]
 backend = "native-mlx"
