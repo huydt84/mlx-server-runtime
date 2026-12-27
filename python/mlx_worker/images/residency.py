@@ -16,7 +16,7 @@ import mlx.core as mx
 
 Result = TypeVar("Result")
 
-WORKING_BYTES = 3 * 1024**3
+WORKING_BYTES = 2 * 1024**3
 """Memory beyond the weights that a 1024x1024 image needs at its peak."""
 
 COMPONENTS = ("text_encoder", "transformer", "vae")

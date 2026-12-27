@@ -9,6 +9,42 @@ from pathlib import Path
 import mlx.core as mx
 from mlx import nn
 
+DENSE_TOKENS = 512
+"""Tokens from which a dense product repays unpacking the weights first."""
+
+
+class Projection(nn.Linear):
+    """Linear layer whose quantized form suits thousands of tokens."""
+
+    def to_quantized(
+        self,
+        group_size: int | None = None,
+        bits: int | None = None,
+        mode: str = "affine",
+        quantize_input: bool = False,
+    ) -> nn.Module:
+        """Return the layer with packed weights."""
+
+        return QuantizedProjection.from_linear(self, group_size, bits, mode)
+
+
+class QuantizedProjection(nn.QuantizedLinear):
+    """Packed linear layer that unpacks its weights for long inputs.
+
+    MLX's packed product unpacks the weights again for every block of 32 tokens.
+    """
+
+    def __call__(self, x: mx.array) -> mx.array:
+        """Apply the layer to ``(batch, tokens, inputs)`` values."""
+
+        if x.ndim < 3 or x.shape[-2] < DENSE_TOKENS:
+            return super().__call__(x)
+        weight = mx.dequantize(
+            self.weight, self.scales, self.biases, self.group_size, self.bits, self.mode
+        )
+        output = x @ weight.T
+        return output + self.bias if "bias" in self else output
+
 
 def read_component(
     folder: Path,

@@ -67,26 +67,6 @@ def rotary_table(positions: mx.array, axes: Sequence[int], base: float) -> mx.ar
     return mx.stack([mx.cos(angles), mx.sin(angles)], axis=-1)
 
 
-def rotate(x: mx.array, table: mx.array) -> mx.array:
-    """Rotate neighbouring channel pairs of ``(batch, heads, tokens, channels)``."""
-
-    return _rotate(x, table[..., 0], table[..., 1])
-
-
-@mx.compile
-def _rotate(x: mx.array, cosines: mx.array, sines: mx.array) -> mx.array:
-    pairs = x.reshape(*x.shape[:-1], -1, 2).astype(mx.float32)
-    real, imaginary = pairs[..., 0], pairs[..., 1]
-    rotated = mx.stack(
-        [
-            real * cosines - imaginary * sines,
-            imaginary * cosines + real * sines,
-        ],
-        axis=-1,
-    )
-    return rotated.reshape(x.shape).astype(x.dtype)
-
-
 def grid_positions(height: int, width: int, frame: int) -> mx.array:
     """Return ``(height * width, 3)`` frame, row, and column coordinates."""
 

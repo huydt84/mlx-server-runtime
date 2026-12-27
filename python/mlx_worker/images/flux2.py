@@ -8,8 +8,9 @@ from pathlib import Path
 import mlx.core as mx
 from mlx import nn
 
-from .flow import grid_positions, rotary_table, rotate, timestep_features
-from .weights import load_component, read_component, renamer
+from .flow import grid_positions, rotary_table, timestep_features
+from .kernels import rotate_heads
+from .weights import Projection, load_component, read_component, renamer
 
 HEADS = 24
 HEAD_DIM = 128
@@ -46,14 +47,17 @@ class StepConditioning:
 
 def _heads(x: mx.array) -> mx.array:
     batch, tokens, _ = x.shape
-    return x.reshape(batch, tokens, HEADS, HEAD_DIM).transpose(0, 2, 1, 3)
+    return x.reshape(batch, tokens, HEADS, HEAD_DIM)
 
 
 def _attend(
     queries: mx.array, keys: mx.array, values: mx.array, rotary: mx.array
 ) -> mx.array:
     output = mx.fast.scaled_dot_product_attention(
-        rotate(queries, rotary), rotate(keys, rotary), values, scale=HEAD_DIM**-0.5
+        rotate_heads(queries, rotary),
+        rotate_heads(keys, rotary),
+        values.transpose(0, 2, 1, 3),
+        scale=HEAD_DIM**-0.5,
     )
     batch, _, tokens, _ = output.shape
     return output.transpose(0, 2, 1, 3).reshape(batch, tokens, WIDTH)
@@ -82,8 +86,8 @@ def _layer_norm(x: mx.array) -> mx.array:
 class _FeedForward(nn.Module):
     def __init__(self) -> None:
         super().__init__()
-        self.linear_in = nn.Linear(WIDTH, 2 * FEED_FORWARD_WIDTH, bias=False)
-        self.linear_out = nn.Linear(FEED_FORWARD_WIDTH, WIDTH, bias=False)
+        self.linear_in = Projection(WIDTH, 2 * FEED_FORWARD_WIDTH, bias=False)
+        self.linear_out = Projection(FEED_FORWARD_WIDTH, WIDTH, bias=False)
 
     def __call__(self, x: mx.array) -> mx.array:
         return self.linear_out(_gated_silu(self.linear_in(x)))
@@ -93,9 +97,9 @@ class _JointAttention(nn.Module):
     def __init__(self) -> None:
         super().__init__()
         for name in ("to_q", "to_k", "to_v", "to_out"):
-            self[name] = nn.Linear(WIDTH, WIDTH, bias=False)
+            self[name] = Projection(WIDTH, WIDTH, bias=False)
         for name in ("add_q_proj", "add_k_proj", "add_v_proj", "to_add_out"):
-            self[name] = nn.Linear(WIDTH, WIDTH, bias=False)
+            self[name] = Projection(WIDTH, WIDTH, bias=False)
         for name in ("norm_q", "norm_k", "norm_added_q", "norm_added_k"):
             self[name] = nn.RMSNorm(HEAD_DIM, eps=1e-5)
 
@@ -107,17 +111,17 @@ class _JointAttention(nn.Module):
                 self.norm_added_q(_heads(self.add_q_proj(caption))),
                 self.norm_q(_heads(self.to_q(image))),
             ],
-            axis=2,
+            axis=1,
         )
         keys = mx.concatenate(
             [
                 self.norm_added_k(_heads(self.add_k_proj(caption))),
                 self.norm_k(_heads(self.to_k(image))),
             ],
-            axis=2,
+            axis=1,
         )
         values = mx.concatenate(
-            [_heads(self.add_v_proj(caption)), _heads(self.to_v(image))], axis=2
+            [_heads(self.add_v_proj(caption)), _heads(self.to_v(image))], axis=1
         )
         output = _attend(queries, keys, values, rotary)
         captions = caption.shape[1]
@@ -169,12 +173,12 @@ class _DoubleBlock(nn.Module):
 class _ParallelAttention(nn.Module):
     def __init__(self) -> None:
         super().__init__()
-        self.to_qkv_mlp_proj = nn.Linear(
+        self.to_qkv_mlp_proj = Projection(
             WIDTH, 3 * WIDTH + 2 * FEED_FORWARD_WIDTH, bias=False
         )
         self.norm_q = nn.RMSNorm(HEAD_DIM, eps=1e-5)
         self.norm_k = nn.RMSNorm(HEAD_DIM, eps=1e-5)
-        self.to_out = nn.Linear(WIDTH + FEED_FORWARD_WIDTH, WIDTH, bias=False)
+        self.to_out = Projection(WIDTH + FEED_FORWARD_WIDTH, WIDTH, bias=False)
 
     def __call__(self, x: mx.array, rotary: mx.array) -> mx.array:
         queries, keys, values, feed_forward = mx.split(
@@ -208,7 +212,7 @@ class _SingleBlock(nn.Module):
 class _Projection(nn.Module):
     def __init__(self, sets: int) -> None:
         super().__init__()
-        self.linear = nn.Linear(WIDTH, 3 * sets * WIDTH, bias=False)
+        self.linear = Projection(WIDTH, 3 * sets * WIDTH, bias=False)
         self._sets = sets
 
     def __call__(self, embedding: mx.array) -> tuple[Modulation, ...]:
@@ -225,8 +229,8 @@ class _TimestepEmbedding(nn.Module):
 
     def __init__(self) -> None:
         super().__init__()
-        self.linear_1 = nn.Linear(256, WIDTH, bias=False)
-        self.linear_2 = nn.Linear(WIDTH, WIDTH, bias=False)
+        self.linear_1 = Projection(256, WIDTH, bias=False)
+        self.linear_2 = Projection(WIDTH, WIDTH, bias=False)
 
     def __call__(self, timestep: float, dtype: mx.Dtype) -> mx.array:
         features = timestep_features(float(mx.array(timestep, dtype=dtype)))
@@ -236,7 +240,7 @@ class _TimestepEmbedding(nn.Module):
 class _OutputNorm(nn.Module):
     def __init__(self) -> None:
         super().__init__()
-        self.linear = nn.Linear(WIDTH, 2 * WIDTH, bias=False)
+        self.linear = Projection(WIDTH, 2 * WIDTH, bias=False)
 
 
 class Flux2Transformer(nn.Module):
@@ -249,12 +253,12 @@ class Flux2Transformer(nn.Module):
         self.double_stream_modulation_img = _Projection(2)
         self.double_stream_modulation_txt = _Projection(2)
         self.single_stream_modulation = _Projection(1)
-        self.x_embedder = nn.Linear(LATENT_CHANNELS, WIDTH, bias=False)
-        self.context_embedder = nn.Linear(CAPTION_WIDTH, WIDTH, bias=False)
+        self.x_embedder = Projection(LATENT_CHANNELS, WIDTH, bias=False)
+        self.context_embedder = Projection(CAPTION_WIDTH, WIDTH, bias=False)
         self.transformer_blocks = [_DoubleBlock() for _ in range(DOUBLE_LAYERS)]
         self.single_transformer_blocks = [_SingleBlock() for _ in range(SINGLE_LAYERS)]
         self.norm_out = _OutputNorm()
-        self.proj_out = nn.Linear(WIDTH, LATENT_CHANNELS, bias=False)
+        self.proj_out = Projection(WIDTH, LATENT_CHANNELS, bias=False)
 
     def condition(self, sigma: float) -> StepConditioning:
         """Return what the blocks need to know about one noise level."""

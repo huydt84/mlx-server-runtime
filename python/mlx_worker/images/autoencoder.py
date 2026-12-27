@@ -11,12 +11,16 @@ from pathlib import Path
 import mlx.core as mx
 from mlx import nn
 
+from .kernels import group_statistics
 from .weights import load_component, read_component, renamer
 
 CHANNELS = (128, 256, 512, 512)
 NORM_GROUPS = 32
 NORM_EPS = 1e-6
 SPATIAL_SCALE = 8
+
+BAND_ROWS = 128
+"""Rows a convolution handles at a time."""
 
 
 def _norm(channels: int) -> nn.GroupNorm:
@@ -27,20 +31,63 @@ def _normalize(norm: nn.GroupNorm, x: mx.array) -> mx.array:
     return norm(x.astype(mx.float32)).astype(x.dtype)
 
 
+def _normalize_silu(norm: nn.GroupNorm, x: mx.array) -> mx.array:
+    """Return ``silu(norm(x))`` computed in float32 without a float32 copy."""
+
+    mean, variance = group_statistics(x)
+    channels = x.shape[-1] // NORM_GROUPS
+    scale = mx.repeat(mx.rsqrt(variance + NORM_EPS), channels) * norm.weight
+    shift = norm.bias - mx.repeat(mean, channels) * scale
+    return _affine_silu(x, scale, shift)
+
+
+@mx.compile
+def _affine_silu(x: mx.array, scale: mx.array, shift: mx.array) -> mx.array:
+    y = x.astype(mx.float32) * scale + shift
+    return (mx.sigmoid(y) * y).astype(x.dtype)
+
+
+class _Convolution(nn.Conv2d):
+    """3x3 convolution that keeps the size of the image.
+
+    MLX's Winograd convolution holds a transformed copy of its whole input,
+    2.3 GiB for 256 channels at 1024x1024. Bands of rows bound that copy.
+    """
+
+    def __init__(self, channels_in: int, channels_out: int) -> None:
+        super().__init__(channels_in, channels_out, 3, padding=1)
+
+    def __call__(self, x: mx.array) -> mx.array:
+        rows = x.shape[1]
+        if rows <= BAND_ROWS:
+            return super().__call__(x)
+        bands = []
+        for start in range(0, rows, BAND_ROWS):
+            end = min(rows, start + BAND_ROWS)
+            band = x[:, max(0, start - 1) : end + 1]
+            edges = (int(start == 0), int(end == rows))
+            band = mx.pad(band, ((0, 0), edges, (0, 0), (0, 0)))
+            bands.append(mx.conv2d(band, self.weight, padding=(0, 1)) + self.bias)
+            mx.eval(bands[-1])
+        return mx.concatenate(bands, axis=1)
+
+
 class _Residual(nn.Module):
     def __init__(self, channels_in: int, channels_out: int) -> None:
         super().__init__()
         self.norm1 = _norm(channels_in)
-        self.conv1 = nn.Conv2d(channels_in, channels_out, 3, padding=1)
+        self.conv1 = _Convolution(channels_in, channels_out)
         self.norm2 = _norm(channels_out)
-        self.conv2 = nn.Conv2d(channels_out, channels_out, 3, padding=1)
+        self.conv2 = _Convolution(channels_out, channels_out)
         if channels_in != channels_out:
             self.conv_shortcut = nn.Conv2d(channels_in, channels_out, 1)
 
     def __call__(self, x: mx.array) -> mx.array:
-        hidden = self.conv1(nn.silu(_normalize(self.norm1, x)))
-        hidden = self.conv2(nn.silu(_normalize(self.norm2, hidden)))
-        return hidden + (self.conv_shortcut(x) if "conv_shortcut" in self else x)
+        hidden = self.conv1(_normalize_silu(self.norm1, x))
+        hidden = self.conv2(_normalize_silu(self.norm2, hidden))
+        output = hidden + (self.conv_shortcut(x) if "conv_shortcut" in self else x)
+        mx.eval(output)
+        return output
 
 
 class _Attention(nn.Module):
@@ -74,16 +121,23 @@ class _Middle(nn.Module):
         return self.resnets[1](self.attentions[0](self.resnets[0](x)))
 
 
-class _Resample(nn.Module):
-    def __init__(self, channels: int, *, stride: int) -> None:
+class _Upsample(nn.Module):
+    def __init__(self, channels: int) -> None:
         super().__init__()
-        self.stride = stride
-        padding = 1 if stride == 1 else 0
-        self.conv = nn.Conv2d(channels, channels, 3, stride=stride, padding=padding)
+        self.conv = _Convolution(channels, channels)
 
     def __call__(self, x: mx.array) -> mx.array:
-        if self.stride == 1:
-            return self.conv(mx.repeat(mx.repeat(x, 2, axis=1), 2, axis=2))
+        output = self.conv(mx.repeat(mx.repeat(x, 2, axis=1), 2, axis=2))
+        mx.eval(output)
+        return output
+
+
+class _Downsample(nn.Module):
+    def __init__(self, channels: int) -> None:
+        super().__init__()
+        self.conv = nn.Conv2d(channels, channels, 3, stride=2)
+
+    def __call__(self, x: mx.array) -> mx.array:
         return self.conv(mx.pad(x, ((0, 0), (0, 1), (0, 1), (0, 0))))
 
 
@@ -97,9 +151,9 @@ class _Stage(nn.Module):
             for index in range(layers)
         ]
         if resample == "up":
-            self.upsamplers = [_Resample(channels_out, stride=1)]
+            self.upsamplers = [_Upsample(channels_out)]
         elif resample == "down":
-            self.downsamplers = [_Resample(channels_out, stride=2)]
+            self.downsamplers = [_Downsample(channels_out)]
 
     def __call__(self, x: mx.array) -> mx.array:
         for block in (
@@ -117,7 +171,7 @@ class Decoder(nn.Module):
     def __init__(self, latent_channels: int) -> None:
         super().__init__()
         widths = CHANNELS[::-1]
-        self.conv_in = nn.Conv2d(latent_channels, widths[0], 3, padding=1)
+        self.conv_in = _Convolution(latent_channels, widths[0])
         self.mid_block = _Middle(widths[0])
         self.up_blocks = [
             _Stage(
@@ -129,13 +183,13 @@ class Decoder(nn.Module):
             for index, width in enumerate(widths)
         ]
         self.conv_norm_out = _norm(widths[-1])
-        self.conv_out = nn.Conv2d(widths[-1], 3, 3, padding=1)
+        self.conv_out = _Convolution(widths[-1], 3)
 
     def __call__(self, latents: mx.array) -> mx.array:
         x = self.mid_block(self.conv_in(latents))
         for block in self.up_blocks:
             x = block(x)
-        return self.conv_out(nn.silu(_normalize(self.conv_norm_out, x)))
+        return self.conv_out(_normalize_silu(self.conv_norm_out, x))
 
 
 class Encoder(nn.Module):
@@ -143,7 +197,7 @@ class Encoder(nn.Module):
 
     def __init__(self, latent_channels: int) -> None:
         super().__init__()
-        self.conv_in = nn.Conv2d(3, CHANNELS[0], 3, padding=1)
+        self.conv_in = _Convolution(3, CHANNELS[0])
         self.down_blocks = [
             _Stage(
                 CHANNELS[max(0, index - 1)],
@@ -155,14 +209,14 @@ class Encoder(nn.Module):
         ]
         self.mid_block = _Middle(CHANNELS[-1])
         self.conv_norm_out = _norm(CHANNELS[-1])
-        self.conv_out = nn.Conv2d(CHANNELS[-1], 2 * latent_channels, 3, padding=1)
+        self.conv_out = _Convolution(CHANNELS[-1], 2 * latent_channels)
 
     def __call__(self, images: mx.array) -> mx.array:
         x = self.conv_in(images)
         for block in self.down_blocks:
             x = block(x)
         x = self.mid_block(x)
-        return self.conv_out(nn.silu(_normalize(self.conv_norm_out, x)))
+        return self.conv_out(_normalize_silu(self.conv_norm_out, x))
 
 
 class _LatentStatistics(nn.Module):

@@ -7,8 +7,9 @@ from pathlib import Path
 import mlx.core as mx
 from mlx import nn
 
-from .flow import grid_positions, rotary_table, rotate, timestep_features
-from .weights import load_component, read_component, renamer
+from .flow import grid_positions, rotary_table, timestep_features
+from .kernels import rotate_heads
+from .weights import Projection, load_component, read_component, renamer
 
 WIDTH = 3840
 HEADS = 30
@@ -27,21 +28,21 @@ LENGTH_MULTIPLE = 32
 class _Attention(nn.Module):
     def __init__(self) -> None:
         super().__init__()
-        self.to_q = nn.Linear(WIDTH, WIDTH, bias=False)
-        self.to_k = nn.Linear(WIDTH, WIDTH, bias=False)
-        self.to_v = nn.Linear(WIDTH, WIDTH, bias=False)
-        self.to_out = nn.Linear(WIDTH, WIDTH, bias=False)
+        self.to_q = Projection(WIDTH, WIDTH, bias=False)
+        self.to_k = Projection(WIDTH, WIDTH, bias=False)
+        self.to_v = Projection(WIDTH, WIDTH, bias=False)
+        self.to_out = Projection(WIDTH, WIDTH, bias=False)
         self.norm_q = nn.RMSNorm(HEAD_DIM)
         self.norm_k = nn.RMSNorm(HEAD_DIM)
 
     def __call__(self, x: mx.array, rotary: mx.array) -> mx.array:
         batch, tokens, _ = x.shape
         shape = (batch, tokens, HEADS, HEAD_DIM)
-        queries = self.norm_q(self.to_q(x).reshape(shape)).transpose(0, 2, 1, 3)
-        keys = self.norm_k(self.to_k(x).reshape(shape)).transpose(0, 2, 1, 3)
+        queries = self.norm_q(self.to_q(x).reshape(shape))
+        keys = self.norm_k(self.to_k(x).reshape(shape))
         output = mx.fast.scaled_dot_product_attention(
-            rotate(queries, rotary),
-            rotate(keys, rotary),
+            rotate_heads(queries, rotary),
+            rotate_heads(keys, rotary),
             self.to_v(x).reshape(shape).transpose(0, 2, 1, 3),
             scale=HEAD_DIM**-0.5,
         )
@@ -56,9 +57,9 @@ def _silu_product(gate: mx.array, value: mx.array) -> mx.array:
 class _FeedForward(nn.Module):
     def __init__(self) -> None:
         super().__init__()
-        self.w1 = nn.Linear(WIDTH, FEED_FORWARD_WIDTH, bias=False)
-        self.w2 = nn.Linear(FEED_FORWARD_WIDTH, WIDTH, bias=False)
-        self.w3 = nn.Linear(WIDTH, FEED_FORWARD_WIDTH, bias=False)
+        self.w1 = Projection(WIDTH, FEED_FORWARD_WIDTH, bias=False)
+        self.w2 = Projection(FEED_FORWARD_WIDTH, WIDTH, bias=False)
+        self.w3 = Projection(WIDTH, FEED_FORWARD_WIDTH, bias=False)
 
     def __call__(self, x: mx.array) -> mx.array:
         return self.w2(_silu_product(self.w1(x), self.w3(x)))
@@ -74,7 +75,7 @@ class _Block(nn.Module):
         self.ffn_norm1 = nn.RMSNorm(WIDTH)
         self.ffn_norm2 = nn.RMSNorm(WIDTH)
         if modulated:
-            self.adaLN_modulation = nn.Linear(CONDITIONING_WIDTH, 4 * WIDTH)
+            self.adaLN_modulation = Projection(CONDITIONING_WIDTH, 4 * WIDTH)
 
     def modulation(self, embedding: mx.array) -> tuple[mx.array, ...]:
         """Return attention and feed-forward scales and gates of one timestep."""
@@ -109,15 +110,15 @@ class _Block(nn.Module):
 class _TimestepEmbedding(nn.Module):
     def __init__(self) -> None:
         super().__init__()
-        self.linear1 = nn.Linear(256, 1024)
-        self.linear2 = nn.Linear(1024, CONDITIONING_WIDTH)
+        self.linear1 = Projection(256, 1024)
+        self.linear2 = Projection(1024, CONDITIONING_WIDTH)
 
 
 class _FinalLayer(nn.Module):
     def __init__(self) -> None:
         super().__init__()
-        self.linear = nn.Linear(WIDTH, PATCH_CHANNELS)
-        self.adaLN_modulation = nn.Linear(CONDITIONING_WIDTH, WIDTH)
+        self.linear = Projection(WIDTH, PATCH_CHANNELS)
+        self.adaLN_modulation = Projection(CONDITIONING_WIDTH, WIDTH)
 
 
 class ZImageTransformer(nn.Module):
@@ -128,8 +129,8 @@ class ZImageTransformer(nn.Module):
         self.dtype = dtype
         self.t_embedder = _TimestepEmbedding()
         self.cap_norm = nn.RMSNorm(CAPTION_WIDTH, eps=1e-5)
-        self.cap_projection = nn.Linear(CAPTION_WIDTH, WIDTH)
-        self.x_embedder = nn.Linear(PATCH_CHANNELS, WIDTH)
+        self.cap_projection = Projection(CAPTION_WIDTH, WIDTH)
+        self.x_embedder = Projection(PATCH_CHANNELS, WIDTH)
         self.noise_refiner = [_Block(modulated=True) for _ in range(REFINER_LAYERS)]
         self.context_refiner = [_Block(modulated=False) for _ in range(REFINER_LAYERS)]
         self.layers = [_Block(modulated=True) for _ in range(LAYERS)]
