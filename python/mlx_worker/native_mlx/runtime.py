@@ -99,6 +99,7 @@ class _RuntimeState:
     cancellation_latency_ms: int | None = None
     cached_tokens: int = 0
     tool_output: ToolOutputParser | None = None
+    multimodal: Any | None = None
 
 
 class NativeRuntime:
@@ -116,6 +117,8 @@ class NativeRuntime:
         max_total_tokens: int | None = None,
         warmup_prompt_lengths: tuple[int, ...] = (_WARMUP_MIN_PROMPT_TOKENS,),
         tool_format: ToolCallFormat | None = None,
+        multimodal_processor: Any | None = None,
+        supports_images: bool = False,
     ) -> None:
         self._scheduler = scheduler
         self._max_total_tokens = max_total_tokens
@@ -126,6 +129,8 @@ class NativeRuntime:
         self._profiler = profiler
         self._warmup_prompt_lengths = warmup_prompt_lengths
         self._tool_format = tool_format
+        self._multimodal_processor = multimodal_processor
+        self.supports_images = bool(supports_images)
         self._warming_up = False
         self._requests: dict[str, _RuntimeState] = {}
         self.last_warmup_latency_ms = 0
@@ -251,7 +256,7 @@ class NativeRuntime:
 
     def submit(self, request: ChatCompletionRequest) -> None:
         tokenization_started_ns = time.perf_counter_ns()
-        prompt = self._build_prompt(request)
+        prompt, prefix_key_tokens, multimodal = self._prepare_prompt(request)
         self._validate(request, prompt)
         state = _RuntimeState(
             request=request,
@@ -261,10 +266,28 @@ class NativeRuntime:
             completion_token_ids=[],
             detokenizer=_new_streaming_detokenizer(self._prompt_tokenizer),
             tool_output=self._new_tool_output(request, prompt),
+            multimodal=multimodal,
         )
         self._requests[request.request_id] = state
         if self._profiler is not None and not self._warming_up:
             self._profiler.begin_metal_capture(request.request_id)
+            if multimodal is not None:
+                self._profiler.record(
+                    request.request_id,
+                    "vision",
+                    "image_decode",
+                    duration_us=int(multimodal.image_decode_ms) * 1_000,
+                    prompt_tokens=len(prompt),
+                    details={"image_count": len(multimodal.image_digests)},
+                )
+                self._profiler.record(
+                    request.request_id,
+                    "vision",
+                    "image_preprocess",
+                    duration_us=int(multimodal.image_preprocess_ms) * 1_000,
+                    prompt_tokens=len(prompt),
+                    details={"grids": [list(g) for g in multimodal.image_grids]},
+                )
             self._profiler.record(
                 request.request_id,
                 "runtime",
@@ -287,6 +310,8 @@ class NativeRuntime:
                 enqueued_at=state.enqueued_at,
                 max_tokens=request.max_tokens,
                 priority=0,
+                prefix_key_tokens=prefix_key_tokens,
+                multimodal=multimodal,
             )
         )
 
@@ -684,6 +709,30 @@ class NativeRuntime:
             )
         self._scheduler.finish(request_id)
         self._requests.pop(request_id, None)
+        mm = state.multimodal
+        image_count = len(mm.image_digests) if mm is not None else None
+        image_preprocess_ms = (
+            mm.image_decode_ms + mm.image_preprocess_ms if mm is not None else None
+        )
+        if mm is not None and self._profiler is not None:
+            self._profiler.record(
+                request_id,
+                "vision",
+                "vision_encode",
+                duration_us=int(mm.state.vision_encode_ms) * 1_000,
+                prompt_tokens=len(state.prompt_token_ids),
+                details={
+                    "vision_cache_hits": mm.state.vision_cache_hits,
+                    "vision_cache_misses": mm.state.vision_cache_misses,
+                },
+            )
+            self._profiler.record(
+                request_id,
+                "vision",
+                "multimodal_merge",
+                duration_us=int(mm.state.multimodal_merge_ms) * 1_000,
+                prompt_tokens=len(state.prompt_token_ids),
+            )
         output.append(
             RuntimeEvent(
                 kind="response",
@@ -693,12 +742,14 @@ class NativeRuntime:
                     finish_reason=reason,
                     prompt_tokens=len(state.prompt_token_ids),
                     completion_tokens=len(state.completion_token_ids),
+                    image_count=image_count,
+                    image_preprocess_latency_ms=image_preprocess_ms,
                     prompt_cache_hit=state.cached_tokens > 0,
                     cached_tokens=state.cached_tokens or None,
                     prompt_batch_size=state.prompt_batch_size,
                     decode_batch_size=state.decode_batch_size,
                     backend="native-mlx",
-                    modality="text",
+                    modality="vlm" if mm is not None else "text",
                     scheduler_stage="cancelled"
                     if reason == "cancelled"
                     else "completed",
@@ -770,6 +821,19 @@ class NativeRuntime:
                 error=f"{code}: {message}",
             )
             self._profiler.write_artifacts()
+
+    def _prepare_prompt(
+        self, request: ChatCompletionRequest
+    ) -> tuple[tuple[int, ...], tuple[int, ...] | None, Any | None]:
+        if request.tools and self._tool_format is None:
+            raise ToolsNotSupportedError(self._model_ref)
+        if self._multimodal_processor is not None:
+            prompt, prefix_keys, mm = self._multimodal_processor.prepare(
+                request, self._prompt_tokenizer
+            )
+            if mm is not None:
+                return prompt, prefix_keys, mm
+        return self._build_prompt(request), None, None
 
     def _build_prompt(self, request: ChatCompletionRequest) -> tuple[int, ...]:
         if request.tools and self._tool_format is None:

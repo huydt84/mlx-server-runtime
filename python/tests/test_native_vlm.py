@@ -1,0 +1,445 @@
+"""Unit tests for native VLM preprocessing, security, Qwen3-VL graph, and prefix isolation."""
+
+from __future__ import annotations
+
+import base64
+import io
+from pathlib import Path
+
+import mlx.core as mx
+import pytest
+from PIL import Image
+
+from mlx_worker.ipc import ChatCompletionRequest, ChatMessage, ImageContent, TextContent
+from mlx_worker.native_mlx.cache import KVCacheGeometry
+from mlx_worker.native_mlx.cache_coordinator import NativeCacheCoordinator
+from mlx_worker.native_mlx.execution_backends import (
+    DEFAULT_NATIVE_EXECUTION_BACKEND,
+    build_native_execution_backend,
+)
+from mlx_worker.native_mlx.executor import (
+    MlxGenerationExecutor,
+    MlxOverlapGenerationExecutor,
+)
+from mlx_worker.native_mlx.models.qwen3_vl import (
+    Qwen3VLForConditionalGeneration,
+    Qwen3VLModelConfig,
+    Qwen3VLMultimodalProcessor,
+    Qwen3VLVisionConfig,
+    compute_qwen3_vl_mrope_positions,
+    parse_qwen3_vl_config,
+)
+from mlx_worker.native_mlx.prefix_cache import (
+    PrefixCompatibilityFingerprint,
+    RadixPrefixCache,
+)
+from mlx_worker.native_mlx.runtime import NativeRuntime
+from mlx_worker.native_mlx.scheduler import NativeContinuousScheduler
+from mlx_worker.native_mlx.vision.preprocess import (
+    Qwen3VLImageConfig,
+    build_multimodal_prefix_keys,
+    decode_image_source,
+    decode_image_sources,
+    preprocess_qwen3_vl_images,
+    smart_resize_image,
+)
+
+
+def _png_data_uri(width: int, height: int, color: tuple[int, int, int]) -> str:
+    img = Image.new("RGB", (width, height), color)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def _tiny_qwen3_vl_config() -> Qwen3VLModelConfig:
+    return Qwen3VLModelConfig(
+        architecture_class="Qwen3VLForConditionalGeneration",
+        model_type="qwen3_vl",
+        hidden_size=256,
+        intermediate_size=256,
+        num_attention_heads=8,
+        num_hidden_layers=3,
+        num_key_value_heads=2,
+        head_dim=32,
+        vocab_size=256,
+        max_position_embeddings=512,
+        rms_norm_eps=1e-6,
+        rope_theta=10_000.0,
+        mrope_section=(6, 5, 5),
+        mrope_interleaved=True,
+        tie_word_embeddings=True,
+        image_token_id=200,
+        video_token_id=201,
+        vision_start_token_id=202,
+        vision_end_token_id=203,
+        vision_config=Qwen3VLVisionConfig(
+            depth=2,
+            hidden_size=32,
+            intermediate_size=64,
+            num_heads=4,
+            in_channels=3,
+            patch_size=8,
+            spatial_merge_size=2,
+            temporal_patch_size=2,
+            out_hidden_size=256,
+            num_position_embeddings=16,
+            deepstack_visual_indexes=(0, 1),
+        ),
+        quantization=None,
+        kv_cache_dtype="float16",
+    )
+
+
+class _TinyVlmTokenizer:
+    """Minimal deterministic tokenizer emitting image placeholders for tests."""
+
+    def apply_chat_template(
+        self,
+        messages: list[dict[str, object]],
+        *,
+        tokenize: bool = True,
+        add_generation_prompt: bool = True,
+        **_: object,
+    ) -> str | list[int]:
+        parts: list[str] = []
+        for msg in messages:
+            content = msg["content"]
+            if isinstance(content, str):
+                parts.append(f"<{msg['role']}>{content}")
+            elif isinstance(content, list):
+                seg = []
+                for item in content:
+                    if isinstance(item, dict) and item.get("type") == "image":
+                        seg.append("<IMG>")
+                    elif isinstance(item, dict) and "text" in item:
+                        seg.append(str(item["text"]))
+                parts.append(f"<{msg['role']}>" + "".join(seg))
+        if add_generation_prompt:
+            parts.append("<assistant>")
+        rendered = "|".join(parts)
+        if not tokenize:
+            return rendered
+        return self.encode(rendered, add_special_tokens=False)
+
+    def encode(self, text: str, *, add_special_tokens: bool = False) -> list[int]:
+        del add_special_tokens
+        tokens: list[int] = []
+        idx = 0
+        while idx < len(text):
+            if text.startswith("<IMG>", idx):
+                tokens.extend([202, 200, 203])
+                idx += 5
+            else:
+                tokens.append(1 + (ord(text[idx]) % 180))
+                idx += 1
+        return tokens
+
+    def decode(self, token_ids: list[int], **_: object) -> str:
+        return "".join(chr(65 + (tok % 26)) for tok in token_ids)
+
+
+def _build_tiny_vlm_runtime(
+    tmp_path: Path, *, execution_mode: str = "serial"
+) -> tuple[NativeRuntime, Qwen3VLForConditionalGeneration]:
+    config = _tiny_qwen3_vl_config()
+    (tmp_path / "preprocessor_config.json").write_text(
+        '{"patch_size": 8, "temporal_patch_size": 2, "merge_size": 2, '
+        '"min_pixels": 256, "max_pixels": 4096}',
+        encoding="utf-8",
+    )
+    mx.random.seed(7)
+    model = Qwen3VLForConditionalGeneration(config)
+    model.set_dtype(mx.float16)
+    model.eval()
+    mx.eval(model.parameters())
+    geometry = KVCacheGeometry(
+        num_layers=config.num_hidden_layers,
+        num_kv_heads=config.num_key_value_heads,
+        head_dim=config.head_dim,
+        dtype=mx.float16,
+    )
+    bundle = build_native_execution_backend(
+        DEFAULT_NATIVE_EXECUTION_BACKEND,
+        geometry,
+        page_size=8,
+        cache_budget_bytes=4 * 1024 * 1024,
+        cache_family="kv",
+    )
+    cache = bundle.cache_backend
+    attention = bundle.attention_backend
+    prefix = RadixPrefixCache(
+        backend=cache,
+        compatibility=PrefixCompatibilityFingerprint(
+            checkpoint="tiny-qwen3-vl",
+            architecture_class=config.architecture_class,
+            tokenizer_assets_hash="tiny",
+            model_dtype="float16",
+            kv_dtype="float16",
+            quantization="None",
+            page_size=8,
+        ),
+        page_size=8,
+        max_entries=128,
+        max_bytes=4 * 1024 * 1024,
+    )
+    coordinator = NativeCacheCoordinator(backend=cache, prefix_cache=prefix)
+    executor_cls = (
+        MlxOverlapGenerationExecutor
+        if execution_mode == "overlap"
+        else MlxGenerationExecutor
+    )
+    executor = executor_cls(
+        architecture_class=config.architecture_class,
+        model=model,
+        cache_backend=cache,
+        attention_backend=attention,
+    )
+    scheduler = NativeContinuousScheduler(
+        executor,
+        coordinator,
+        prefill_batch_size=2,
+        prefill_step_size=12,
+        execution_mode=execution_mode,
+        terminal_token_ids=(255,),
+    )
+    tokenizer = _TinyVlmTokenizer()
+    processor = Qwen3VLMultimodalProcessor(tmp_path, config, max_images=4)
+    runtime = NativeRuntime(
+        scheduler,
+        model_ref="tiny-qwen3-vl",
+        prompt_tokenizer=tokenizer,
+        decode_target=tokenizer,
+        eos_token_ids=(255,),
+        multimodal_processor=processor,
+        supports_images=True,
+    )
+    return runtime, model
+
+
+def _run_request(
+    runtime: NativeRuntime,
+    request_id: str,
+    messages: list[ChatMessage],
+    *,
+    max_tokens: int = 5,
+):
+    request = ChatCompletionRequest(
+        request_id=request_id,
+        model="tiny-qwen3-vl",
+        messages=messages,
+        max_tokens=max_tokens,
+        temperature=0.0,
+        top_p=1.0,
+        max_prompt_tokens=512,
+        max_completion_tokens=64,
+        max_total_tokens_per_request=512,
+    )
+    runtime.submit(request)
+    response = None
+    while not runtime.idle():
+        for event in runtime.tick():
+            if event.kind == "response":
+                response = event.payload
+            elif event.kind == "error":
+                raise AssertionError(f"unexpected worker error: {event.payload}")
+    assert response is not None
+    return response
+
+
+def test_decode_image_security_boundary(tmp_path: Path) -> None:
+    uri = _png_data_uri(32, 24, (10, 20, 30))
+    decoded = decode_image_source(uri, allow_local_paths=False)
+    assert (decoded.width, decoded.height) == (32, 24)
+    assert len(decoded.sha256) == 64
+
+    with pytest.raises(ValueError, match="disables remote image URLs"):
+        decode_image_source("https://example.com/screen.png", allow_local_paths=False)
+    with pytest.raises(ValueError, match="disables remote image URLs"):
+        decode_image_source("http://127.0.0.1:8000/a.png", allow_local_paths=False)
+
+    img_path = tmp_path / "shot.png"
+    Image.new("RGB", (32, 32), (200, 10, 10)).save(img_path)
+    with pytest.raises(ValueError, match="local image paths are disabled"):
+        decode_image_source(str(img_path), allow_local_paths=False)
+    allowed = decode_image_source(str(img_path), allow_local_paths=True)
+    assert (allowed.width, allowed.height) == (32, 32)
+
+    with pytest.raises(ValueError, match="exceeds limit|exceeding limit"):
+        decode_image_source(uri, allow_local_paths=False, max_pixels=100)
+    with pytest.raises(ValueError, match="maximum allowed"):
+        decode_image_sources([uri, uri, uri], max_images=2, allow_local_paths=False)
+
+
+def test_smart_resize_and_prefix_key_anticollision() -> None:
+    h, w = smart_resize_image(
+        900, 1440, factor=32, min_pixels=65_536, max_pixels=16_777_216
+    )
+    assert h % 32 == 0 and w % 32 == 0
+    assert (h, w) == (896, 1440)
+
+    prompt = (10, 11, 202, 200, 200, 200, 200, 203, 12)
+    keys_a = build_multimodal_prefix_keys(
+        prompt,
+        image_token_id=200,
+        image_digests=("aaa",),
+        image_grids=((1, 4, 4),),
+        image_token_counts=(4,),
+    )
+    keys_a_repeat = build_multimodal_prefix_keys(
+        prompt,
+        image_token_id=200,
+        image_digests=("aaa",),
+        image_grids=((1, 4, 4),),
+        image_token_counts=(4,),
+    )
+    keys_b = build_multimodal_prefix_keys(
+        prompt,
+        image_token_id=200,
+        image_digests=("bbb",),
+        image_grids=((1, 4, 4),),
+        image_token_counts=(4,),
+    )
+    assert keys_a == keys_a_repeat
+    assert keys_a[:3] == keys_b[:3] == (10, 11, 202)
+    assert all(k < 0 for k in keys_a[3:7])
+    assert keys_a[3] != keys_b[3]
+    assert keys_a[7:] == keys_b[7:] == (203, 12)
+
+
+def test_qwen3_vl_mrope_positions_and_config_parser() -> None:
+    tokens = [1, 2, 202, 200, 200, 200, 200, 203, 3, 4]
+    pos, delta = compute_qwen3_vl_mrope_positions(
+        tokens,
+        [(1, 4, 4)],
+        spatial_merge_size=2,
+        image_token_id=200,
+        vision_start_token_id=202,
+    )
+    assert pos.shape == (3, len(tokens))
+    assert pos[:, 0].tolist() == [0, 0, 0]
+    assert pos[:, 3].tolist() == [3, 3, 3]
+    assert pos[:, 4].tolist() == [3, 3, 4]
+    assert pos[:, 5].tolist() == [3, 4, 3]
+    assert pos[:, 6].tolist() == [3, 4, 4]
+    assert pos[:, 7].tolist() == [5, 5, 5]
+    assert delta == 8 - len(tokens)
+
+    cfg = parse_qwen3_vl_config(
+        {
+            "architectures": ["Qwen3VLForConditionalGeneration"],
+            "model_type": "qwen3_vl",
+            "image_token_id": 151655,
+            "vision_start_token_id": 151652,
+            "vision_end_token_id": 151653,
+            "text_config": {
+                "hidden_size": 2560,
+                "intermediate_size": 9728,
+                "num_attention_heads": 32,
+                "num_hidden_layers": 36,
+                "num_key_value_heads": 8,
+                "head_dim": 128,
+                "vocab_size": 151936,
+                "dtype": "bfloat16",
+                "rope_scaling": {
+                    "mrope_interleaved": True,
+                    "mrope_section": [24, 20, 20],
+                },
+            },
+            "vision_config": {
+                "depth": 24,
+                "hidden_size": 1024,
+                "intermediate_size": 4096,
+                "num_heads": 16,
+                "patch_size": 16,
+                "spatial_merge_size": 2,
+                "out_hidden_size": 2560,
+                "deepstack_visual_indexes": [5, 11, 17],
+            },
+        }
+    )
+    assert cfg.head_dim == 128
+    assert cfg.mrope_section == (24, 20, 20)
+    assert cfg.kv_cache_dtype == "bfloat16"
+
+
+@pytest.mark.parametrize("execution_mode", ["serial", "overlap"])
+def test_tiny_qwen3_vl_multimodal_prefix_reuse_and_anticollision(
+    tmp_path: Path, execution_mode: str
+) -> None:
+    runtime, model = _build_tiny_vlm_runtime(tmp_path, execution_mode=execution_mode)
+    uri_red = _png_data_uri(32, 32, (220, 20, 20))
+    uri_blue = _png_data_uri(32, 32, (20, 20, 220))
+
+    vit_calls = 0
+    orig_encode = model.encode_vision
+
+    def counted_encode(*args, **kwargs):
+        nonlocal vit_calls
+        vit_calls += 1
+        return orig_encode(*args, **kwargs)
+
+    model.encode_vision = counted_encode  # type: ignore[method-assign]
+
+    r_text = _run_request(
+        runtime, "text-1", [ChatMessage(role="user", content="hello")]
+    )
+    assert r_text.modality == "text"
+    assert vit_calls == 0
+
+    r_red_1 = _run_request(
+        runtime,
+        "red-1",
+        [
+            ChatMessage(
+                role="user",
+                content=(ImageContent(url=uri_red), TextContent(text="describe red")),
+            )
+        ],
+    )
+    assert r_red_1.modality == "vlm"
+    assert r_red_1.image_count == 1
+    assert vit_calls == 1
+
+    r_red_followup = _run_request(
+        runtime,
+        "red-2",
+        [
+            ChatMessage(
+                role="user",
+                content=(ImageContent(url=uri_red), TextContent(text="describe red")),
+            ),
+            ChatMessage(role="assistant", content=r_red_1.text),
+            ChatMessage(role="user", content="follow up question"),
+        ],
+    )
+    assert (r_red_followup.cached_tokens or 0) >= 16
+    assert vit_calls == 1
+
+    r_blue = _run_request(
+        runtime,
+        "blue-1",
+        [
+            ChatMessage(
+                role="user",
+                content=(ImageContent(url=uri_blue), TextContent(text="describe red")),
+            )
+        ],
+    )
+    assert vit_calls == 2
+    assert (r_blue.cached_tokens or 0) < 16
+
+    decoded_red = decode_image_source(uri_red, allow_local_paths=False)
+    batch = preprocess_qwen3_vl_images(
+        [decoded_red],
+        Qwen3VLImageConfig(
+            patch_size=8,
+            temporal_patch_size=2,
+            merge_size=2,
+            min_pixels=256,
+            max_pixels=4096,
+        ),
+    )
+    assert batch.grids == ((1, 4, 4),)
+    assert batch.token_counts == (4,)
+    runtime.close()

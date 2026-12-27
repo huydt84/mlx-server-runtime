@@ -89,6 +89,8 @@ class BootstrapArtifacts:
     eos_token_ids: tuple[int, ...]
     kv_memory: KVMemoryPlan | None = None
     max_total_tokens: int | None = None
+    multimodal_processor: Any | None = None
+    supports_images: bool = False
 
 
 class NativeBootstrapFailure(RuntimeError):
@@ -113,6 +115,7 @@ def build_native_artifacts(
     graph_profile: bool = False,
     memory: KVMemorySettings | None = None,
     drafter: str | None = None,
+    max_vlm_images: int = 5,
 ) -> BootstrapArtifacts:
     """Validate and construct the registered architecture and shared executor.
 
@@ -325,6 +328,15 @@ def build_native_artifacts(
     if stage_callback:
         stage_callback("prompt_tokenizer_readiness", "initializing_runtime")
     tokenizer, decode_target, eos = _load_tokenizer(architecture.model_path)
+    multimodal_processor = (
+        plan.create_multimodal_processor(
+            architecture.model_path,
+            config,
+            max_images=max_vlm_images,
+        )
+        if plan.create_multimodal_processor is not None
+        else None
+    )
     return BootstrapArtifacts(
         architecture=architecture,
         execution_backend_id=execution_backend.backend_id,
@@ -345,6 +357,8 @@ def build_native_artifacts(
         eos_token_ids=eos,
         kv_memory=kv_memory,
         max_total_tokens=max_total_tokens,
+        multimodal_processor=multimodal_processor,
+        supports_images=plan.supports_images,
     )
 
 
@@ -594,13 +608,20 @@ def _load_tokenizer(model_path: Path) -> tuple[Any, Any, tuple[int, ...]]:
         ) from exc
     raw = getattr(wrapper, "_tokenizer", None) or getattr(wrapper, "tokenizer", None)
     decode_target = raw or wrapper
-    eos: Any = getattr(raw, "eos_token_ids", None)
-    if eos is None:
-        value = getattr(raw, "eos_token_id", None)
-        eos = [] if value is None else [value]
-    elif isinstance(eos, int):
-        eos = [eos]
-    eos = [int(value) for value in eos]
+    eos_set: list[int] = []
+    for candidate in (
+        getattr(wrapper, "eos_token_ids", None),
+        getattr(raw, "eos_token_ids", None),
+        getattr(raw, "eos_token_id", None),
+    ):
+        if candidate is None:
+            continue
+        values = [candidate] if isinstance(candidate, int) else list(candidate)
+        for value in values:
+            token_id = int(value)
+            if token_id not in eos_set:
+                eos_set.append(token_id)
+    eos = eos_set
     if is_prism_hadamard_checkpoint(model_path):
         eos += [
             value for value in generation_eos_token_ids(model_path) if value not in eos

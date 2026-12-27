@@ -80,6 +80,10 @@ class ArchitectureSpec:
     """Replaces the estimate of activation memory where it does not fit."""
     shares_idle_prefill: bool = False
     """Whether prompts split a full prefill step while no request decodes."""
+    supports_images: bool = False
+    """Whether this chat architecture natively accepts multimodal image inputs."""
+    multimodal_processor_factory_name: str | None = None
+    """Factory in the model module building the multimodal request processor."""
 
     def load_config(self, model_path: Path, payload: dict[str, Any]) -> dict[str, Any]:
         """Return the family's full raw configuration.
@@ -119,6 +123,12 @@ class ArchitectureSpec:
                 load_mapped_weights
                 if self.weight_loader_name is None
                 else getattr(module, self.weight_loader_name)
+            ),
+            supports_images=self.supports_images,
+            create_multimodal_processor=(
+                None
+                if self.multimodal_processor_factory_name is None
+                else getattr(module, self.multimodal_processor_factory_name)
             ),
         )
 
@@ -177,6 +187,8 @@ class ArchitectureExecutionPlan:
     load_weights: Callable[[WeightIndex, WeightMappingPlan], list[tuple[str, Any]]] = (
         load_mapped_weights
     )
+    supports_images: bool = False
+    create_multimodal_processor: Callable[..., Any] | None = None
 
 
 _MIB = 1024 * 1024
@@ -250,6 +262,24 @@ _REGISTRY: dict[str, ArchitectureSpec] = {
             head_dim=int(config.head_dim),
             dtype=(mx.bfloat16 if config.kv_cache_dtype == "bfloat16" else mx.float16),
         ),
+    ),
+    "Qwen3VLForConditionalGeneration": ArchitectureSpec(
+        architecture_class="Qwen3VLForConditionalGeneration",
+        known_good_checkpoint="mlx-community/Qwen3-VL-4B-Instruct-4bit",
+        compatibility_probes=(),
+        module_name=".models.qwen3_vl",
+        parse_config_name="parse_qwen3_vl_config",
+        weight_adapter_name="Qwen3VLWeightAdapter",
+        model_factory_name="build_qwen3_vl_model",
+        cache_geometry_factory=lambda config: KVCacheGeometry(
+            num_layers=int(config.num_hidden_layers),
+            num_kv_heads=int(config.num_key_value_heads),
+            head_dim=int(config.head_dim),
+            dtype=_KV_DTYPES[config.kv_cache_dtype],
+        ),
+        supports_prefix_cache=True,
+        supports_images=True,
+        multimodal_processor_factory_name="create_qwen3_vl_processor",
     ),
     "Gemma3ForCausalLM": ArchitectureSpec(
         architecture_class="Gemma3ForCausalLM",

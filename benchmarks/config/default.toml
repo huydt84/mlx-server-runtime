@@ -115,6 +115,26 @@ shortest_tokens = 256
 target_tokens = 512
 query_tokens = 24
 
+# Deterministic synthetic desktop UI screenshots for VLM TTFT and multi-turn
+# image prefix-cache benchmarks.
+[prompts.vlm_screenshot]
+kind = "image-chat"
+count = 8
+target_tokens = 1400
+scene = "screenshot"
+width = 1440
+height = 900
+shared_image = false
+
+[prompts.vlm_multiturn]
+kind = "image-chat"
+count = 8
+target_tokens = 1400
+scene = "screenshot"
+width = 1440
+height = 900
+shared_image = true
+
 # `tokenizer` defaults to `checkpoint`; `revision` defaults to the revision
 # the server reports at readiness. `cold_cache_allowance_tokens` (default 0) is
 # how many cached tokens a cold-cache request may reuse from a chat-template
@@ -170,6 +190,10 @@ checkpoint = "mlx-community/Qwen3-Embedding-0.6B-bf16"
 
 [models.reranker]
 checkpoint = "mlx-community/Qwen3-Reranker-0.6B-4bit"
+
+# Native multimodal vision-language checkpoint.
+[models.vlm_qwen3]
+checkpoint = "mlx-community/Qwen3-VL-4B-Instruct-4bit"
 
 # These configurations pin the KV pool and the prefix-cache entry limit so
 # their results stay comparable across versions; native-mlx's own defaults size
@@ -241,6 +265,10 @@ environment = {}
 [runtime_configurations.retrieval_default]
 backend = "native-mlx"
 environment = {}
+
+[runtime_configurations.vlm_native]
+backend = "native-mlx"
+environment = { MLX_RUNTIME_CONTINUOUS_BATCHING = "1", MLX_RUNTIME_NATIVE_EXECUTION_MODE = "overlap" }
 
 [runtime_configurations.transcription_sequential]
 backend = "native-mlx"
@@ -506,6 +534,32 @@ workloads = ["rerank_rag_top64"]
 models = ["transcription"]
 workloads = ["transcribe_short_c1", "transcribe_long_c1"]
 
+[workloads.vlm_screenshot_ttft_c1]
+prompt_group = "vlm_screenshot"
+concurrency = 1
+requests_per_trial = 4
+output_tokens = 64
+streaming = true
+load_mode = "sequential"
+cache_state = "cold"
+primary_metric = "ttft"
+secondary_metrics = ["tpot", "end_to_end_latency", "aggregate_output_tokens_per_second"]
+
+[workloads.vlm_multiturn_cached_image]
+prompt_group = "vlm_multiturn"
+concurrency = 1
+requests_per_trial = 4
+output_tokens = 64
+streaming = true
+load_mode = "sequential"
+cache_state = "warm-prefix"
+primary_metric = "ttft"
+secondary_metrics = ["tpot", "end_to_end_latency", "aggregate_output_tokens_per_second"]
+
+[focuses.vlm]
+models = ["vlm_qwen3"]
+workloads = ["vlm_screenshot_ttft_c1", "vlm_multiturn_cached_image"]
+
 # Diagnostics run after measurement in separate processes and never produce
 # benchmark rows. `--profile representative` runs the first target of each
 # family; `--profile all` runs every target.
@@ -648,3 +702,11 @@ trials = 2
 runtime_configurations = ["transcription_default", "transcription_sequential", "transcription_8bit"]
 diagnostics = []
 coverage = { transcription = ["transcribe_short_c1", "transcribe_long_c1"] }
+
+# Native vision-language chat and cached multi-turn screenshot workloads.
+[suites.vlm]
+rounds = 2
+trials = 2
+runtime_configurations = ["vlm_native"]
+diagnostics = []
+coverage = { vlm_qwen3 = ["vlm_screenshot_ttft_c1", "vlm_multiturn_cached_image"] }

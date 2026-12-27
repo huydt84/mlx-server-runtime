@@ -182,6 +182,21 @@ class MlxGenerationExecutor:
         except Exception as exc:
             raise BatchExecutionError("KV_RESERVATION_FAILED", str(exc)) from exc
         reserve_ms = _elapsed_ms(reserve_started)
+        multimodal_rows = (
+            tuple(request.multimodal for request in layout.requests)
+            if any(request.multimodal is not None for request in layout.requests)
+            else None
+        )
+        rope_deltas = (
+            tuple(request.rope_delta for request in layout.requests)
+            if any(request.rope_delta != 0 for request in layout.requests)
+            else None
+        )
+        chunk_starts = (
+            tuple(request.positions[0] for request in layout.requests)
+            if multimodal_rows is not None
+            else None
+        )
         forward_batch = ForwardBatch(
             forward_mode=layout.forward_mode,
             token_lengths=layout.token_lengths,
@@ -197,6 +212,9 @@ class MlxGenerationExecutor:
                 else tuple(length - 1 for length in layout.token_lengths)
             ),
             device_idle=draft is not None,
+            multimodal=multimodal_rows,
+            rope_deltas=rope_deltas,
+            chunk_starts=chunk_starts,
         )
         taps: mx.array | None = None
         side_outputs: list[mx.array] = []

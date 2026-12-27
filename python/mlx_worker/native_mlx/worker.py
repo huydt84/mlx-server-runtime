@@ -133,6 +133,7 @@ def run_native_worker(
                 last_warmup_at=loaded_at,
                 last_warmup_latency_ms=runtime.last_warmup_latency_ms,
                 kind="chat",
+                supports_images=bool(getattr(runtime, "supports_images", False)),
             )
         )
     )
@@ -277,6 +278,7 @@ def create_native_worker(
         prefix_cache_strategy=config.native_prefix_cache_strategy,
         graph_profile=config.native_graph_profile,
         drafter=getattr(config, "drafter", None),
+        max_vlm_images=getattr(config, "max_vlm_images", 5),
     )
     artifacts.executor.load(artifacts.options)
     if artifacts.kv_memory is not None:
@@ -329,6 +331,8 @@ def create_native_worker(
         max_total_tokens=artifacts.max_total_tokens,
         warmup_prompt_lengths=_warmup_prompt_lengths(artifacts.executor),
         tool_format=tool_format,
+        multimodal_processor=artifacts.multimodal_processor,
+        supports_images=artifacts.supports_images,
     )
 
 

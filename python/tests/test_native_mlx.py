@@ -290,6 +290,7 @@ def test_models_directory_has_registered_architecture_modules() -> None:
         "qwen3.py",
         "qwen3_5.py",
         "qwen3_5_gguf.py",
+        "qwen3_vl.py",
         "qwen4.py",
         "qwen4_store.py",
     ]

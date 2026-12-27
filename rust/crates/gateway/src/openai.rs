@@ -412,16 +412,7 @@ mod tests {
     }
 
     fn default_limits() -> RequestLimits {
-        RequestLimits {
-            max_pending_requests: 64,
-            max_active_requests: 16,
-            max_prompt_tokens: 32_768,
-            max_completion_tokens: 4_096,
-            max_total_tokens_per_request: 65_536,
-            request_timeout_seconds: 300,
-            max_vlm_images: 5,
-            max_audio_bytes: crate::config::DEFAULT_MAX_AUDIO_BYTES,
-        }
+        RequestLimits::default()
     }
 
     #[test]

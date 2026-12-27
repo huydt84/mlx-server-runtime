@@ -83,6 +83,7 @@ class ModelStatus:
     last_warmup_at: int | None
     last_warmup_latency_ms: int | None
     kind: ModelKind | None = None
+    supports_images: bool = False
 
 
 @dataclass(frozen=True)
@@ -630,6 +631,7 @@ def decode_bootstrap_message(
             last_warmup_at=payload.get("last_warmup_at"),
             last_warmup_latency_ms=payload.get("last_warmup_latency_ms"),
             kind=payload.get("kind"),
+            supports_images=bool(payload.get("supports_images", False)),
         )
 
     return None

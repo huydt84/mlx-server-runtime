@@ -14,6 +14,8 @@ from mlx_benchmark.statistics import (
     STREAMING_ONLY_METRICS,
     endpoint_metrics,
 )
+from mlx_benchmark.vlm import PROMPT_KIND as VLM_PROMPT_KIND
+from mlx_benchmark.vlm import SCENE_KINDS as VLM_SCENE_KINDS
 
 SCHEMA_VERSION = 2
 _PROMPT_KINDS = {
@@ -26,6 +28,7 @@ _PROMPT_KINDS = {
     "mail-assistant",
     "speech",
     PROMPT_KIND,
+    VLM_PROMPT_KIND,
 }
 _ENDPOINTS = {"chat", "transcription", *RETRIEVAL_ENDPOINTS}
 _LOAD_MODES = {"sequential", "burst", "closed-loop"}
@@ -223,6 +226,15 @@ def _validate(check: _Checker, raw: dict[str, Any]) -> None:
                 check.string(prompt, "voice", f"{field}.voice")
             if "pause_ms" in prompt:
                 check.integer(prompt, "pause_ms", f"{field}.pause_ms", 0, 5_000)
+        if kind == VLM_PROMPT_KIND:
+            check.integer(prompt, "width", f"{field}.width", 64, 8_192)
+            check.integer(prompt, "height", f"{field}.height", 64, 8_192)
+            if "scene" in prompt:
+                check.string(
+                    prompt, "scene", f"{field}.scene", choices=set(VLM_SCENE_KINDS)
+                )
+            if "shared_image" in prompt:
+                check.boolean(prompt, "shared_image", f"{field}.shared_image")
         if kind == PROMPT_KIND:
             check.integer(prompt, "texts", f"{field}.texts", 1, 2_048)
             check.integer(

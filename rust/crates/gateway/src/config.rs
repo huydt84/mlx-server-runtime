@@ -102,10 +102,34 @@ pub struct RequestLimits {
     pub max_vlm_images: usize,
     /// Maximum uploaded audio file size in bytes for audio endpoints.
     pub max_audio_bytes: usize,
+    /// Maximum JSON request body size in bytes for `/v1/chat/completions`.
+    pub max_chat_body_bytes: usize,
+    /// Whether native VLM requests may read bare local image file paths.
+    pub allow_local_image_paths: bool,
 }
 
 /// Default maximum audio upload size, matching the OpenAI API limit (25 MiB).
 pub const DEFAULT_MAX_AUDIO_BYTES: usize = 25 * 1024 * 1024;
+
+/// Default maximum JSON request body size for `/v1/chat/completions` (32 MiB).
+pub const DEFAULT_MAX_CHAT_BODY_BYTES: usize = 32 * 1024 * 1024;
+
+impl Default for RequestLimits {
+    fn default() -> Self {
+        Self {
+            max_pending_requests: 64,
+            max_active_requests: 16,
+            max_prompt_tokens: 32_768,
+            max_completion_tokens: 4_096,
+            max_total_tokens_per_request: 65_536,
+            request_timeout_seconds: 300,
+            max_vlm_images: 5,
+            max_audio_bytes: DEFAULT_MAX_AUDIO_BYTES,
+            max_chat_body_bytes: DEFAULT_MAX_CHAT_BODY_BYTES,
+            allow_local_image_paths: false,
+        }
+    }
+}
 
 /// Default share of the Metal recommended working set the worker may use.
 pub const DEFAULT_MEMORY_UTILIZATION: f32 = 0.5;
@@ -238,16 +262,7 @@ impl Default for RuntimeConfig {
                 top_p: 0.9,
                 max_tokens: 512,
             },
-            limits: RequestLimits {
-                max_pending_requests: 64,
-                max_active_requests: 16,
-                max_prompt_tokens: 32_768,
-                max_completion_tokens: 4_096,
-                max_total_tokens_per_request: 65_536,
-                request_timeout_seconds: 300,
-                max_vlm_images: 5,
-                max_audio_bytes: DEFAULT_MAX_AUDIO_BYTES,
-            },
+            limits: RequestLimits::default(),
             memory: MemoryConfig::default(),
             telemetry: TelemetryConfig {
                 enable_prometheus: true,
@@ -484,6 +499,30 @@ impl RuntimeConfig {
                         )
                     })?
                 }
+                ("limits", "max_chat_body_bytes", Value::Integer(value)) => {
+                    config.limits.max_chat_body_bytes = usize::try_from(value)
+                        .ok()
+                        .filter(|bytes| *bytes > 0)
+                        .ok_or_else(|| {
+                            io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                "limits.max_chat_body_bytes must be positive",
+                            )
+                        })?
+                }
+                ("limits", "max_chat_body_bytes", Value::String(value)) => {
+                    let bytes = parse_byte_size(&value)
+                        .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+                    config.limits.max_chat_body_bytes = usize::try_from(bytes).map_err(|_| {
+                        io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "limits.max_chat_body_bytes out of range",
+                        )
+                    })?
+                }
+                ("limits", "allow_local_image_paths", Value::Bool(value)) => {
+                    config.limits.allow_local_image_paths = value
+                }
                 ("telemetry", "enable_prometheus", Value::Bool(value)) => {
                     config.telemetry.enable_prometheus = value
                 }
@@ -530,7 +569,7 @@ impl RuntimeConfig {
         );
         let _ = writeln!(
             rendered,
-            "limits max_pending_requests={} max_active_requests={} max_prompt_tokens={} max_completion_tokens={} max_total_tokens_per_request={} request_timeout_seconds={} max_vlm_images={} max_audio_bytes={}",
+            "limits max_pending_requests={} max_active_requests={} max_prompt_tokens={} max_completion_tokens={} max_total_tokens_per_request={} request_timeout_seconds={} max_vlm_images={} max_audio_bytes={} max_chat_body_bytes={} allow_local_image_paths={}",
             self.limits.max_pending_requests,
             self.limits.max_active_requests,
             self.limits.max_prompt_tokens,
@@ -538,7 +577,9 @@ impl RuntimeConfig {
             self.limits.max_total_tokens_per_request,
             self.limits.request_timeout_seconds,
             self.limits.max_vlm_images,
-            self.limits.max_audio_bytes
+            self.limits.max_audio_bytes,
+            self.limits.max_chat_body_bytes,
+            self.limits.allow_local_image_paths
         );
         let _ = writeln!(
             rendered,
@@ -832,6 +873,27 @@ mod tests {
         .unwrap();
         assert_eq!(config.worker.transcription_model, None);
         assert_eq!(config.limits.max_audio_bytes, 2048);
+    }
+
+    #[test]
+    fn chat_body_and_local_image_limits_parse_from_toml() {
+        assert_eq!(
+            RuntimeConfig::default().limits.max_chat_body_bytes,
+            DEFAULT_MAX_CHAT_BODY_BYTES
+        );
+        assert!(!RuntimeConfig::default().limits.allow_local_image_paths);
+        assert!(RuntimeConfig::apply_contents(
+            RuntimeConfig::default(),
+            "[limits]\nmax_chat_body_bytes = 0\n"
+        )
+        .is_err());
+        let config = RuntimeConfig::apply_contents(
+            RuntimeConfig::default(),
+            "[limits]\nmax_chat_body_bytes = \"64MiB\"\nallow_local_image_paths = true\n",
+        )
+        .unwrap();
+        assert_eq!(config.limits.max_chat_body_bytes, 64 * 1024 * 1024);
+        assert!(config.limits.allow_local_image_paths);
     }
 
     #[test]

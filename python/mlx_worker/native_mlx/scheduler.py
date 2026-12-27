@@ -160,6 +160,16 @@ class _ScoredPolicy(_BasePolicy):
         return 0
 
 
+def _prefix_key_tokens(work: SchedulableRequest) -> tuple[int, ...]:
+    """Return collision-free prefix-cache keys for a request."""
+
+    return (
+        work.prefix_key_tokens
+        if work.prefix_key_tokens is not None
+        else work.prompt_token_ids
+    )
+
+
 class _LpmPolicy(_ScoredPolicy):
     name = SchedulingPolicy.LPM
 
@@ -172,7 +182,7 @@ class _LpmPolicy(_ScoredPolicy):
         timings: dict[str, int],
     ) -> tuple[int, int, int, int]:
         probe_started = time.perf_counter()
-        probe = cache_coordinator.probe(state.work.prompt_token_ids)
+        probe = cache_coordinator.probe(_prefix_key_tokens(state.work))
         timings["scheduler_cache_probe_ms"] += _elapsed_ms(probe_started)
         state.cached_probe = probe
         age_rounds = max(0, scheduler_round - state.arrival_order)
@@ -578,6 +588,11 @@ class NativeContinuousScheduler:
                     positions=(item.request.positions[-1] + 1,),
                     cache_handle=item.state.cache_handle,
                     sampling=item.state.work.sampling,
+                    rope_delta=(
+                        item.state.work.multimodal.rope_delta
+                        if item.state.work.multimodal is not None
+                        else 0
+                    ),
                 ),
             )
             for item in continuing
@@ -723,6 +738,11 @@ class NativeContinuousScheduler:
                 positions=(state.cache_length,),
                 cache_handle=state.cache_handle,
                 sampling=state.work.sampling,
+                rope_delta=(
+                    state.work.multimodal.rope_delta
+                    if state.work.multimodal is not None
+                    else 0
+                ),
             ),
         )
 
@@ -792,10 +812,11 @@ class NativeContinuousScheduler:
             if state.cache_handle is None:
                 if admission_blocked:
                     continue
+                prefix_keys = _prefix_key_tokens(state.work)
                 probe = state.cached_probe
                 if probe is None:
                     probe_started = time.perf_counter()
-                    probe = self._cache_coordinator.probe(state.work.prompt_token_ids)
+                    probe = self._cache_coordinator.probe(prefix_keys)
                     timings["scheduler_cache_probe_ms"] += _elapsed_ms(probe_started)
                 if kv_available is not None:
                     pages, page_size = kv_available
@@ -803,9 +824,7 @@ class NativeContinuousScheduler:
                     if needed > pages:
                         freed = self._reclaim_prefix_pages(needed - pages)
                         if freed:
-                            probe = self._cache_coordinator.probe(
-                                state.work.prompt_token_ids
-                            )
+                            probe = self._cache_coordinator.probe(prefix_keys)
                             pages += freed
                             needed = self._admission_pages(state, probe, page_size)
                     window_needed = self._window_pages(state)
@@ -823,7 +842,7 @@ class NativeContinuousScheduler:
                 acquire_started = time.perf_counter()
                 admission = self._cache_coordinator.acquire(
                     request_id,
-                    state.work.prompt_token_ids,
+                    prefix_keys,
                     probe,  # type: ignore[arg-type]
                 )
                 timings["scheduler_cache_acquire_ms"] += _elapsed_ms(acquire_started)
@@ -844,6 +863,7 @@ class NativeContinuousScheduler:
     def _prefill_work(state: _ScheduledState, chunk: int) -> _SelectedWork:
         start = state.prompt_cursor
         end = min(len(state.work.prompt_token_ids), start + chunk)
+        mm = state.work.multimodal
         return _SelectedWork(
             state=state,
             request=ExecutionRequest(
@@ -853,6 +873,8 @@ class NativeContinuousScheduler:
                 positions=tuple(range(start, end)),
                 cache_handle=state.cache_handle,
                 sampling=state.work.sampling,
+                multimodal=mm,
+                rope_delta=mm.rope_delta if mm is not None else 0,
             ),
         )
 
@@ -1164,7 +1186,7 @@ class NativeContinuousScheduler:
         publish_started = time.perf_counter()
         self._cache_coordinator.publish_committed(
             item.cache_handle or "",
-            state.work.prompt_token_ids,
+            _prefix_key_tokens(state.work),
             item.cache_length,
         )
         timings["scheduler_cache_publish_ms"] += _elapsed_ms(publish_started)

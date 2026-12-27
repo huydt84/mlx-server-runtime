@@ -85,6 +85,9 @@ pub struct ModelStatus {
     /// Model kind; absent until the worker has inspected the checkpoint.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<ModelKind>,
+    /// Whether this chat model accepts image inputs directly.
+    #[serde(default)]
+    pub supports_images: bool,
     /// Revision or source identifier for the model.
     pub revision: Option<String>,
     /// Current lifecycle state.
@@ -143,6 +146,7 @@ impl ModelStatus {
         Self {
             model: model.clone(),
             kind: None,
+            supports_images: false,
             revision: Some(model),
             state: ModelState::NotLoaded,
             ready: false,

@@ -796,8 +796,20 @@ fn render_runtime_config(config: &RuntimeConfig) -> Result<String, InstanceError
     writeln!(output, "max_vlm_images = {}", config.limits.max_vlm_images).ok();
     writeln!(
         output,
-        "max_audio_bytes = {}\n",
+        "max_audio_bytes = {}",
         config.limits.max_audio_bytes
+    )
+    .ok();
+    writeln!(
+        output,
+        "max_chat_body_bytes = {}",
+        config.limits.max_chat_body_bytes
+    )
+    .ok();
+    writeln!(
+        output,
+        "allow_local_image_paths = {}\n",
+        config.limits.allow_local_image_paths
     )
     .ok();
     writeln!(output, "[memory]").ok();

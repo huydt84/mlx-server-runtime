@@ -125,6 +125,9 @@ def load_weight_index(model_path: Path) -> WeightIndex:
 
     missing_files = [name for name in source_files if not (model_path / name).exists()]
     if missing_files:
+        single = model_path / "model.safetensors"
+        if len(missing_files) == len(source_files) and single.exists():
+            return _single_file_index(model_path, single)
         raise WeightArtifactValidationError(
             "missing native weight files: " + ", ".join(missing_files)
         )

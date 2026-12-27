@@ -815,6 +815,9 @@ fn worker_env(config: &RuntimeConfig) -> Vec<(&'static str, String)> {
     if let Some(bytes) = config.memory.kv_cache_bytes {
         values.push(("MLX_RUNTIME_KV_CACHE_BYTES", bytes.to_string()));
     }
+    if config.limits.allow_local_image_paths {
+        values.push(("MLX_RUNTIME_VLM_ALLOW_LOCAL_PATHS", "1".to_string()));
+    }
     for key in [
         "MLX_RUNTIME_NATIVE_EXECUTION_MODE",
         "MLX_RUNTIME_NATIVE_PIPELINE_PROFILE",
@@ -823,6 +826,11 @@ fn worker_env(config: &RuntimeConfig) -> Vec<(&'static str, String)> {
         "MLX_RUNTIME_NATIVE_PIPELINE_PROFILE_WORKLOAD",
         "MLX_RUNTIME_NATIVE_METAL_CAPTURE",
         "MTL_CAPTURE_ENABLED",
+        "MLX_RUNTIME_VLM_ALLOW_LOCAL_PATHS",
+        "MLX_RUNTIME_VLM_VISION_CACHE_BYTES",
+        "MLX_RUNTIME_VLM_METAL_RESIZE",
+        "MLX_RUNTIME_VLM_METAL_VISION_ROPE",
+        "MLX_RUNTIME_VLM_PACKED_VIT_ATTENTION",
     ] {
         if let Ok(value) = std::env::var(key) {
             values.push((key, value));

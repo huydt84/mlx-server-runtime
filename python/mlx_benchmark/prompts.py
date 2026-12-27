@@ -7,7 +7,7 @@ import random
 from dataclasses import dataclass
 from typing import Any
 
-from mlx_benchmark import mail_assistant, retrieval, speech
+from mlx_benchmark import mail_assistant, retrieval, speech, vlm
 
 _WORDS = (
     "amber",
@@ -43,12 +43,21 @@ class Prompt:
     audio: bytes | None = None
     audio_seconds: float | None = None
     texts: tuple[str, ...] = ()
+    images: tuple[str, ...] = ()
 
 
-def prompt_messages(prompt: Prompt) -> list[dict[str, str]]:
+def prompt_messages(prompt: Prompt) -> list[dict[str, Any]]:
     """Return the chat messages sent for ``prompt``."""
 
-    messages = [{"role": "user", "content": prompt.text}]
+    if prompt.images:
+        content: Any = [
+            {"type": "image_url", "image_url": {"url": uri}} for uri in prompt.images
+        ]
+        if prompt.text:
+            content.append({"type": "text", "text": prompt.text})
+    else:
+        content = prompt.text
+    messages: list[dict[str, Any]] = [{"role": "user", "content": content}]
     if prompt.system is not None:
         messages.insert(0, {"role": "system", "content": prompt.system})
     return messages
@@ -102,6 +111,25 @@ def shared_prefix_prime_prompts(
     primes: dict[str, Prompt] = {}
     marker = ". Unique suffix "
     for prompt in selected:
+        if prompt.images:
+            digest = hashlib.sha256("|".join(prompt.images).encode("utf-8")).hexdigest()
+            if digest in primes:
+                continue
+            text = (
+                f"Benchmark-only priming turn {trial_index}-{len(primes)}; "
+                "briefly acknowledge the image."
+            )
+            primes[digest] = Prompt(
+                group=prompt.group,
+                name=f"prime-{prompt.name}",
+                index=prompt.index,
+                target_tokens=prompt.target_tokens,
+                text=text,
+                sha256=hashlib.sha256(f"{digest}:{text}".encode()).hexdigest(),
+                system=prompt.system,
+                images=prompt.images,
+            )
+            continue
         if prompt.system is not None:
             digest = hashlib.sha256(prompt.system.encode()).hexdigest()
             if digest in primes:
@@ -194,6 +222,28 @@ def _generate_group(
                     text=text,
                     sha256=_digest(text, system),
                     system=system,
+                )
+            )
+            continue
+        if kind == vlm.PROMPT_KIND:
+            text, images, digest = vlm.build_image_chat_prompt(
+                scene=str(definition.get("scene", "screenshot")),
+                width=int(definition["width"]),
+                height=int(definition["height"]),
+                seed=seed,
+                index=index,
+                shared_image=bool(definition.get("shared_image", False)),
+                material=material,
+            )
+            prompts.append(
+                Prompt(
+                    group=name,
+                    name=f"{name}-{index:04d}",
+                    index=index,
+                    target_tokens=target_tokens,
+                    text=text,
+                    sha256=digest,
+                    images=images,
                 )
             )
             continue

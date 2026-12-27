@@ -451,9 +451,12 @@ fn handle_connection(mut stream: TcpStream, state: AppState) -> Result<(), Gatew
         .unwrap_or(0);
     let audio_task = crate::audio::audio_route(&request_line);
     let is_speech = crate::speech::is_speech_route(&request_line);
+    let is_chat = request_line.starts_with("POST /v1/chat/completions ");
     let retrieval = RetrievalTask::from_request_line(&request_line);
     let max_text_body = if is_speech {
         Some(crate::speech::MAX_SPEECH_BODY_BYTES)
+    } else if is_chat {
+        Some(state.limits.max_chat_body_bytes)
     } else {
         retrieval.map(|_| MAX_RETRIEVAL_BODY_BYTES)
     };
@@ -1027,6 +1030,93 @@ fn validate_image_source(url: &str) -> Result<(), String> {
     }
 }
 
+fn count_message_images(messages: &[ChatMessage]) -> (bool, u64) {
+    let mut image_count = 0u64;
+    for msg in messages {
+        if let MessageContent::Parts(parts) = &msg.content {
+            for part in parts {
+                if matches!(part, ContentPart::ImageUrl { .. }) {
+                    image_count += 1;
+                }
+            }
+        }
+    }
+    (image_count > 0, image_count)
+}
+
+fn native_local_image_paths_allowed(limits: &crate::config::RequestLimits) -> bool {
+    limits.allow_local_image_paths
+        || std::env::var("MLX_RUNTIME_VLM_ALLOW_LOCAL_PATHS")
+            .ok()
+            .is_some_and(|value| {
+                matches!(
+                    value.trim().to_ascii_lowercase().as_str(),
+                    "1" | "true" | "yes" | "on"
+                )
+            })
+}
+
+fn validate_native_image_source(url: &str, allow_local_paths: bool) -> Result<(), String> {
+    if url.starts_with("data:") {
+        let Some((header, payload)) = url.split_once(',') else {
+            return Err("malformed data URI image source".to_string());
+        };
+        let lower_header = header.to_ascii_lowercase();
+        if !lower_header.starts_with("data:image/") || !lower_header.ends_with(";base64") {
+            return Err(
+                "data URI image sources must use data:image/<type>;base64,<data>".to_string(),
+            );
+        }
+        if payload.trim().is_empty() {
+            return Err("base64 image payload must not be empty".to_string());
+        }
+        return Ok(());
+    }
+
+    if let Some((scheme, _rest)) = url.split_once("://") {
+        return Err(format!(
+            "unsupported image URL scheme '{scheme}': native-mlx disables remote image URLs by default; use a base64 data URI"
+        ));
+    }
+
+    if !allow_local_paths {
+        return Err(
+            "local image paths are disabled by default; set limits.allow_local_image_paths or MLX_RUNTIME_VLM_ALLOW_LOCAL_PATHS=1 to opt in"
+                .to_string(),
+        );
+    }
+
+    let path = Path::new(url);
+    if !path.is_file() {
+        return Err(format!(
+            "local image path does not exist or is not a file: {url}"
+        ));
+    }
+    Ok(())
+}
+
+fn inspect_native_vlm_messages(
+    messages: &[ChatMessage],
+    allow_local_paths: bool,
+) -> Result<(bool, u64), String> {
+    let mut has_images = false;
+    let mut image_count = 0u64;
+
+    for msg in messages {
+        if let MessageContent::Parts(parts) = &msg.content {
+            for part in parts {
+                if let ContentPart::ImageUrl { image_url } = part {
+                    has_images = true;
+                    image_count += 1;
+                    validate_native_image_source(&image_url.url, allow_local_paths)?;
+                }
+            }
+        }
+    }
+
+    Ok((has_images, image_count))
+}
+
 /// Inspect VLM messages in a single pass.
 ///
 /// Returns `(has_images, image_count)` after validating image URL scheme/length.
@@ -1069,12 +1159,7 @@ fn handle_chat_completion(
         }
     };
 
-    let (has_images, image_count) = match inspect_vlm_messages(&request.messages) {
-        Ok(result) => result,
-        Err(message) => {
-            return json_error_response("400 Bad Request", "INVALID_IMAGE_URL", &message);
-        }
-    };
+    let (has_images, image_count) = count_message_images(&request.messages);
     let is_vlm = state.vlm_model.as_deref() == Some(&request.model);
 
     let status = match if is_vlm {
@@ -1090,13 +1175,28 @@ fn handle_chat_completion(
         return not_ready_error(&status);
     }
 
-    if has_images && !is_vlm {
+    let is_native_vlm = !is_vlm && status.supports_images;
+    if has_images && !is_vlm && !is_native_vlm {
         let msg = if state.vlm_model.is_some() {
             "image content requires a VLM-capable model, but requested model is not VLM"
         } else {
             "image content requires a VLM-capable model which is not configured"
         };
         return json_error_response("400 Bad Request", "VLM_NOT_CONFIGURED", msg);
+    }
+
+    if has_images {
+        let validation = if is_native_vlm {
+            inspect_native_vlm_messages(
+                &request.messages,
+                native_local_image_paths_allowed(&state.limits),
+            )
+        } else {
+            inspect_vlm_messages(&request.messages)
+        };
+        if let Err(message) = validation {
+            return json_error_response("400 Bad Request", "INVALID_IMAGE_URL", &message);
+        }
     }
 
     if has_images && image_count > state.limits.max_vlm_images as u64 {
@@ -1721,18 +1821,7 @@ fn stream_chat_completion_with_disconnect<W: Write>(
         }
     };
 
-    let (has_images, image_count) = match inspect_vlm_messages(&request.messages) {
-        Ok(result) => result,
-        Err(message) => {
-            let response = json_error_response("400 Bad Request", "INVALID_IMAGE_URL", &message);
-            return write_response(
-                writer,
-                &response.status,
-                response.content_type,
-                &response.body,
-            );
-        }
-    };
+    let (has_images, image_count) = count_message_images(&request.messages);
     let is_vlm = state.vlm_model.as_deref() == Some(&request.model);
 
     let status = if is_vlm {
@@ -1757,7 +1846,8 @@ fn stream_chat_completion_with_disconnect<W: Write>(
         );
     }
 
-    if has_images && !is_vlm {
+    let is_native_vlm = !is_vlm && status.supports_images;
+    if has_images && !is_vlm && !is_native_vlm {
         let msg = if state.vlm_model.is_some() {
             "image content requires a VLM-capable model, but requested model is not VLM"
         } else {
@@ -1770,6 +1860,26 @@ fn stream_chat_completion_with_disconnect<W: Write>(
             response.content_type,
             &response.body,
         );
+    }
+
+    if has_images {
+        let validation = if is_native_vlm {
+            inspect_native_vlm_messages(
+                &request.messages,
+                native_local_image_paths_allowed(&state.limits),
+            )
+        } else {
+            inspect_vlm_messages(&request.messages)
+        };
+        if let Err(message) = validation {
+            let response = json_error_response("400 Bad Request", "INVALID_IMAGE_URL", &message);
+            return write_response(
+                writer,
+                &response.status,
+                response.content_type,
+                &response.body,
+            );
+        }
     }
 
     if has_images && image_count > state.limits.max_vlm_images as u64 {
@@ -2557,6 +2667,8 @@ mod tests {
                     request_timeout_seconds: 300,
                     max_vlm_images: 5,
                     max_audio_bytes: crate::config::DEFAULT_MAX_AUDIO_BYTES,
+                    max_chat_body_bytes: crate::config::DEFAULT_MAX_CHAT_BODY_BYTES,
+                    allow_local_image_paths: false,
                 },
                 telemetry: crate::config::TelemetryConfig::default(),
                 admission: Arc::new(RequestAdmission::new(64, 16, Duration::from_secs(300))),
@@ -2736,6 +2848,8 @@ mod tests {
                 request_timeout_seconds: 300,
                 max_vlm_images: 5,
                 max_audio_bytes: crate::config::DEFAULT_MAX_AUDIO_BYTES,
+                max_chat_body_bytes: crate::config::DEFAULT_MAX_CHAT_BODY_BYTES,
+                allow_local_image_paths: false,
             },
             telemetry: crate::config::TelemetryConfig::default(),
             model: "test-model".to_string(),
@@ -2774,6 +2888,7 @@ mod tests {
                 model: "test-model".to_string(),
                 revision: Some("rev-1".to_string()),
                 kind: Some(ModelKind::Chat),
+                supports_images: false,
                 state: ModelState::LoadingWeights,
                 ready: false,
                 servable: false,
@@ -2815,6 +2930,8 @@ mod tests {
                     request_timeout_seconds: 300,
                     max_vlm_images: 5,
                     max_audio_bytes: crate::config::DEFAULT_MAX_AUDIO_BYTES,
+                    max_chat_body_bytes: crate::config::DEFAULT_MAX_CHAT_BODY_BYTES,
+                    allow_local_image_paths: false,
                 },
                 telemetry: crate::config::TelemetryConfig::default(),
                 admission: Arc::new(RequestAdmission::new(64, 16, Duration::from_secs(300))),
@@ -2881,6 +2998,8 @@ mod tests {
                 request_timeout_seconds: 300,
                 max_vlm_images: 5,
                 max_audio_bytes: crate::config::DEFAULT_MAX_AUDIO_BYTES,
+                max_chat_body_bytes: crate::config::DEFAULT_MAX_CHAT_BODY_BYTES,
+                allow_local_image_paths: false,
             },
             telemetry: crate::config::TelemetryConfig::default(),
             admission: Arc::new(RequestAdmission::new(0, 1, Duration::from_secs(300))),
@@ -3100,6 +3219,8 @@ mod tests {
                 request_timeout_seconds: 300,
                 max_vlm_images: 5,
                 max_audio_bytes: crate::config::DEFAULT_MAX_AUDIO_BYTES,
+                max_chat_body_bytes: crate::config::DEFAULT_MAX_CHAT_BODY_BYTES,
+                allow_local_image_paths: false,
             },
             telemetry: crate::config::TelemetryConfig::default(),
             admission: Arc::new(RequestAdmission::new(64, 16, Duration::from_secs(300))),
@@ -3478,6 +3599,8 @@ mod tests {
                 request_timeout_seconds: 300,
                 max_vlm_images: 5,
                 max_audio_bytes: crate::config::DEFAULT_MAX_AUDIO_BYTES,
+                max_chat_body_bytes: crate::config::DEFAULT_MAX_CHAT_BODY_BYTES,
+                allow_local_image_paths: false,
             },
             telemetry: crate::config::TelemetryConfig::default(),
             admission: Arc::new(RequestAdmission::new(64, 16, Duration::from_secs(300))),
@@ -3525,6 +3648,8 @@ mod tests {
                 request_timeout_seconds: 300,
                 max_vlm_images: 5,
                 max_audio_bytes: crate::config::DEFAULT_MAX_AUDIO_BYTES,
+                max_chat_body_bytes: crate::config::DEFAULT_MAX_CHAT_BODY_BYTES,
+                allow_local_image_paths: false,
             },
             telemetry: crate::config::TelemetryConfig::default(),
             admission: Arc::new(RequestAdmission::new(64, 16, Duration::from_secs(300))),
@@ -3564,6 +3689,8 @@ mod tests {
                 request_timeout_seconds: 300,
                 max_vlm_images: 5,
                 max_audio_bytes: crate::config::DEFAULT_MAX_AUDIO_BYTES,
+                max_chat_body_bytes: crate::config::DEFAULT_MAX_CHAT_BODY_BYTES,
+                allow_local_image_paths: false,
             },
             telemetry: crate::config::TelemetryConfig::default(),
             admission: Arc::new(RequestAdmission::new(64, 16, Duration::from_secs(300))),
@@ -3602,6 +3729,8 @@ mod tests {
                 request_timeout_seconds: 300,
                 max_vlm_images: 5,
                 max_audio_bytes: crate::config::DEFAULT_MAX_AUDIO_BYTES,
+                max_chat_body_bytes: crate::config::DEFAULT_MAX_CHAT_BODY_BYTES,
+                allow_local_image_paths: false,
             },
             telemetry: crate::config::TelemetryConfig::default(),
             admission: Arc::new(RequestAdmission::new(64, 16, Duration::from_secs(300))),
@@ -3649,6 +3778,8 @@ mod tests {
                 request_timeout_seconds: 300,
                 max_vlm_images: 5,
                 max_audio_bytes: crate::config::DEFAULT_MAX_AUDIO_BYTES,
+                max_chat_body_bytes: crate::config::DEFAULT_MAX_CHAT_BODY_BYTES,
+                allow_local_image_paths: false,
             },
             telemetry: crate::config::TelemetryConfig::default(),
             admission: Arc::new(RequestAdmission::new(64, 16, Duration::from_secs(300))),
@@ -3733,6 +3864,8 @@ mod tests {
                 request_timeout_seconds: 300,
                 max_vlm_images: 5,
                 max_audio_bytes: crate::config::DEFAULT_MAX_AUDIO_BYTES,
+                max_chat_body_bytes: crate::config::DEFAULT_MAX_CHAT_BODY_BYTES,
+                allow_local_image_paths: false,
             },
             telemetry: crate::config::TelemetryConfig::default(),
             admission: Arc::new(RequestAdmission::new(64, 16, Duration::from_secs(300))),
@@ -3801,6 +3934,8 @@ mod tests {
                 request_timeout_seconds: 300,
                 max_vlm_images: 5,
                 max_audio_bytes: crate::config::DEFAULT_MAX_AUDIO_BYTES,
+                max_chat_body_bytes: crate::config::DEFAULT_MAX_CHAT_BODY_BYTES,
+                allow_local_image_paths: false,
             },
             telemetry: crate::config::TelemetryConfig::default(),
             admission: Arc::new(RequestAdmission::new(64, 16, Duration::from_secs(300))),
@@ -3848,6 +3983,8 @@ mod tests {
                 request_timeout_seconds: 300,
                 max_vlm_images: 5,
                 max_audio_bytes: crate::config::DEFAULT_MAX_AUDIO_BYTES,
+                max_chat_body_bytes: crate::config::DEFAULT_MAX_CHAT_BODY_BYTES,
+                allow_local_image_paths: false,
             },
             telemetry: crate::config::TelemetryConfig::default(),
             admission: Arc::new(RequestAdmission::new(64, 16, Duration::from_secs(300))),
@@ -4084,6 +4221,8 @@ mod tests {
                 request_timeout_seconds: 300,
                 max_vlm_images: 5,
                 max_audio_bytes: crate::config::DEFAULT_MAX_AUDIO_BYTES,
+                max_chat_body_bytes: crate::config::DEFAULT_MAX_CHAT_BODY_BYTES,
+                allow_local_image_paths: false,
             },
             telemetry: crate::config::TelemetryConfig::default(),
             admission: Arc::new(RequestAdmission::new(64, 16, Duration::from_secs(300))),
@@ -4255,6 +4394,8 @@ mod tests {
                 request_timeout_seconds: 300,
                 max_vlm_images: 5,
                 max_audio_bytes: crate::config::DEFAULT_MAX_AUDIO_BYTES,
+                max_chat_body_bytes: crate::config::DEFAULT_MAX_CHAT_BODY_BYTES,
+                allow_local_image_paths: false,
             },
             telemetry: crate::config::TelemetryConfig::default(),
             admission: Arc::new(RequestAdmission::new(64, 16, Duration::from_secs(300))),
@@ -4325,6 +4466,8 @@ mod tests {
                 request_timeout_seconds: 300,
                 max_vlm_images: 5,
                 max_audio_bytes: crate::config::DEFAULT_MAX_AUDIO_BYTES,
+                max_chat_body_bytes: crate::config::DEFAULT_MAX_CHAT_BODY_BYTES,
+                allow_local_image_paths: false,
             },
             telemetry: crate::config::TelemetryConfig::default(),
             admission: Arc::new(RequestAdmission::new(64, 16, Duration::from_secs(300))),
@@ -4377,6 +4520,8 @@ mod tests {
                 request_timeout_seconds: 300,
                 max_vlm_images: 3,
                 max_audio_bytes: crate::config::DEFAULT_MAX_AUDIO_BYTES,
+                max_chat_body_bytes: crate::config::DEFAULT_MAX_CHAT_BODY_BYTES,
+                allow_local_image_paths: false,
             },
             telemetry: crate::config::TelemetryConfig::default(),
             admission: Arc::new(RequestAdmission::new(64, 16, Duration::from_secs(300))),
@@ -4443,6 +4588,8 @@ mod tests {
                 request_timeout_seconds: 300,
                 max_vlm_images: 3,
                 max_audio_bytes: crate::config::DEFAULT_MAX_AUDIO_BYTES,
+                max_chat_body_bytes: crate::config::DEFAULT_MAX_CHAT_BODY_BYTES,
+                allow_local_image_paths: false,
             },
             telemetry: crate::config::TelemetryConfig::default(),
             admission: Arc::new(RequestAdmission::new(64, 16, Duration::from_secs(300))),
@@ -4496,6 +4643,8 @@ mod tests {
                 request_timeout_seconds: 300,
                 max_vlm_images: 2,
                 max_audio_bytes: crate::config::DEFAULT_MAX_AUDIO_BYTES,
+                max_chat_body_bytes: crate::config::DEFAULT_MAX_CHAT_BODY_BYTES,
+                allow_local_image_paths: false,
             },
             telemetry: crate::config::TelemetryConfig::default(),
             admission: Arc::new(RequestAdmission::new(64, 16, Duration::from_secs(300))),
@@ -4554,6 +4703,8 @@ mod tests {
                 request_timeout_seconds: 300,
                 max_vlm_images: 3,
                 max_audio_bytes: crate::config::DEFAULT_MAX_AUDIO_BYTES,
+                max_chat_body_bytes: crate::config::DEFAULT_MAX_CHAT_BODY_BYTES,
+                allow_local_image_paths: false,
             },
             telemetry: crate::config::TelemetryConfig::default(),
             admission: Arc::new(RequestAdmission::new(64, 16, Duration::from_secs(300))),
@@ -4622,6 +4773,8 @@ mod tests {
                 request_timeout_seconds: 300,
                 max_vlm_images: 0,
                 max_audio_bytes: crate::config::DEFAULT_MAX_AUDIO_BYTES,
+                max_chat_body_bytes: crate::config::DEFAULT_MAX_CHAT_BODY_BYTES,
+                allow_local_image_paths: false,
             },
             telemetry: crate::config::TelemetryConfig::default(),
             admission: Arc::new(RequestAdmission::new(64, 16, Duration::from_secs(300))),
@@ -4709,6 +4862,8 @@ mod tests {
                 request_timeout_seconds: 300,
                 max_vlm_images: 5,
                 max_audio_bytes: crate::config::DEFAULT_MAX_AUDIO_BYTES,
+                max_chat_body_bytes: crate::config::DEFAULT_MAX_CHAT_BODY_BYTES,
+                allow_local_image_paths: false,
             },
             telemetry: crate::config::TelemetryConfig::default(),
             admission: Arc::new(RequestAdmission::new(64, 16, Duration::from_secs(300))),
@@ -4761,6 +4916,8 @@ mod tests {
                 request_timeout_seconds: 300,
                 max_vlm_images: 5,
                 max_audio_bytes: crate::config::DEFAULT_MAX_AUDIO_BYTES,
+                max_chat_body_bytes: crate::config::DEFAULT_MAX_CHAT_BODY_BYTES,
+                allow_local_image_paths: false,
             },
             telemetry: crate::config::TelemetryConfig::default(),
             admission: Arc::new(RequestAdmission::new(64, 16, Duration::from_secs(300))),
@@ -5872,5 +6029,143 @@ mod tests {
 
         assert!(response.starts_with("HTTP/1.1 413"), "{response:?}");
         assert!(response.contains("REQUEST_TOO_LARGE"));
+    }
+
+    fn native_vlm_state(allow_local_image_paths: bool) -> AppState {
+        let service = Arc::new(FakeService {
+            response: Mutex::new(Some(ChatCompletionResponse {
+                request_id: "req-native-vlm".to_string(),
+                model: "test-model".to_string(),
+                text: "native vlm reply".to_string(),
+                finish_reason: "stop".to_string(),
+                prompt_tokens: 16,
+                completion_tokens: 4,
+                ..Default::default()
+            })),
+        });
+        let runtime = RuntimeState::new("test-model");
+        let mut status = ModelStatus::new("test-model");
+        status.kind = Some(ModelKind::Chat);
+        status.supports_images = true;
+        status.set_state(ModelState::Ready);
+        runtime.set_status(status).unwrap();
+        let limits = crate::config::RequestLimits {
+            allow_local_image_paths,
+            ..Default::default()
+        };
+        AppState {
+            runtime,
+            generation: GenerationConfig {
+                temperature: 0.7,
+                top_p: 0.9,
+                max_tokens: 32,
+            },
+            limits,
+            telemetry: crate::config::TelemetryConfig::default(),
+            admission: Arc::new(RequestAdmission::new(64, 16, Duration::from_secs(300))),
+            model: "test-model".to_string(),
+            vlm_model: None,
+            transcription_model: None,
+            test_backend: Some(service),
+        }
+    }
+
+    #[test]
+    fn native_vlm_accepts_large_base64_data_uri() {
+        let state = native_vlm_state(false);
+        let large_b64 = "A".repeat(8192);
+        let body = serde_json::to_vec(&json!({
+            "model": "test-model",
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": "describe"},
+                        {"type": "image_url", "image_url": {"url": format!("data:image/png;base64,{large_b64}")}}
+                    ]
+                }
+            ],
+            "max_tokens": 16
+        }))
+        .unwrap();
+
+        let response =
+            response_for_request("POST /v1/chat/completions HTTP/1.1\r\n", &body, &state);
+        assert_eq!(response.status, "200 OK", "{}", response.body);
+        assert!(response.body.contains("native vlm reply"));
+    }
+
+    #[test]
+    fn native_vlm_rejects_remote_https_url_and_unopted_local_path() {
+        let state = native_vlm_state(false);
+        let remote_body = serde_json::to_vec(&json!({
+            "model": "test-model",
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "image_url", "image_url": {"url": "https://example.com/screen.png"}}
+                    ]
+                }
+            ],
+            "max_tokens": 16
+        }))
+        .unwrap();
+        let remote_response = response_for_request(
+            "POST /v1/chat/completions HTTP/1.1\r\n",
+            &remote_body,
+            &state,
+        );
+        assert_eq!(remote_response.status, "400 Bad Request");
+        assert!(remote_response.body.contains("\"INVALID_IMAGE_URL\""));
+
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!("native_vlm_optin_{unique}.ppm"));
+        std::fs::write(&path, "P3\n1 1\n255\n255 0 0\n").unwrap();
+        let local_body = serde_json::to_vec(&json!({
+            "model": "test-model",
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "image_url", "image_url": {"url": path.to_string_lossy()}}
+                    ]
+                }
+            ],
+            "max_tokens": 16
+        }))
+        .unwrap();
+        let denied = response_for_request(
+            "POST /v1/chat/completions HTTP/1.1\r\n",
+            &local_body,
+            &state,
+        );
+        assert_eq!(denied.status, "400 Bad Request");
+        assert!(denied.body.contains("\"INVALID_IMAGE_URL\""));
+
+        let opt_in_state = native_vlm_state(true);
+        let allowed = response_for_request(
+            "POST /v1/chat/completions HTTP/1.1\r\n",
+            &local_body,
+            &opt_in_state,
+        );
+        assert_eq!(allowed.status, "200 OK", "{}", allowed.body);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn chat_completion_enforces_max_chat_body_bytes() {
+        let limits = crate::config::RequestLimits {
+            max_chat_body_bytes: 128,
+            ..Default::default()
+        };
+        let oversized =
+            oversized_upload_response(None, Some(limits.max_chat_body_bytes), 256, &limits);
+        let response = oversized.expect("oversized chat body should be rejected");
+        assert_eq!(response.status, "413 Payload Too Large");
+        assert!(response.body.contains("REQUEST_TOO_LARGE"));
     }
 }

@@ -102,6 +102,38 @@ class HybridLayerAttentionContext(LayerAttentionContext, Protocol):
         """Return a ``(batch, seq_len)`` real-token mask, ``None`` if unpadded."""
 
 
+@dataclass
+class MultimodalState:
+    """Mutable per-request vision encoding state cleared once prefill finishes."""
+
+    encoded_image_features: mx.array | None = None
+    encoded_deepstack: tuple[mx.array, ...] | None = None
+    vision_encode_ms: int = 0
+    multimodal_merge_ms: int = 0
+    vision_cache_hits: int = 0
+    vision_cache_misses: int = 0
+    extra: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class MultimodalPrompt:
+    """Per-request multimodal tensors and position metadata."""
+
+    pixel_values: Any | None
+    image_grid_thw: mx.array | None
+    image_digests: tuple[str, ...]
+    image_grids: tuple[tuple[int, ...], ...]
+    image_token_counts: tuple[int, ...]
+    visual_token_indices: tuple[int, ...]
+    prompt_length: int
+    mrope_positions: mx.array | None = None
+    rope_delta: int = 0
+    image_decode_ms: int = 0
+    image_preprocess_ms: int = 0
+    extra: dict[str, Any] = field(default_factory=dict)
+    state: MultimodalState = field(default_factory=MultimodalState)
+
+
 @dataclass(frozen=True)
 class ForwardBatch:
     """Model-facing metadata for one physical tensor invocation."""
@@ -116,6 +148,12 @@ class ForwardBatch:
     device_idle: bool = False
     """Whether the device waits for this step, so that a model may launch the
     first layers while it still builds the others."""
+    multimodal: tuple[MultimodalPrompt | None, ...] | None = None
+    """Per-row multimodal payloads when any row in the step carries images."""
+    rope_deltas: tuple[int, ...] | None = None
+    """Per-row scalar M-RoPE position deltas applied during decode."""
+    chunk_starts: tuple[int, ...] | None = None
+    """Per-row prompt start indices for slicing multimodal chunks."""
 
 
 def select_logits_positions(hidden: mx.array, forward_batch: ForwardBatch) -> mx.array:
@@ -176,6 +214,10 @@ class ExecutionRequest:
     sampling: SamplingParams = SamplingParams()
     draft_tokens: int = 0
     """Tokens a drafter proposes after ``token_ids`` for this step to verify."""
+    multimodal: MultimodalPrompt | None = None
+    """Optional multimodal payload attached during prefill."""
+    rope_delta: int = 0
+    """Scalar M-RoPE decode offset for multimodal requests."""
 
 
 @dataclass(frozen=True)
@@ -365,6 +407,8 @@ class SchedulableRequest:
     enqueued_at: float
     max_tokens: int = 0
     priority: int = 0
+    prefix_key_tokens: tuple[int, ...] | None = None
+    multimodal: MultimodalPrompt | None = None
 
 
 SchedulerEventKind = Literal[
