@@ -1,0 +1,119 @@
+runtime_config path=/Users/huydinhtrong/Desktop/project/mlx-server-runtime/benchmarks/results/image-generation-baseline-383393b/runtime-00.toml
+server host=127.0.0.1 port=63918
+worker python=/Users/huydinhtrong/Library/Application Support/mlx-air/environments/benchmark/0.7.0/1f63bb01ce54f83282e773b655df3f1b1d4e9b08c1b5d272882e15bb90f798a4/bin/python3 module=mlx_worker.main backend=native-mlx model=mflux-community/flux2-klein-4b-mflux-q4 drafter=<none> vlm_model=<none> transcription_model=<none> ipc_path=/tmp/mlx-air-501/benchmark-8662-e30b09935ed8.sock
+tool_calling parser=auto
+generation temperature=0 top_p=1 max_tokens=16
+limits max_pending_requests=8 max_active_requests=1 max_prompt_tokens=768 max_completion_tokens=16 max_total_tokens_per_request=65536 request_timeout_seconds=300 max_vlm_images=5 max_audio_bytes=26214400 max_chat_body_bytes=33554432 allow_local_image_paths=false
+memory utilization=0.5 kv_cache_bytes=<derived> max_total_tokens_explicit=false
+telemetry enable_prometheus=true metrics_path=/metrics
+model_state_transition model=mflux-community/flux2-klein-4b-mflux-q4 from=NotLoaded to=LoadingWeights
+model_load_progress model=mflux-community/flux2-klein-4b-mflux-q4 phase=loading_weights downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=mflux-community/flux2-klein-4b-mflux-q4 from=LoadingWeights to=WarmingUp
+model_load_progress model=mflux-community/flux2-klein-4b-mflux-q4 phase=warming_up downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=mflux-community/flux2-klein-4b-mflux-q4 from=WarmingUp to=Ready
+MLX Air is ready at http://127.0.0.1:63918
+{"request_id":"image-1","model":"mflux-community/flux2-klein-4b-mflux-q4","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":25699,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"image-2","model":"mflux-community/flux2-klein-4b-mflux-q4","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":57552,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"image-3","model":"mflux-community/flux2-klein-4b-mflux-q4","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":25339,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"image-4","model":"mflux-community/flux2-klein-4b-mflux-q4","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":25315,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"image-5","model":"mflux-community/flux2-klein-4b-mflux-q4","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":25296,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"image-6","model":"mflux-community/flux2-klein-4b-mflux-q4","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":25308,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"image-7","model":"mflux-community/flux2-klein-4b-mflux-q4","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":58641,"completion_tokens":0,"finish_reason":"stop","cancelled":true,"error":null}
+runtime_config path=/Users/huydinhtrong/Desktop/project/mlx-server-runtime/benchmarks/results/image-generation-baseline-383393b/runtime-01.toml
+server host=127.0.0.1 port=49318
+worker python=/Users/huydinhtrong/Library/Application Support/mlx-air/environments/benchmark/0.7.0/1f63bb01ce54f83282e773b655df3f1b1d4e9b08c1b5d272882e15bb90f798a4/bin/python3 module=mlx_worker.main backend=native-mlx model=mflux-community/flux2-klein-4b-mflux-q4 drafter=<none> vlm_model=<none> transcription_model=<none> ipc_path=/tmp/mlx-air-501/benchmark-13864-e30b09935ed8.sock
+tool_calling parser=auto
+generation temperature=0 top_p=1 max_tokens=16
+limits max_pending_requests=8 max_active_requests=1 max_prompt_tokens=768 max_completion_tokens=16 max_total_tokens_per_request=65536 request_timeout_seconds=300 max_vlm_images=5 max_audio_bytes=26214400 max_chat_body_bytes=33554432 allow_local_image_paths=false
+memory utilization=0.5 kv_cache_bytes=<derived> max_total_tokens_explicit=false
+telemetry enable_prometheus=true metrics_path=/metrics
+model_state_transition model=mflux-community/flux2-klein-4b-mflux-q4 from=NotLoaded to=LoadingWeights
+model_load_progress model=mflux-community/flux2-klein-4b-mflux-q4 phase=loading_weights downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=mflux-community/flux2-klein-4b-mflux-q4 from=LoadingWeights to=WarmingUp
+model_load_progress model=mflux-community/flux2-klein-4b-mflux-q4 phase=warming_up downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=mflux-community/flux2-klein-4b-mflux-q4 from=WarmingUp to=Ready
+MLX Air is ready at http://127.0.0.1:49318
+{"request_id":"image-1","model":"mflux-community/flux2-klein-4b-mflux-q4","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":58539,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"image-2","model":"mflux-community/flux2-klein-4b-mflux-q4","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":59374,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"image-3","model":"mflux-community/flux2-klein-4b-mflux-q4","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":58732,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"image-4","model":"mflux-community/flux2-klein-4b-mflux-q4","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":59390,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"image-5","model":"mflux-community/flux2-klein-4b-mflux-q4","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":61290,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+runtime_config path=/Users/huydinhtrong/Desktop/project/mlx-server-runtime/benchmarks/results/image-generation-baseline-383393b/runtime-02.toml
+server host=127.0.0.1 port=49628
+worker python=/Users/huydinhtrong/Library/Application Support/mlx-air/environments/benchmark/0.7.0/1f63bb01ce54f83282e773b655df3f1b1d4e9b08c1b5d272882e15bb90f798a4/bin/python3 module=mlx_worker.main backend=native-mlx model=mflux-community/z-image-turbo-mflux-q4 drafter=<none> vlm_model=<none> transcription_model=<none> ipc_path=/tmp/mlx-air-501/benchmark-13864-e30b09935ed8.sock
+tool_calling parser=auto
+generation temperature=0 top_p=1 max_tokens=16
+limits max_pending_requests=8 max_active_requests=1 max_prompt_tokens=768 max_completion_tokens=16 max_total_tokens_per_request=65536 request_timeout_seconds=300 max_vlm_images=5 max_audio_bytes=26214400 max_chat_body_bytes=33554432 allow_local_image_paths=false
+memory utilization=0.5 kv_cache_bytes=<derived> max_total_tokens_explicit=false
+telemetry enable_prometheus=true metrics_path=/metrics
+model_state_transition model=mflux-community/z-image-turbo-mflux-q4 from=NotLoaded to=LoadingWeights
+model_load_progress model=mflux-community/z-image-turbo-mflux-q4 phase=loading_weights downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=mflux-community/z-image-turbo-mflux-q4 from=LoadingWeights to=WarmingUp
+model_load_progress model=mflux-community/z-image-turbo-mflux-q4 phase=warming_up downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=mflux-community/z-image-turbo-mflux-q4 from=WarmingUp to=Ready
+MLX Air is ready at http://127.0.0.1:49628
+{"request_id":"image-1","model":"mflux-community/z-image-turbo-mflux-q4","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":91521,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"image-2","model":"mflux-community/z-image-turbo-mflux-q4","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":94162,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"image-3","model":"mflux-community/z-image-turbo-mflux-q4","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":11754,"completion_tokens":0,"finish_reason":null,"cancelled":true,"error":"protocol error: image generation was cancelled"}
+runtime_config path=/Users/huydinhtrong/Desktop/project/mlx-server-runtime/benchmarks/results/image-generation-baseline-383393b/runtime-03.toml
+server host=127.0.0.1 port=49858
+worker python=/Users/huydinhtrong/Library/Application Support/mlx-air/environments/benchmark/0.7.0/1f63bb01ce54f83282e773b655df3f1b1d4e9b08c1b5d272882e15bb90f798a4/bin/python3 module=mlx_worker.main backend=native-mlx model=mflux-community/z-image-turbo-mflux-q4 drafter=<none> vlm_model=<none> transcription_model=<none> ipc_path=/tmp/mlx-air-501/benchmark-15443-e30b09935ed8.sock
+tool_calling parser=auto
+generation temperature=0 top_p=1 max_tokens=16
+limits max_pending_requests=8 max_active_requests=1 max_prompt_tokens=768 max_completion_tokens=16 max_total_tokens_per_request=65536 request_timeout_seconds=300 max_vlm_images=5 max_audio_bytes=26214400 max_chat_body_bytes=33554432 allow_local_image_paths=false
+memory utilization=0.5 kv_cache_bytes=<derived> max_total_tokens_explicit=false
+telemetry enable_prometheus=true metrics_path=/metrics
+model_state_transition model=mflux-community/z-image-turbo-mflux-q4 from=NotLoaded to=LoadingWeights
+model_load_progress model=mflux-community/z-image-turbo-mflux-q4 phase=loading_weights downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=mflux-community/z-image-turbo-mflux-q4 from=LoadingWeights to=WarmingUp
+model_load_progress model=mflux-community/z-image-turbo-mflux-q4 phase=warming_up downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=mflux-community/z-image-turbo-mflux-q4 from=WarmingUp to=Ready
+MLX Air is ready at http://127.0.0.1:49858
+{"request_id":"image-1","model":"mflux-community/z-image-turbo-mflux-q4","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":90163,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"image-2","model":"mflux-community/z-image-turbo-mflux-q4","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":90116,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"image-3","model":"mflux-community/z-image-turbo-mflux-q4","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":95473,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"image-4","model":"mflux-community/z-image-turbo-mflux-q4","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":94918,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"image-5","model":"mflux-community/z-image-turbo-mflux-q4","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":93029,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+runtime_config path=/Users/huydinhtrong/Desktop/project/mlx-server-runtime/benchmarks/results/image-generation-baseline-383393b/runtime-04.toml
+server host=127.0.0.1 port=50447
+worker python=/Users/huydinhtrong/Library/Application Support/mlx-air/environments/benchmark/0.7.0/1f63bb01ce54f83282e773b655df3f1b1d4e9b08c1b5d272882e15bb90f798a4/bin/python3 module=mlx_worker.main backend=native-mlx model=mflux-community/flux2-klein-4b-mflux-q4 drafter=<none> vlm_model=<none> transcription_model=<none> ipc_path=/tmp/mlx-air-501/benchmark-15443-e30b09935ed8.sock
+tool_calling parser=auto
+generation temperature=0 top_p=1 max_tokens=16
+limits max_pending_requests=8 max_active_requests=1 max_prompt_tokens=768 max_completion_tokens=16 max_total_tokens_per_request=65536 request_timeout_seconds=300 max_vlm_images=5 max_audio_bytes=26214400 max_chat_body_bytes=33554432 allow_local_image_paths=false
+memory utilization=0.5 kv_cache_bytes=<derived> max_total_tokens_explicit=false
+telemetry enable_prometheus=true metrics_path=/metrics
+model_state_transition model=mflux-community/flux2-klein-4b-mflux-q4 from=NotLoaded to=LoadingWeights
+model_load_progress model=mflux-community/flux2-klein-4b-mflux-q4 phase=loading_weights downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=mflux-community/flux2-klein-4b-mflux-q4 from=LoadingWeights to=WarmingUp
+model_load_progress model=mflux-community/flux2-klein-4b-mflux-q4 phase=warming_up downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=mflux-community/flux2-klein-4b-mflux-q4 from=WarmingUp to=Ready
+MLX Air is ready at http://127.0.0.1:50447
+{"request_id":"image-1","model":"mflux-community/flux2-klein-4b-mflux-q4","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":25911,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"image-2","model":"mflux-community/flux2-klein-4b-mflux-q4","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":60502,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"image-3","model":"mflux-community/flux2-klein-4b-mflux-q4","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":26788,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"image-4","model":"mflux-community/flux2-klein-4b-mflux-q4","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":26935,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"image-5","model":"mflux-community/flux2-klein-4b-mflux-q4","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":26931,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"image-6","model":"mflux-community/flux2-klein-4b-mflux-q4","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":26969,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"image-7","model":"mflux-community/flux2-klein-4b-mflux-q4","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":61501,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"image-8","model":"mflux-community/flux2-klein-4b-mflux-q4","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":61554,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"image-9","model":"mflux-community/flux2-klein-4b-mflux-q4","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":61487,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"image-10","model":"mflux-community/flux2-klein-4b-mflux-q4","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":61448,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+runtime_config path=/Users/huydinhtrong/Desktop/project/mlx-server-runtime/benchmarks/results/image-generation-baseline-383393b/runtime-05.toml
+server host=127.0.0.1 port=50870
+worker python=/Users/huydinhtrong/Library/Application Support/mlx-air/environments/benchmark/0.7.0/1f63bb01ce54f83282e773b655df3f1b1d4e9b08c1b5d272882e15bb90f798a4/bin/python3 module=mlx_worker.main backend=native-mlx model=mflux-community/z-image-turbo-mflux-q4 drafter=<none> vlm_model=<none> transcription_model=<none> ipc_path=/tmp/mlx-air-501/benchmark-15443-e30b09935ed8.sock
+tool_calling parser=auto
+generation temperature=0 top_p=1 max_tokens=16
+limits max_pending_requests=8 max_active_requests=1 max_prompt_tokens=768 max_completion_tokens=16 max_total_tokens_per_request=65536 request_timeout_seconds=300 max_vlm_images=5 max_audio_bytes=26214400 max_chat_body_bytes=33554432 allow_local_image_paths=false
+memory utilization=0.5 kv_cache_bytes=<derived> max_total_tokens_explicit=false
+telemetry enable_prometheus=true metrics_path=/metrics
+model_state_transition model=mflux-community/z-image-turbo-mflux-q4 from=NotLoaded to=LoadingWeights
+model_load_progress model=mflux-community/z-image-turbo-mflux-q4 phase=loading_weights downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=mflux-community/z-image-turbo-mflux-q4 from=LoadingWeights to=WarmingUp
+model_load_progress model=mflux-community/z-image-turbo-mflux-q4 phase=warming_up downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=mflux-community/z-image-turbo-mflux-q4 from=WarmingUp to=Ready
+MLX Air is ready at http://127.0.0.1:50870
+{"request_id":"image-1","model":"mflux-community/z-image-turbo-mflux-q4","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":91436,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"image-2","model":"mflux-community/z-image-turbo-mflux-q4","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":93018,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"image-3","model":"mflux-community/z-image-turbo-mflux-q4","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":93157,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"image-4","model":"mflux-community/z-image-turbo-mflux-q4","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":92765,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"image-5","model":"mflux-community/z-image-turbo-mflux-q4","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":93018,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}

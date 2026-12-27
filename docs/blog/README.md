@@ -317,11 +317,23 @@ shape.
 
 ---
 
+**Dec 27, 2026 · 9 min read**
+
+### [Drawing Images on a Mac: Where 26 Seconds and 12.7 GiB Go](2026-12-27-accelerating-flux2-klein-and-zimage-on-apple-silicon-metal.md)
+
+FLUX.2-klein's weights take 3.75 GiB, but a 1024×1024 image needed 12.7 GiB. The
+extra memory was the Winograd copy inside the decoder's convolutions; running them
+in bands of rows cut the peak to 5.5 GiB without changing quality. Also why the
+transformer has little speed left to gain, why parity has to be judged in
+`float32`, and the numbers behind rejecting tiling and 8-bit attention.
+
+---
+
 ## Reading paths
 
 - **New to LLM inference:** 2, 5, 3, 6, 8, 11, 18.
-- **Apple Silicon and MLX specifics:** 3, 4, 6, 9, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27.
-- **Running or operating MLX Air:** 1, 10, 11, 18, 23, 24, 25, 26, 27.
+- **Apple Silicon and MLX specifics:** 3, 4, 6, 9, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28.
+- **Running or operating MLX Air:** 1, 10, 11, 18, 23, 24, 25, 26, 27, 28.
 
 ## Writing a post
 
