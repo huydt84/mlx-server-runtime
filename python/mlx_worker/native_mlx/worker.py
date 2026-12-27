@@ -361,7 +361,8 @@ def _prefill_schedule(
 
     A family that rereads the cached prompt on every prefill step runs one
     prompt at a time, with twice the configured chunk while others decode and
-    the whole step's token budget while none do.
+    twice the step token budget while none do, relying on sliced attention to
+    keep temporary memory bounded.
     """
 
     chunk = memory.prefill_tokens // memory.prefill_rows
@@ -369,7 +370,7 @@ def _prefill_schedule(
         return {
             "prefill_batch_size": 1,
             "prefill_step_size": chunk * _REREADING_PREFILL_CHUNKS,
-            "idle_prefill_tokens": memory.prefill_tokens,
+            "idle_prefill_tokens": memory.prefill_tokens * _REREADING_PREFILL_CHUNKS,
         }
     return {
         "prefill_batch_size": memory.prefill_rows,

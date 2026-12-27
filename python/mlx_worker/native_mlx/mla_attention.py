@@ -13,6 +13,11 @@ import mlx.core as mx
 from ..native_backend_ids import DEFAULT_NATIVE_EXECUTION_BACKEND
 from .attention import AttentionBackendCapabilities, _step_attention_mask
 from .cache import BatchCacheReservation
+from .flash_mla_prefill import (
+    flash_mla_sliced_prefill_attention,
+    mla_prefill_k_slice_from_env,
+    supports_flash_mla_prefill,
+)
 from .interfaces import ForwardMode
 from .mla_cache import MlaBatchReservation, MlaPagedKVCacheBackend
 from .paged_mla_decode import heads_per_group, paged_mla_decode_attention
@@ -116,17 +121,16 @@ class MlaPagedLayerAttentionContext:
         else:
             dense_latent = self.reservation.gather_dense_latent(latent_cache)
 
-        if None not in self.step_masks:
-            self.step_masks[None] = _step_attention_mask(
-                self.reservation.cache_lengths,
-                self.reservation.token_lengths,
-                seq_len,
-                int(dense_latent.shape[1]),
-                window_size=None,
-            )
-
         if use_absorbed:
             assert w_uk is not None and w_uv is not None
+            if None not in self.step_masks:
+                self.step_masks[None] = _step_attention_mask(
+                    self.reservation.cache_lengths,
+                    self.reservation.token_lengths,
+                    seq_len,
+                    int(dense_latent.shape[1]),
+                    window_size=None,
+                )
             q_absorbed = mx.matmul(q_nope, w_uk[None, :, :, :])
             q_full = mx.concatenate([q_absorbed, q_pe], axis=-1)
             k_full = dense_latent[:, None, :, :]
@@ -139,7 +143,30 @@ class MlaPagedLayerAttentionContext:
                 mask=self.step_masks[None],
             )
             output = mx.matmul(attn_latent, w_uv[None, :, :, :])
+        elif self._uses_flash_prefill(q_nope, q_pe, dense_latent, w_uv):
+            output = flash_mla_sliced_prefill_attention(
+                q_nope,
+                q_pe,
+                dense_latent,
+                kv_lora_rank=kv_lora_rank,
+                expand_kv=expand_kv,
+                w_uk=w_uk,
+                w_uv=w_uv,
+                cache_lengths=self.reservation.cache_lengths,
+                total_lengths=self.reservation.total_lengths,
+                scale=scale,
+                causal=(mask == "causal"),
+                k_slice=self.attention_backend.prefill_k_slice,
+            )
         else:
+            if None not in self.step_masks:
+                self.step_masks[None] = _step_attention_mask(
+                    self.reservation.cache_lengths,
+                    self.reservation.token_lengths,
+                    seq_len,
+                    int(dense_latent.shape[1]),
+                    window_size=None,
+                )
             full_latent = dense_latent[..., :kv_lora_rank]
             full_k_pe = dense_latent[..., kv_lora_rank:][:, None, :, :]
             k_nope, values = expand_kv(full_latent)
@@ -163,6 +190,20 @@ class MlaPagedLayerAttentionContext:
             )
         self._record(started)
         return output
+
+    def _uses_flash_prefill(
+        self,
+        q_nope: mx.array,
+        q_pe: mx.array,
+        dense_latent: mx.array,
+        w_uv: mx.array | None,
+    ) -> bool:
+        if dense_latent.dtype != q_nope.dtype or q_pe.dtype != q_nope.dtype:
+            return False
+        nope_dim = int(q_nope.shape[-1])
+        rope_dim = int(q_pe.shape[-1])
+        val_dim = int(w_uv.shape[-1]) if w_uv is not None else nope_dim
+        return supports_flash_mla_prefill(nope_dim, rope_dim, val_dim, q_nope.dtype)
 
     def _reads_pool_directly(self, q_nope: mx.array, value_dim: int) -> bool:
         _, num_heads, seq_len, _ = (int(size) for size in q_nope.shape)
@@ -216,6 +257,7 @@ class MlaPagedMetalAttentionBackend:
         consumes_page_tables_directly=True,
     )
     absorb_crossover: int = field(default_factory=_mla_absorb_crossover_from_env)
+    prefill_k_slice: int = field(default_factory=mla_prefill_k_slice_from_env)
     _attention_time_ms: int = field(default=0, init=False)
     _dispatch_counts: dict[str, int] = field(
         default_factory=lambda: {"prefill": 0, "decode": 0, "mixed": 0},

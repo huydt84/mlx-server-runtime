@@ -103,6 +103,12 @@ class MlaBatchReservation:
 
         return self._max_total_length
 
+    @property
+    def total_lengths(self) -> tuple[int, ...]:
+        """Return each row's total token length including this step."""
+
+        return self._total_lengths
+
     def page_table_inputs(self) -> tuple[mx.array, mx.array]:
         """Return ``(block_tables, total_lengths)`` arrays cached for this step."""
 

@@ -21,6 +21,11 @@ from mlx_worker.native_mlx.execution_backends import (
     DEFAULT_NATIVE_EXECUTION_BACKEND,
     build_native_execution_backend,
 )
+from mlx_worker.native_mlx.flash_mla_prefill import (
+    flash_mla_prefill_attention,
+    flash_mla_sliced_prefill_attention,
+    supports_flash_mla_prefill,
+)
 from mlx_worker.native_mlx.interfaces import ForwardBatch, ForwardMode
 from mlx_worker.native_mlx.mapping import WeightIndex
 from mlx_worker.native_mlx.memory import KVMemorySettings
@@ -562,10 +567,130 @@ def test_mla_prefills_one_prompt_at_a_time_in_longer_steps() -> None:
     assert _prefill_schedule(mla, memory) == {
         "prefill_batch_size": 1,
         "prefill_step_size": 512,
-        "idle_prefill_tokens": 1024,
+        "idle_prefill_tokens": 2048,
     }
     assert _prefill_schedule(dense, memory) == {
         "prefill_batch_size": 4,
         "prefill_step_size": 256,
         "idle_prefill_tokens": None,
     }
+
+
+@pytest.mark.parametrize("dtype", [mx.float16, mx.bfloat16])
+@pytest.mark.parametrize("causal", [True, False])
+@pytest.mark.parametrize(
+    ("q_len", "cache_lengths", "total_lengths", "k_slice"),
+    [
+        (37, (0,), (37,), 64),
+        (128, (256,), (384,), 128),
+        (96, (17, 140), (113, 236), 64),
+    ],
+)
+def test_flash_mla_sliced_prefill_matches_dense_attention(
+    dtype,
+    causal: bool,
+    q_len: int,
+    cache_lengths: tuple[int, ...],
+    total_lengths: tuple[int, ...],
+    k_slice: int,
+) -> None:
+    if not mx.metal.is_available():
+        pytest.skip("Metal required")
+    mx.random.seed(23)
+    batch = len(cache_lengths)
+    heads, nope_dim, rope_dim, val_dim, lora_rank = 4, 128, 64, 128, 32
+    max_k = max(total_lengths)
+    q_nope = (mx.random.normal((batch, heads, q_len, nope_dim)) * 0.3).astype(dtype)
+    q_pe = (mx.random.normal((batch, heads, q_len, rope_dim)) * 0.3).astype(dtype)
+    dense_latent = (
+        mx.random.normal((batch, max_k, lora_rank + rope_dim)) * 0.3
+    ).astype(dtype)
+    w_uk = (mx.random.normal((heads, nope_dim, lora_rank)) * 0.2).astype(dtype)
+    w_uv = (mx.random.normal((heads, lora_rank, val_dim)) * 0.2).astype(dtype)
+    scale = (nope_dim + rope_dim) ** -0.5
+
+    actual = flash_mla_sliced_prefill_attention(
+        q_nope,
+        q_pe,
+        dense_latent,
+        kv_lora_rank=lora_rank,
+        expand_kv=lambda x: (_ for _ in ()).throw(AssertionError("unused")),
+        w_uk=w_uk,
+        w_uv=w_uv,
+        cache_lengths=cache_lengths,
+        total_lengths=total_lengths,
+        scale=scale,
+        causal=causal,
+        k_slice=k_slice,
+    )
+    mx.eval(actual)
+    assert actual.dtype == dtype
+    assert actual.shape == (batch, heads, q_len, val_dim)
+
+    for row, (cached, total) in enumerate(
+        zip(cache_lengths, total_lengths, strict=True)
+    ):
+        kv_r = dense_latent[row : row + 1, :total, :lora_rank].astype(mx.float32)
+        k_nope_r = (
+            (kv_r @ w_uk.astype(mx.float32).reshape(heads * nope_dim, lora_rank).T)
+            .reshape(1, total, heads, nope_dim)
+            .transpose(0, 2, 1, 3)
+        )
+        v_r = mx.matmul(kv_r[:, None], w_uv.astype(mx.float32)[None])
+        k_pe_r = mx.broadcast_to(
+            dense_latent[row : row + 1, :total, lora_rank:][:, None].astype(mx.float32),
+            (1, heads, total, rope_dim),
+        )
+        q_r = mx.concatenate(
+            [
+                q_nope[row : row + 1].astype(mx.float32),
+                q_pe[row : row + 1].astype(mx.float32),
+            ],
+            axis=-1,
+        )
+        k_r = mx.concatenate([k_nope_r, k_pe_r], axis=-1)
+        if causal:
+            mask = (mx.arange(total)[None, :] <= (cached + mx.arange(q_len)[:, None]))[
+                None, None
+            ]
+        else:
+            mask = None
+        expected = mx.fast.scaled_dot_product_attention(
+            q_r, k_r, v_r, scale=scale, mask=mask
+        )
+        diff = float(
+            mx.max(mx.abs(actual[row : row + 1].astype(mx.float32) - expected)).item()
+        )
+        tol = 2e-2 if dtype == mx.bfloat16 else 5e-3
+        assert diff < tol, (row, diff)
+
+
+def test_flash_mla_prefill_preserves_bfloat16_range_above_float16_max() -> None:
+    if not mx.metal.is_available():
+        pytest.skip("Metal required")
+    q_nope = mx.full((1, 4, 32, 128), 0.1, dtype=mx.bfloat16)
+    q_pe = mx.full((1, 4, 32, 64), 0.1, dtype=mx.bfloat16)
+    k_nope = mx.full((1, 4, 32, 128), 0.1, dtype=mx.bfloat16)
+    k_pe = mx.full((1, 1, 32, 64), 0.1, dtype=mx.bfloat16)
+    values = mx.full((1, 4, 32, 128), 1e5, dtype=mx.bfloat16)
+
+    out, lse = flash_mla_prefill_attention(
+        q_nope,
+        q_pe,
+        k_nope,
+        k_pe,
+        values,
+        mx.array([0], dtype=mx.int32),
+        mx.array([32], dtype=mx.int32),
+        scale=192**-0.5,
+        causal=True,
+    )
+    mx.eval(out, lse)
+    assert mx.all(mx.isfinite(out)).item()
+    assert mx.all(mx.isfinite(lse)).item()
+    assert mx.allclose(
+        out.astype(mx.float32), mx.full(out.shape, 1e5), rtol=2e-2
+    ).item()
+    assert supports_flash_mla_prefill(128, 64, 128, mx.bfloat16)
+    assert not supports_flash_mla_prefill(128, 64, 128, mx.float32)
+    assert not supports_flash_mla_prefill(124, 64, 128, mx.float16)
