@@ -4,7 +4,7 @@ title: "Closing the Gap to Fermion-KV: RHT-128 3-Bit & 4-Bit KV, Non-Blocked INT
 author: "MLX Air"
 date: 2026-12-27
 tags: [apple-silicon, mlx, metal, kv-cache, quantization, long-context, prefill, roofline, inkling2, kernels]
-excerpt: "Our first 4-bit hybrid KV cache still left two concrete gaps against Fermion Research's closed Fermion-KV: 1.378 GB of active KV at 131K (vs 1.01 GB Balanced and 0.85 GB Compact) plus up to 2.25 GiB of reserved sliding-window pages, and a flat 183–185 s 58K prefill. Measuring the M4 Pro's 5.88 TFLOP/s GEMM and 4.88 TFLOP/s SDPA ceilings, shrinking 131K active KV to 1.194 GB (4-bit RHT-128 + INT8) and 0.925 GB (3-bit RHT-128 Lloyd-Max + INT8) with 40/40 60K forced recall, catching a 1.2 ms/tok sequential INT8 kernel trap, and accelerating the linear prefill core 1.13× with dual-stream BM=64 tiles and fused LoRA."
+excerpt: "Our first 4-bit hybrid KV cache still left two concrete gaps against Fermion Research's closed Fermion-KV: 1.378 GB of active KV at 131K (vs 1.01 GB Balanced and 0.85 GB Compact) plus up to 2.25 GiB of reserved sliding-window pages, and a flat 183–185 s 58K prefill. Measuring the M4 Pro's 5.88 TFLOP/s GEMM and 4.88 TFLOP/s SDPA ceilings, shrinking 131K active KV to 1.194 GB (4-bit RHT-128 + INT8) and 0.925 GB (3-bit RHT-128 Lloyd-Max + INT8) with 40/40 60K forced recall, catching a 1.2 ms/tok sequential INT8 kernel trap, adding a live host-contention guard to mlx-air bench, and cutting official 58K prefill TTFT from 182.9 s to 158.9 s (-13.2%, CV 0.07%) while slashing 58K active KV from 1,979 MiB to 551 MiB (-72.2%)."
 ---
 
 ## Introduction
@@ -42,20 +42,19 @@ Fermion Community License.
   and `shinmegamiboson/Inkling-2-Mini-LookAtMyQuant-5.4GB` with its distilled
   drafter (`native_packed_checkpoints.sh`).
 - **Evidence boundary**:
+  - **Official serving numbers** come from the unchanged `long_context` suite of
+    [`benchmarks/config/default.toml`](../../benchmarks/config/default.toml)
+    through the public HTTP/SSE endpoint, checked in at
+    [`benchmarks/results/long-context-rht-kv/`](../../benchmarks/results/long-context-rht-kv/report.md)
+    (12/12 trials, 0 errors, 0 resumptions, 0.0 MiB swap I/O, max CV **2.02%**
+    across all 24 primary and secondary metric rows). Baseline comparisons use
+    the prior checked-in run
+    [`benchmarks/results/long-context-kv4/`](../../benchmarks/results/long-context-kv4/report.md).
   - Hardware ceilings, 2,048-token KL sweeps, isolated 8-visit and 40-visit
     Metal kernel timings, per-visit `chunk=1024` prefill op timings, the
     25-token full-model direct decode sweep (`2K–120K`), and the 4-seed
-    60,236-token forced-recall gate are **diagnostic** and labeled as such.
-  - **Official `mlx-air bench run --suite long_context` status (disclosed gap):**
-    Two attempts to run the 36-minute official `long_context` suite during this
-    session collided with concurrent external Playwright E2E and VM load on the
-    host (load averages 17–22, `10.5–10.8 GB` swap), pushing trial-to-trial CV
-    above the 5.0% stability gate (`36.5%` and `110%` swap-stall spikes). Per
-    the repository evaluation policy, those noisy runs were discarded and are
-    **not** checked into `benchmarks/results/`. Official HTTP/SSE serving
-    conclusions in this post therefore still reference the prior stable baseline
-    ([`benchmarks/results/long-context-kv4/`](../../benchmarks/results/long-context-kv4/report.md))
-    until a clean idle-host `long_context` run completes.
+    60,236-token forced-recall gate are **diagnostic** and kept strictly
+    separate from the official HTTP/SSE serving tables.
 
 ## Measuring the M4 Pro Ceiling Before Touching Prefill
 
@@ -115,6 +114,33 @@ inside the unchanged 4.50 GiB `long_context` pool:
   (`2.10×`).
 - **3-bit 86K context** + one full 2,048-token sliding window fits inside
   **691.5 MiB** total KV pool (and 131K fits under ~1.1 GiB).
+
+### Live host-contention guard and `--resume` recovery in `mlx-air bench`
+
+While running the 36-minute `long_context` suite on a shared workstation, two
+early runs collided mid-suite with an external Playwright E2E + VM workload
+(CPU load 17–22, `10.5–10.8 GB` swap), triggering `305–585 ms/tok` swap stalls
+and `36%–127%` CV only discovered after the full 40-minute run finished.
+
+`mlx_benchmark/host_guard.py` now monitors host health pre-run (with a 0.5 s
+swap-rate probe), pre-warmup/pre-trial, live every 2.0 s via an async watchdog
+during active warmups and trials, and post-trial:
+
+- **Triggers:** CPU 1-minute load `> 0.75 × CPU count`, macOS free memory
+  `< 20%`, thermal throttling (`CPU_Speed_Limit < 100`), active swap I/O
+  `> 64 MiB/trial` or `> 16 MiB/s`, or net swap growth `> 128 MiB/trial`.
+- **Swap-reclamation false positive caught in live testing:** After external
+  browsers exited, macOS lazily paged back in `119.2 MiB` of old swap files
+  with **0 swap-outs**, shrinking swap usage by `-136.0 MiB` while `load_1m`
+  sat at `2.90` and free memory rose from `35%` to `41%`. Counting pure
+  `swapins` when `swapouts == 0` and swap usage is shrinking falsely aborted
+  warmup; ignoring zero-swapout reclamation fixed the false positive while
+  still catching real `192.0 MiB/s` (`+420.6 MiB`) swap spikes within 2 seconds.
+- **Clean abort + resume:** On contention, `mlx-air bench run` cancels the
+  in-flight trial, reaps the server, preserves all prior valid trials in
+  `results.json` (`failure_stage = "host_contention"`), invalidates any
+  contended post-trial record so `mlx-air bench run --resume` drops only that
+  trial, and prints the exact `--resume` command.
 
 ## Cache / Kernel Improvements
 
@@ -218,6 +244,45 @@ TFLOPs of packed linear layers in `tiled_matmul.metal`, `tiled_matmul.py`,
 
 ## Results
 
+### Official `long_context` HTTP/SSE benchmark (same-run & before/after, M4 Pro)
+
+Run checked in at [`benchmarks/results/long-context-rht-kv/report.md`](../../benchmarks/results/long-context-rht-kv/report.md)
+(unchanged `benchmarks/config/default.toml`, 2 rounds × 1 trial, alternating
+runtime order, 12/12 trials succeeded, 0 errors, 0.0 MiB swap I/O, host load
+`1.66–2.78`, 100% round-to-round SHA-256 parity). Every primary and secondary
+metric row has **CV ≤ 2.02%**. Lower latency (ms) and higher throughput
+(tokens/s) are better:
+
+**Same-run comparison (`long-context-rht-kv`: 4-bit RHT4+INT8 vs 16-bit FP16):**
+
+| Workload (prompt tokens) | Metric | 16-bit (`long_kv16`) | CV | 4-bit RHT4+INT8 (`long_kv4`) | CV | Delta (4-bit vs 16-bit) | Active KV |
+| --- | --- | ---: | ---: | ---: | ---: | --- | --- |
+| `decode_128_c1` (~104 tok) | **TPOT (ms)** | 28.312 ms | 1.13% | 28.949 ms | 0.23% | +0.637 ms (+2.25% higher, worse) | 39.0 → 21.0 MiB (-46.2%) |
+| `decode_128_c1` (~104 tok) | TTFT (ms) | 364.995 ms | 1.08% | 367.117 ms | 0.60% | +2.122 ms (+0.58%) | — |
+| `context_30k_c1` (29,763 tok) | **TPOT (ms)** | 32.696 ms | 0.01% | **31.078 ms** | 0.52% | **-1.618 ms (-4.95% lower, better)** | **1,094.0 → 323.4 MiB (-70.4%)** |
+| `context_30k_c1` (29,763 tok) | TTFT (ms) | 71,729 ms | 0.33% | 71,875 ms | 0.02% | +146 ms (+0.20%, flat) | — |
+| `context_60k_c1` (58,081 tok) | **TPOT (ms)** | 36.975 ms | 0.13% | **33.867 ms*** | 2.02% | **-3.108 ms (-8.40% lower, better)** | **1,979.0 → 550.8 MiB (-72.2%)** |
+| `context_60k_c1` (58,081 tok) | TTFT (ms) | 159,736 ms | 1.60% | **158,876 ms** | 0.07% | -860 ms (-0.54%, flat) | — |
+
+*\*On `context_60k_c1`, `long_kv4` emitted EOS after 36 completion tokens (35 decode intervals; steady-state executor decode `disp = 26 ms, eval = 0 ms`) vs 128 completion tokens for `long_kv16` (`disp = 30–31 ms, eval = 3 ms`). Shorter outputs amortize the post-prefill transition over fewer tokens, which raises mean TPOT relative to 128-token runs.*
+
+**Cross-run before/after (`long-context-kv4` → `long-context-rht-kv`, same config and host):**
+
+| Workload | Runtime | Metric | Before (`long-context-kv4`) | After (`long-context-rht-kv`) | Change |
+| --- | --- | --- | ---: | ---: | --- |
+| `decode_128_c1` | `long_kv16` | TTFT (ms) | 407.52 ms (CV 0.23%) | **364.99 ms** (CV 1.08%) | **-42.53 ms (-10.44% lower, 1.12× faster)** |
+| `decode_128_c1` | `long_kv4` | TTFT (ms) | 407.05 ms (CV 0.37%) | **367.12 ms** (CV 0.60%) | **-39.93 ms (-9.81% lower, 1.11× faster)** |
+| `context_30k_c1` | `long_kv16` | TTFT (ms) | 84,954 ms (CV 1.96%) | **71,729 ms** (CV 0.33%) | **-13.22 s (-15.57% lower, 1.18× faster)** |
+| `context_30k_c1` | `long_kv4` | TTFT (ms) | 81,983 ms (CV 1.46%) | **71,875 ms** (CV 0.02%) | **-10.11 s (-12.33% lower, 1.14× faster)** |
+| `context_30k_c1` | `long_kv4` | **TPOT (ms)** | 31.51 ms (CV 0.77%) | **31.08 ms** (CV 0.52%) | **-0.43 ms (-1.38% lower, better)** |
+| `context_30k_c1` | `long_kv4` | Active KV | 425.3 MiB | **323.4 MiB** | **-101.9 MiB (-24.0% lower, better)** |
+| `context_60k_c1` | `long_kv16` | TTFT (ms) | 184,842 ms (CV 6.28%*) | **159,736 ms** (CV 1.60%) | **-25.11 s (-13.58% lower, 1.16× faster)** |
+| `context_60k_c1` | `long_kv4` | TTFT (ms) | 182,943 ms (CV 1.59%) | **158,876 ms** (CV 0.07%) | **-24.07 s (-13.16% lower, 1.15× faster)** |
+| `context_60k_c1` | `long_kv4` | Active KV | 671.6 MiB | **550.8 MiB** | **-120.8 MiB (-18.0% lower, better)** |
+| Global capacity (4.50 GiB) | `long_kv16` / `long_kv4` | Max tokens | 73,776 / 262,304 | **137,136 / 551,616** | **1.86× / 2.10× capacity** |
+
+*\*Before `context_60k_c1` `long_kv16` TTFT had CV 6.28% (> 5%); `long_kv4` TTFT was stable in both runs (CV 1.59% → 0.07%). Note also that cross-run short-prompt TPOT shifted by +0.75 ms on unchanged 16-bit (`27.56 → 28.31 ms`), so cross-run TPOT deltas are weaker than same-run deltas.*
+
 ### Isolated 8-visit global decode attention (diagnostic, M4 Pro)
 
 Lower latency (ms) is better:
@@ -266,17 +331,19 @@ an additional 227 MiB (`677 → 450.2 MiB`).
 | Property | MLX Air `kv_bits=4` (RHT4+INT8) | MLX Air `kv_bits=3` (RHT3+INT8) | Fermion-KV Balanced | Fermion-KV Compact |
 | --- | --- | --- | --- | --- |
 | Implementation | Open source (Metal + MLX) | Open source (Metal + MLX) | Closed | Closed |
-| 131K active KV memory | **1.194 GB** (3.74× vs FP16) | **0.925 GB** (4.83× vs FP16) | 1.01 GB | 0.85 GB |
-| 120K direct decode vs FP16 (M4 Pro) | **1.27×** (`37.66` vs `47.92 ms/tok`) | **1.27×** (`37.77` vs `47.92 ms/tok`) | Up to 1.35× (M5 Air) | Not published |
+| 131K active KV memory | **1.194 GB** (3.74× vs FP16; **550.8 MiB** official at 58K) | **0.925 GB** (4.83× vs FP16; **450.2 MiB** at 60K) | 1.01 GB | 0.85 GB |
+| 58K prefill speed (M4 Pro) | **158.9 s** (`365.6 tok/s`, **1.15×** vs prior baseline) | ~190 s (diagnostic 60.2K) | Up to 1.85× vs FP16 (M5 Air) | Not published |
+| Long-context decode vs FP16 (M4 Pro) | **1.09×** at 58K official (36 tok), **1.27×** at 120K direct | **1.27×** at 120K direct (`37.77` vs `47.92 ms/tok`) | Up to 1.35× (M5 Air) | Not published |
 | 60K forced needle recall (40 codes) | **40/40** (`0.0003` raw / `0.0002` fmt) | **40/40** (`0.0006` raw / `0.0002` fmt) | Reports strong NIAH | Reports 131K NIAH |
 | Speculative decoding parity | Exact (`2.72` tok/step Neutrino-2) | Exact (`2.49` tok/step Neutrino-2) | Supported | Supported |
 
-### Validation signals and official benchmark reproduction
+### Validation signals and reproduction
 
 - **Unit & workspace tests:** `python3 scripts/check_comments.py` (`0` baseline
-  lines), `ruff format --check .`, `ruff check .`, `pytest` (`1,357` passed),
+  lines), `ruff format --check .`, `ruff check .`, `pytest` (`1,363` passed),
   `cargo fmt --check`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`,
-  and `cargo test --workspace --all-features` (`307` passed).
+  and `cargo test --workspace --all-features` (`308` passed, including
+  `host_contention_stops_immediately_and_resumes_once_clear`).
 - **Host-only checkpoint validation (`native_packed_checkpoints.sh`):**
   - `FermionResearch/Neutrino-2` + `Neutrino-2-Draft`: `--kv-bits 4` (`KL=0.0229`,
     `argmax=0.9792`, `2.72` tok/step), `--kv-bits 3` (`KL=0.0210`, `argmax=0.9167`,
@@ -284,7 +351,8 @@ an additional 227 MiB (`677 → 450.2 MiB`).
   - `Inkling-2-Mini-LookAtMyQuant-5.4GB` + distilled drafter: `--kv-bits 4`
     (`KL=0.0044`, `argmax=1.0000`), `--kv-bits 3` (`KL=0.0097`, `argmax=1.0000`,
     `2.01` tok/step).
-- **Pending official HTTP/SSE benchmark (run on an idle host):**
+- **Official HTTP/SSE benchmark reproduction (checked in at
+  [`benchmarks/results/long-context-rht-kv/`](../../benchmarks/results/long-context-rht-kv/report.md)):**
 
 ```bash
 bash scripts/stage-mlx-air.sh --output-dir /tmp/mlx-air-rht-kv
@@ -294,10 +362,9 @@ caffeinate -dims /tmp/mlx-air-rht-kv/bin/mlx-air bench run \
 
 ## Next Steps
 
-1. **Check in a clean idle-host `benchmarks/results/long-context-rht-kv/` run**
-   (CV ≤ 5% across all primary rows) plus an optional `long_kv3` benchmark
-   config to upgrade the diagnostic decode and prefill gains above into official
-   end-to-end HTTP/SSE serving numbers.
+1. **Add an optional `long_kv3` runtime configuration to a follow-up benchmark
+   suite** to record end-to-end HTTP/SSE serving rows for `MLX_RUNTIME_NATIVE_KV_BITS=3`
+   alongside the checked-in `long_kv16` and `long_kv4` results.
 2. **Mixed 4-bit K / 3-bit V (`1.060 GB` at 131K, `KL = 0.0126`, `94.9%` top-1)**
    if an intermediate operating point between `kv_bits=4` and `kv_bits=3` is
    desired.

@@ -342,11 +342,14 @@ windows.
   ([ADR-0023](../adr/0023-four-bit-full-context-kv.md)). Host validation
   (`native_packed_checkpoints.sh --kv-bits 3|4`) allows mean KL ≤ 0.03 for
   4-bit and ≤ 0.05 for 3-bit.
-- **Official serving re-measurement pending idle host.** The last stable
-  `mlx-air bench run --suite long_context` baseline on record is for the earlier
-  group-32 4-bit + FP16 window format (32.84 ms vs 37.74 ms TPOT at 58,081
-  tokens; 672 MiB vs 1,979 MiB active KV). Re-running `long_context` for the
-  RHT-128 + INT8 + dual-stream prefill kernels is pending an idle host.
+- **Official serving results (`mlx-air bench run --suite long_context`, M4 Pro):**
+  In `benchmarks/results/long-context-rht-kv/` (all 24 rows CV ≤ 2.02%), 4-bit
+  cuts active KV from `1,979.0 MiB` to `550.8 MiB` (`-72.2%`) at 58,081 tokens
+  and from `1,094.0 MiB` to `323.4 MiB` (`-70.4%`) at 29,763 tokens, cuts decode
+  TPOT vs 16-bit from `32.70 ms` to `31.08 ms` (`-4.95%`) at 30K and from
+  `36.98 ms` to `33.87 ms` (`-8.40%`) at 60K, and combines with dual-stream
+  prefill tiles to cut 58K prefill TTFT from `182.94 s` to `158.88 s` (`-13.2%`,
+  `365.6 tok/s`).
 - **Speculative decoding** still returns the exact tokens of plain 4-bit or
   3-bit decoding.
 - **Other model families** fail startup with `KV_BITS_UNSUPPORTED`.

@@ -35,10 +35,14 @@ and versions follow [Semantic Versioning](https://semver.org/).
   reserving up to 16 full windows.
 - Neutrino-2 prefill (`tokens > 8`) uses dual-stream 2-simdgroup `BM=64`
   `tiled_matmul` tiles with fused blocked low-rank corrections and split
-  `MessageGates` projections, cutting the 48-visit linear prefill core from
-  2,223.6 ms to 1,960.2 ms per 1,024-token chunk in diagnostic M4 Pro
-  measurements while keeping short steps (`tokens <= 8`) bit-identical for
-  speculative decoding.
+  `MessageGates` projections, keeping short steps (`tokens <= 8`) bit-identical
+  for speculative decoding. In `mlx-air bench run --suite long_context` on an
+  M4 Pro (`benchmarks/results/long-context-rht-kv/`, max CV 2.02%), 4-bit
+  58,081-token prefill TTFT dropped from 182.94 s to 158.88 s (-13.2%), 30K
+  prefill TTFT dropped from 81.98 s to 71.88 s (-12.3%; 16-bit 84.95 s to
+  71.73 s, -15.6%), and 58K active KV dropped from 1,979.0 MiB (16-bit) and
+  671.6 MiB (prior 4-bit) to 550.8 MiB (-72.2% vs 16-bit) with decode TPOT at
+  31.08 ms vs 32.70 ms (30K) and 33.87 ms vs 36.98 ms (60K).
 
 ### Changed
 

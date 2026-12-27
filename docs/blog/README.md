@@ -269,8 +269,9 @@ why dense prefill cannot match an M5's 1.85× KV speedup, shrinking Neutrino-2's
 131K active KV from 1.378 GB to 1.194 GB (RHT-128 4-bit + INT8 window) and
 0.925 GB (RHT-128 3-bit Lloyd-Max + INT8 window) with 40/40 60K forced recall,
 fixing a 1.2 ms/tok sequential INT8 attention regression, bounding windowed-pool
-reservation by `max_active_requests`, and cutting the 48-visit linear prefill
-core 1.13× with dual-stream `BM=64` tiles and fused LoRA.
+reservation by `max_active_requests`, adding a live host-contention guard to
+`mlx-air bench`, and cutting official 58K prefill TTFT from 182.9 s to 158.9 s
+(-13.2%, CV 0.07%) while slashing 58K active KV from 1,979 MiB to 551 MiB (-72.2%).
 
 ---
 

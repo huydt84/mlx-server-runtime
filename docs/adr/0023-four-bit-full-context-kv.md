@@ -181,6 +181,18 @@ quantized path was extended as follows:
     KL `0.0210`, `2.49` tok/step) and `Inkling-2-Mini-LookAtMyQuant-5.4GB`
     (`kv_bits=4`: KL `0.0044`, `argmax=1.0000`; `kv_bits=3`: KL `0.0097`,
     `argmax=1.0000`, `2.01` tok/step).
-  - Official `mlx-air bench run --suite long_context` re-measurement for the
-    amended kernels is pending an idle host (prior attempts hit concurrent
-    Playwright/VM swap contention).
+  - Official `mlx-air bench run --suite long_context` on an M4 Pro
+    (`benchmarks/results/long-context-rht-kv/`, 12/12 trials, 0 errors, 0.0 MiB
+    swap I/O, max CV `2.02%` across all 24 rows):
+    - `context_30k_c1` (29,763 tok): decode TPOT fell from `32.70 ms` (16-bit)
+      to `31.08 ms` (4-bit, `-4.95%` lower, better), active KV fell from
+      `1,094.0 MiB` to `323.4 MiB` (`-70.4%`, `-24.0%` vs prior 4-bit), and
+      prefill TTFT fell from `81.98 s` to `71.88 s` (`-12.3%`, CV `0.02%`;
+      16-bit `84.95 s -> 71.73 s`, `-15.6%`).
+    - `context_60k_c1` (58,081 tok): decode TPOT fell from `36.98 ms` (16-bit)
+      to `33.87 ms` (4-bit, `-8.40%` lower, better; 36 completion tokens),
+      active KV fell from `1,979.0 MiB` to `550.8 MiB` (`-72.2%`, `-18.0%` vs
+      prior 4-bit), and prefill TTFT fell from `182.94 s` to `158.88 s`
+      (`-13.2%`, CV `0.07%`; 16-bit `184.84 s -> 159.74 s`, `-13.6%`).
+    - Global pool capacity inside the same 4.50 GiB pool expanded to `137,136`
+      tokens in 16-bit (`1.86×`) and `551,616` tokens in 4-bit (`2.10×`).
