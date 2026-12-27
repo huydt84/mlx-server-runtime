@@ -97,6 +97,12 @@ class MlaBatchReservation:
             mx.array(table, dtype=mx.int32) for table in self.candidate_tables
         )
 
+    @property
+    def max_total_length(self) -> int:
+        """Return the longest row, counting this step's tokens."""
+
+        return self._max_total_length
+
     def page_table_inputs(self) -> tuple[mx.array, mx.array]:
         """Return ``(block_tables, total_lengths)`` arrays cached for this step."""
 

@@ -15,6 +15,7 @@ from .attention import AttentionBackendCapabilities, _step_attention_mask
 from .cache import BatchCacheReservation
 from .interfaces import ForwardMode
 from .mla_cache import MlaBatchReservation, MlaPagedKVCacheBackend
+from .paged_mla_decode import heads_per_group, paged_mla_decode_attention
 
 ExpandKvFn = Callable[[mx.array], tuple[mx.array, mx.array]]
 
@@ -102,6 +103,14 @@ class MlaPagedLayerAttentionContext:
             crossover=self.attention_backend.absorb_crossover,
         )
 
+        if use_absorbed and self._reads_pool_directly(q_nope, kv_lora_rank):
+            assert w_uk is not None and w_uv is not None
+            output = self._attend_paged_latents(
+                latent_cache, q_nope, q_pe, w_uk, w_uv, scale=scale
+            )
+            self._record(started)
+            return output
+
         if self.reservation.cache_lengths == (0,):
             dense_latent = packed_latent
         else:
@@ -152,11 +161,45 @@ class MlaPagedLayerAttentionContext:
                 scale=scale,
                 mask=self.step_masks[None],
             )
+        self._record(started)
+        return output
+
+    def _reads_pool_directly(self, q_nope: mx.array, value_dim: int) -> bool:
+        _, num_heads, seq_len, _ = (int(size) for size in q_nope.shape)
+        backend = self.reservation.backend
+        return (
+            seq_len == 1
+            and backend.dtype in (mx.float16, mx.bfloat16)
+            and heads_per_group(num_heads, backend.head_dim, value_dim) > 0
+        )
+
+    def _attend_paged_latents(
+        self,
+        latent_cache: mx.array,
+        q_nope: mx.array,
+        q_pe: mx.array,
+        w_uk: mx.array,
+        w_uv: mx.array,
+        *,
+        scale: float,
+    ) -> mx.array:
+        block_tables, lengths = self.reservation.page_table_inputs()
+        attended = paged_mla_decode_attention(
+            mx.concatenate([mx.matmul(q_nope, w_uk[None]), q_pe], axis=-1),
+            latent_cache,
+            block_tables,
+            lengths,
+            value_dim=int(w_uv.shape[1]),
+            max_length=self.reservation.max_total_length,
+            scale=scale,
+        )
+        return mx.matmul(attended, w_uv[None])
+
+    def _record(self, started: float) -> None:
         self.attention_backend.record_attention(
             self.forward_mode.value,
             max(0, int((time.perf_counter() - started) * 1000)),
         )
-        return output
 
 
 @dataclass

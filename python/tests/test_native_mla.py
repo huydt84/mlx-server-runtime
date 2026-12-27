@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import mlx.core as mx
+import pytest
 from mlx.utils import tree_flatten
 
 from mlx_worker.native_mlx.attention import (
@@ -30,6 +31,10 @@ from mlx_worker.native_mlx.models.deepseek_v2_mla import (
     DeepseekV2WeightAdapter,
     build_deepseek_v2_model,
     parse_deepseek_v2_config,
+)
+from mlx_worker.native_mlx.paged_mla_decode import (
+    heads_per_group,
+    paged_mla_decode_attention,
 )
 from mlx_worker.native_mlx.prefix_cache import (
     PrefixCompatibilityFingerprint,
@@ -350,3 +355,148 @@ def test_deepseek_v3_qlora_and_unstacked_experts_build() -> None:
         rebuilt, dense_backend, dense_attn, h2, "r2", [2, 4, 6], 0, ForwardMode.PREFILL
     )
     assert mx.array_equal(out1, out2)
+
+
+@pytest.mark.parametrize("dtype", [mx.float16, mx.bfloat16])
+@pytest.mark.parametrize(
+    ("heads", "latent_dim", "value_dim", "page_size"),
+    [(16, 576, 512, 16), (8, 128, 64, 8), (32, 576, 512, 32)],
+)
+@pytest.mark.parametrize("lengths", [[1], [77], [1500], [3, 64, 130, 701]])
+def test_paged_mla_decode_matches_dense_attention_over_scattered_pages(
+    dtype,
+    heads: int,
+    latent_dim: int,
+    value_dim: int,
+    page_size: int,
+    lengths: list[int],
+) -> None:
+    mx.random.seed(5)
+    counts = [-(-length // page_size) for length in lengths]
+    pages = sum(counts) + 2
+    pool = mx.random.normal((pages, page_size, latent_dim)).astype(dtype)
+    order = [int(page) for page in mx.random.permutation(pages).tolist()]
+    tables = [
+        order[sum(counts[:row]) : sum(counts[: row + 1])] for row in range(len(counts))
+    ]
+    queries = mx.random.normal((len(lengths), heads, 1, latent_dim)).astype(dtype)
+    scale = latent_dim**-0.5
+
+    output = paged_mla_decode_attention(
+        queries,
+        pool,
+        mx.array(
+            [table + [0] * (max(counts) - len(table)) for table in tables], mx.int32
+        ),
+        mx.array(lengths, dtype=mx.int32),
+        value_dim=value_dim,
+        max_length=max(lengths),
+        scale=scale,
+    )
+
+    assert output.dtype == dtype
+    assert output.shape == (len(lengths), heads, 1, value_dim)
+    for row, (length, table) in enumerate(zip(lengths, tables, strict=True)):
+        latents = pool[mx.array(table)].reshape(-1, latent_dim)[:length]
+        latents = latents[None, None].astype(mx.float32)
+        expected = mx.fast.scaled_dot_product_attention(
+            queries[row : row + 1].astype(mx.float32),
+            latents,
+            latents[..., :value_dim],
+            scale=scale,
+        )
+        assert mx.allclose(
+            output[row : row + 1].astype(mx.float32), expected, atol=2e-2
+        ).item(), (row, length)
+
+
+def test_paged_mla_decode_reports_unsupported_geometry() -> None:
+    assert heads_per_group(16, 576, 512) == 16
+    assert heads_per_group(128, 576, 512) == 16
+    assert heads_per_group(8, 576, 512) == 8
+    assert heads_per_group(4, 576, 512) == 0
+    assert heads_per_group(16, 576, 500) == 0
+    assert heads_per_group(16, 4096, 512) == 0
+
+
+def test_ragged_mla_decode_reads_the_pool_without_gathering(monkeypatch) -> None:
+    payload = _tiny_mla_payload() | {
+        "num_attention_heads": 8,
+        "num_key_value_heads": 8,
+        "hidden_size": 64,
+        "kv_lora_rank": 64,
+    }
+    config = parse_deepseek_v2_config(payload)
+    source = DeepseekV2ForCausalLM(config)
+    model = build_deepseek_v2_model(config, _cast_weights_fp16(source))
+    backend = MlaPagedKVCacheBackend(
+        num_layers=config.num_hidden_layers,
+        head_dim=config.latent_dim,
+        page_size=8,
+        budget_bytes=1 << 20,
+        dtype=mx.float16,
+    )
+    attention = MlaPagedMetalAttentionBackend()
+    prompts = {"short": [3, 1, 4], "long": list(range(1, 30))}
+    single: dict[str, mx.array] = {}
+    for suffix in ("solo", "batch"):
+        for name, prompt in prompts.items():
+            request = f"{name}-{suffix}"
+            handle = backend.create(request)
+            _run_step(
+                model,
+                backend,
+                attention,
+                handle,
+                request,
+                prompt,
+                0,
+                ForwardMode.PREFILL,
+            )
+            if suffix == "batch":
+                prompts[name] = [*prompt, handle]
+            else:
+                monkeypatch.setattr(
+                    "mlx_worker.native_mlx.mla_attention.heads_per_group",
+                    lambda *_: 0,
+                )
+                single[name] = _run_step(
+                    model,
+                    backend,
+                    attention,
+                    handle,
+                    request,
+                    [7],
+                    len(prompt),
+                    ForwardMode.DECODE,
+                )
+                monkeypatch.undo()
+
+    def fail_gather(*_):
+        raise AssertionError("decode gathered the latent pool")
+
+    monkeypatch.setattr(
+        "mlx_worker.native_mlx.mla_cache.MlaBatchReservation.gather_dense_latent",
+        fail_gather,
+    )
+    caches = tuple(
+        backend.get(prompt[-1], f"{name}-batch") for name, prompt in prompts.items()
+    )
+    cached = tuple(cache.size() for cache in caches)
+    reservation = backend.reserve_batch(caches, (1, 1))
+    batch = ForwardBatch(
+        forward_mode=ForwardMode.DECODE,
+        token_lengths=(1, 1),
+        cache_lengths=cached,
+        attention_mask="causal",
+        layer_attention=attention.contexts(reservation, ForwardMode.DECODE),
+    )
+    logits = model(
+        mx.array([[7], [7]], dtype=mx.int32),
+        mx.array(cached, dtype=mx.int32)[:, None],
+        batch,
+    )
+    reservation.commit()
+
+    for row, name in enumerate(prompts):
+        assert mx.allclose(logits[row], single[name][0], atol=3e-2).item(), name

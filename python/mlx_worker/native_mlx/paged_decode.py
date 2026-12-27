@@ -90,6 +90,40 @@ def _scalar(value: float, dtype: Any) -> mx.array:
     return mx.array([value], dtype=dtype)
 
 
+def merge_split_partials(
+    partial_out: mx.array,
+    partial_max: mx.array,
+    partial_sum: mx.array,
+    *,
+    output_shape: tuple[int, ...],
+    dtype: Any,
+    splits: int,
+) -> mx.array:
+    """Merge the partial softmax results of a row's key-range splits.
+
+    Args:
+        partial_out: Flat ``(rows * heads, splits, dim)`` weighted value sums.
+        partial_max: Flat ``(rows * heads, splits)`` score maxima.
+        partial_sum: Flat ``(rows * heads, splits)`` weight sums.
+        output_shape: ``(rows, heads, 1, dim)``.
+        dtype: Output dtype.
+        splits: Key-range splits per row.
+
+    Returns:
+        The merged attention output.
+    """
+
+    rows, heads, _, dim = output_shape
+    return _merge_kernel()(
+        inputs=[partial_out, partial_max, partial_sum],
+        template=[("Q", dtype), ("HEAD_DIM", dim), ("SPLITS", splits)],
+        grid=(rows * heads * dim, 1, 1),
+        threadgroup=(dim, 1, 1),
+        output_shapes=[output_shape],
+        output_dtypes=[dtype],
+    )[0]
+
+
 def simdgroups_for(query_heads: int, kv_heads: int, head_dim: int) -> int:
     """Return how many simdgroups fit the merge buffers in threadgroup memory.
 
@@ -284,11 +318,11 @@ def paged_decode_attention(
     )
     if splits == 1:
         return out
-    return _merge_kernel()(
-        inputs=[partial_out, partial_max, partial_sum],
-        template=[("Q", queries.dtype), ("HEAD_DIM", head_dim), ("SPLITS", splits)],
-        grid=(rows * query_heads * head_dim, 1, 1),
-        threadgroup=(head_dim, 1, 1),
-        output_shapes=[queries.shape],
-        output_dtypes=[queries.dtype],
-    )[0]
+    return merge_split_partials(
+        partial_out,
+        partial_max,
+        partial_sum,
+        output_shape=tuple(queries.shape),
+        dtype=queries.dtype,
+        splits=splits,
+    )
