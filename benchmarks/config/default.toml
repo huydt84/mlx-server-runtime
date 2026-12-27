@@ -300,12 +300,12 @@ environment = {}
 backend = "native-mlx"
 environment = { MLX_RUNTIME_CONTINUOUS_BATCHING = "1", MLX_RUNTIME_NATIVE_EXECUTION_MODE = "overlap" }
 
-# Fixed 5.6 GiB KV budget so both the unabsorbed MHA baseline (~5.1 GiB at 16K)
-# and the latent MLA cache (~489 MiB active at 16K) run the exact same suite on
-# a 24 GB host without swap.
+# Fixed 8.25 GiB KV budget so the unabsorbed MHA baseline (~8.15 GiB required
+# for the 26,384-token gateway limit, ~5.1 GiB active at 16K) and the latent
+# MLA cache (~489 MiB active at 16K) run the exact same suite without swap.
 [runtime_configurations.mla_native]
 backend = "native-mlx"
-environment = { MLX_RUNTIME_CONTINUOUS_BATCHING = "1", MLX_RUNTIME_NATIVE_EXECUTION_MODE = "overlap", MLX_RUNTIME_KV_CACHE_BYTES = "6012954214" }
+environment = { MLX_RUNTIME_CONTINUOUS_BATCHING = "1", MLX_RUNTIME_NATIVE_EXECUTION_MODE = "overlap", MLX_RUNTIME_KV_CACHE_BYTES = "8858370048" }
 
 [runtime_configurations.transcription_sequential]
 backend = "native-mlx"
