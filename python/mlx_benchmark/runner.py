@@ -1290,9 +1290,6 @@ def _start_server(
             "max_active_requests": maximum_concurrency,
             "max_prompt_tokens": min(maximum_prompt_tokens * 2 + 256, 65_536),
             "max_completion_tokens": maximum_output_tokens,
-            "max_total_tokens_per_request": min(
-                maximum_prompt_tokens * 2 + maximum_output_tokens + 256, 65_536
-            ),
             "request_timeout_seconds": sampling["request_timeout_seconds"],
         },
         "telemetry": {"enable_prometheus": True, "metrics_path": "/metrics"},
