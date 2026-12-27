@@ -210,6 +210,7 @@ class MlaPagedLayerAttentionContext:
         backend = self.reservation.backend
         return (
             seq_len == 1
+            and mx.metal.is_available()
             and backend.dtype in (mx.float16, mx.bfloat16)
             and heads_per_group(num_heads, backend.head_dim, value_dim) > 0
         )

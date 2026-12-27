@@ -19,6 +19,7 @@ packs (lookatmyquant, MIT License, Copyright (c) 2026 Shin Megami Boson).
 
 from __future__ import annotations
 
+import re
 import struct
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -70,6 +71,8 @@ ROWS_PER_GROUP = 128
 
 _SIMDGROUPS = 8
 _PAIR_SIMDGROUPS = 16
+_PAIR_MIN_APPLE_GPU_GENERATION = 15
+_ARCH_GEN_PATTERN = re.compile(r"applegpu_g(\d+)")
 _BLOCKED_SIMDGROUPS = 4
 _SPLIT_SIMDGROUPS = 4
 _SMALL_DENSE_GROUPS = 32
@@ -148,6 +151,29 @@ def _plan_kernel() -> Any:
         source=_PLAN_SOURCE,
         header=metal_header("packed_matmul.metal"),
     )
+
+
+@lru_cache(maxsize=1)
+def _pair_simdgroups() -> int:
+    """Return simdgroups for pair-LUT launches supported by the host GPU."""
+
+    device_info = getattr(mx, "device_info", None)
+    if device_info is None:
+        return _SIMDGROUPS
+    try:
+        architecture = str(device_info().get("architecture", ""))
+    except Exception:
+        return _SIMDGROUPS
+    return _pair_simdgroups_for_architecture(architecture)
+
+
+def _pair_simdgroups_for_architecture(architecture: str) -> int:
+    """Select 16 simdgroups on Apple9+ GPUs and 8 on earlier Apple GPUs."""
+
+    match = _ARCH_GEN_PATTERN.search(architecture)
+    if match is None or int(match.group(1)) < _PAIR_MIN_APPLE_GPU_GENERATION:
+        return _SIMDGROUPS
+    return _PAIR_SIMDGROUPS
 
 
 @lru_cache(maxsize=1)
@@ -505,7 +531,7 @@ class PackedBank:
             )
             row_splits = 2 if split else 1
             simdgroups = (
-                _PAIR_SIMDGROUPS
+                _pair_simdgroups()
                 if use_pair
                 else (_SPLIT_SIMDGROUPS if split else _SIMDGROUPS)
             )
@@ -591,7 +617,7 @@ class PackedBank:
             ]
         else:
             use_pair = bool(self.format_mask & _RTR1_BIT)
-            simdgroups = _PAIR_SIMDGROUPS if use_pair else _SIMDGROUPS
+            simdgroups = _pair_simdgroups() if use_pair else _SIMDGROUPS
             template = [
                 *self._template(plan.max_tokens, simdgroups),
                 ("USE_PAIR", use_pair),

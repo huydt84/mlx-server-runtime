@@ -140,6 +140,12 @@ def _run_step(
     return logits
 
 
+_NEEDS_METAL = pytest.mark.skipif(
+    not mx.metal.is_available(), reason="requires MLX Metal"
+)
+
+
+@_NEEDS_METAL
 def test_deepseek_v2_registry_and_mla_latent_bundle_parity() -> None:
     spec = get_architecture_spec("DeepseekV2ForCausalLM")
     assert spec is not None
@@ -323,6 +329,7 @@ def test_mla_latent_pool_memory_footprint_and_radix_prefix_reuse() -> None:
     assert small.metrics()["used_pages"] == 0
 
 
+@_NEEDS_METAL
 def test_deepseek_v3_qlora_and_unstacked_experts_build() -> None:
     config = parse_deepseek_v2_config(
         _tiny_mla_payload(model_type="deepseek_v3", q_lora_rank=16)
@@ -364,6 +371,7 @@ def test_deepseek_v3_qlora_and_unstacked_experts_build() -> None:
     assert mx.array_equal(out1, out2)
 
 
+@_NEEDS_METAL
 @pytest.mark.parametrize("dtype", [mx.float16, mx.bfloat16])
 @pytest.mark.parametrize(
     ("heads", "latent_dim", "value_dim", "page_size"),
@@ -426,6 +434,7 @@ def test_paged_mla_decode_reports_unsupported_geometry() -> None:
     assert heads_per_group(16, 4096, 512) == 0
 
 
+@_NEEDS_METAL
 def test_paged_mla_decode_preserves_bfloat16_range_above_float16_max() -> None:
     queries = mx.full((1, 8, 1, 128), 1e-5, dtype=mx.bfloat16)
     pool = mx.full((1, 8, 128), 1e5, dtype=mx.bfloat16)
@@ -445,6 +454,7 @@ def test_paged_mla_decode_preserves_bfloat16_range_above_float16_max() -> None:
     ).item()
 
 
+@_NEEDS_METAL
 def test_ragged_mla_decode_reads_the_pool_without_gathering(monkeypatch) -> None:
     payload = _tiny_mla_payload() | {
         "num_attention_heads": 8,
@@ -528,6 +538,7 @@ def test_ragged_mla_decode_reads_the_pool_without_gathering(monkeypatch) -> None
         assert mx.allclose(logits[row], single[name][0], atol=3e-2).item(), name
 
 
+@_NEEDS_METAL
 def test_append_after_an_unresolved_step_does_not_copy_the_latent_pool() -> None:
     budget = 64 * 1024 * 1024
     backend = MlaPagedKVCacheBackend(
@@ -576,6 +587,7 @@ def test_mla_prefills_one_prompt_at_a_time_in_longer_steps() -> None:
     }
 
 
+@_NEEDS_METAL
 @pytest.mark.parametrize("dtype", [mx.float16, mx.bfloat16])
 @pytest.mark.parametrize("causal", [True, False])
 @pytest.mark.parametrize(

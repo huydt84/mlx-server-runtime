@@ -365,6 +365,12 @@ def test_qwen3_vl_mrope_positions_and_config_parser() -> None:
     assert cfg.kv_cache_dtype == "bfloat16"
 
 
+_NEEDS_METAL = pytest.mark.skipif(
+    not mx.metal.is_available(), reason="requires MLX Metal"
+)
+
+
+@_NEEDS_METAL
 @pytest.mark.parametrize("execution_mode", ["serial", "overlap"])
 def test_tiny_qwen3_vl_multimodal_prefix_reuse_and_anticollision(
     tmp_path: Path, execution_mode: str
@@ -447,6 +453,7 @@ def test_tiny_qwen3_vl_multimodal_prefix_reuse_and_anticollision(
     runtime.close()
 
 
+@_NEEDS_METAL
 def test_deepseek_ocr2_config_weight_adapter_and_tiny_runtime(tmp_path: Path) -> None:
     from mlx_worker.native_mlx.mapping import WeightIndex
     from mlx_worker.native_mlx.models.deepseek_ocr2 import (
@@ -703,6 +710,7 @@ def test_deepseek_ocr2_config_weight_adapter_and_tiny_runtime(tmp_path: Path) ->
     runtime.close()
 
 
+@_NEEDS_METAL
 def test_vision_metal_kernels_match_reference() -> None:
     from mlx_worker.native_mlx.models.qwen3_vl import (
         _apply_vision_rope_ref,
@@ -863,6 +871,7 @@ def test_vision_metal_kernels_match_reference() -> None:
         )
 
 
+@_NEEDS_METAL
 def test_bicubic_pil_exact_metal_zero_pixel_error() -> None:
     import numpy as np
 
@@ -915,6 +924,7 @@ def test_bicubic_pil_exact_metal_zero_pixel_error() -> None:
     assert mx.array_equal(e_pil[0].local_patches, e_met[0].local_patches)
 
 
+@_NEEDS_METAL
 def test_vision_feature_cache_lru_and_cross_prompt_reuse(tmp_path: Path) -> None:
     from mlx_worker.native_mlx.vision.vision_cache import VisionFeatureCache
 
@@ -986,6 +996,7 @@ def test_vision_feature_cache_lru_and_cross_prompt_reuse(tmp_path: Path) -> None
     runtime.close()
 
 
+@_NEEDS_METAL
 def test_mixed_roofline_scheduler_paces_multimodal_against_active_decode(
     tmp_path: Path,
 ) -> None:

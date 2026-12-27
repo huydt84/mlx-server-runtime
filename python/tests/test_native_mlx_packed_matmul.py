@@ -407,3 +407,13 @@ def test_long_step_float16_rotations_match_hadamard_reference(width: int) -> Non
         expected_soft = (product * signs[0]) @ matrix.T / np.sqrt(width)
         np.testing.assert_allclose(np.array(soft[0]), expected_soft, atol=1e-2)
         np.testing.assert_allclose(np.array(soft[1]), product, atol=5e-3)
+
+
+def test_pair_simdgroups_caps_threadgroup_on_pre_apple9_gpus() -> None:
+    from mlx_worker.native_mlx.packed_matmul import _pair_simdgroups_for_architecture
+
+    assert _pair_simdgroups_for_architecture("applegpu_g13g") == 8
+    assert _pair_simdgroups_for_architecture("applegpu_g14g") == 8
+    assert _pair_simdgroups_for_architecture("") == 8
+    assert _pair_simdgroups_for_architecture("applegpu_g15g") == 16
+    assert _pair_simdgroups_for_architecture("applegpu_g16s") == 16
