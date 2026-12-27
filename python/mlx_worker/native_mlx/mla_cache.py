@@ -185,6 +185,11 @@ class MlaBatchReservation:
         self._finished = True
         return lengths
 
+    def release_staged(self) -> None:
+        """Drop references that would make the next pool write copy the pool."""
+
+        self.staged_latents[:] = [None] * len(self.staged_latents)
+
     def abort(self) -> None:
         if not self._finished:
             self.backend._abort_reservation(self)
@@ -470,9 +475,11 @@ class MlaPagedKVCacheBackend:
             cache.block_table = list(table)
             cache.length += append_length
             lengths.append(cache.length)
+        reservation.release_staged()
         return tuple(lengths)
 
     def _abort_reservation(self, reservation: MlaBatchReservation) -> None:
+        reservation.release_staged()
         for page in reservation.reserved_pages:
             self._reserved_pages.discard(page)
         for page in reservation.pinned_pages:

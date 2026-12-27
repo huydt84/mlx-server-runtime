@@ -500,3 +500,33 @@ def test_ragged_mla_decode_reads_the_pool_without_gathering(monkeypatch) -> None
 
     for row, name in enumerate(prompts):
         assert mx.allclose(logits[row], single[name][0], atol=3e-2).item(), name
+
+
+def test_append_after_an_unresolved_step_does_not_copy_the_latent_pool() -> None:
+    budget = 64 * 1024 * 1024
+    backend = MlaPagedKVCacheBackend(
+        num_layers=1,
+        head_dim=64,
+        page_size=8,
+        budget_bytes=budget,
+        dtype=mx.float16,
+    )
+    mx.eval(backend.latent_pages)
+    handle = backend.create("overlap")
+    in_flight = []
+
+    def append_one_token() -> None:
+        reservation = backend.reserve_batch((backend.get(handle, "overlap"),), (1,))
+        reservation.stage_layer_latent(0, mx.ones((1, 1, 64), dtype=mx.float16))
+        reservation.commit(synchronize=False)
+        in_flight.append(reservation)
+
+    append_one_token()
+    mx.eval(backend.latent_pages)
+    mx.reset_peak_memory()
+    before = mx.get_active_memory()
+    append_one_token()
+    mx.eval(backend.latent_pages)
+
+    assert mx.get_peak_memory() - before < budget // 2
+    assert backend.length(handle) == 2
