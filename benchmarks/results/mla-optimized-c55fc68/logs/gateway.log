@@ -1,0 +1,101 @@
+runtime_config path=/Users/huydinhtrong/Desktop/project/mlx-server-runtime/benchmarks/results/mla-optimized-c55fc68/runtime-00.toml
+server host=127.0.0.1 port=57817
+worker python=/Users/huydinhtrong/Library/Application Support/mlx-air/environments/benchmark/0.7.0/1f63bb01ce54f83282e773b655df3f1b1d4e9b08c1b5d272882e15bb90f798a4/bin/python3 module=mlx_worker.main backend=native-mlx model=mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx drafter=<none> vlm_model=<none> transcription_model=<none> ipc_path=/tmp/mlx-air-501/benchmark-31740-7cca28c438dd.sock
+tool_calling parser=auto
+generation temperature=0 top_p=1 max_tokens=128
+limits max_pending_requests=8 max_active_requests=4 max_prompt_tokens=26256 max_completion_tokens=128 max_total_tokens_per_request=65536 request_timeout_seconds=300 max_vlm_images=5 max_audio_bytes=26214400 max_chat_body_bytes=33554432 allow_local_image_paths=false
+memory utilization=0.5 kv_cache_bytes=<derived> max_total_tokens_explicit=false
+telemetry enable_prometheus=true metrics_path=/metrics
+model_state_transition model=mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx from=NotLoaded to=LoadingWeights
+model_state_transition model=mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx from=LoadingWeights to=Verifying
+model_load_progress model=mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx phase=architecture_detection downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_load_progress model=mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx phase=artifact_validation downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx from=Verifying to=LoadingWeights
+model_load_progress model=mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx phase=weight_mapping downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx from=LoadingWeights to=InitializingRuntime
+model_load_progress model=mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx phase=native_executor_construction downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_load_progress model=mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx phase=prompt_tokenizer_readiness downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx from=InitializingRuntime to=WarmingUp
+model_load_progress model=mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx phase=deterministic_warmup downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx from=WarmingUp to=Ready
+model_load_progress model=mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx phase=deterministic_warmup downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+MLX Air is ready at http://127.0.0.1:57817
+{"request_id":"req-1","model":"mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx","prompt_tokens":16146,"max_tokens":128,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":30002,"completion_tokens":128,"finish_reason":"length","cancelled":false,"error":null}
+{"request_id":"req-2","model":"mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx","prompt_tokens":8043,"max_tokens":128,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":25483,"completion_tokens":128,"finish_reason":"length","cancelled":false,"error":null}
+{"request_id":"req-3","model":"mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx","prompt_tokens":8097,"max_tokens":128,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":25598,"completion_tokens":128,"finish_reason":"length","cancelled":false,"error":null}
+{"request_id":"req-4","model":"mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx","prompt_tokens":8042,"max_tokens":128,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":25665,"completion_tokens":128,"finish_reason":"length","cancelled":false,"error":null}
+{"request_id":"req-5","model":"mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx","prompt_tokens":8024,"max_tokens":128,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":25704,"completion_tokens":128,"finish_reason":"length","cancelled":false,"error":null}
+{"request_id":"req-6","model":"mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx","prompt_tokens":16284,"max_tokens":128,"stream":true,"queue_time_ms":0,"ttft_ms":28392,"latency_ms":30335,"completion_tokens":128,"finish_reason":"length","cancelled":false,"error":null}
+{"request_id":"req-7","model":"mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx","prompt_tokens":16262,"max_tokens":128,"stream":true,"queue_time_ms":0,"ttft_ms":28388,"latency_ms":29670,"completion_tokens":78,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"req-8","model":"mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx","prompt_tokens":6015,"max_tokens":1,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":7126,"completion_tokens":1,"finish_reason":"length","cancelled":false,"error":null}
+{"request_id":"req-9","model":"mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx","prompt_tokens":8079,"max_tokens":128,"stream":true,"queue_time_ms":0,"ttft_ms":3483,"latency_ms":18534,"completion_tokens":128,"finish_reason":"length","cancelled":false,"error":null}
+{"request_id":"req-10","model":"mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx","prompt_tokens":8039,"max_tokens":128,"stream":true,"queue_time_ms":0,"ttft_ms":7462,"latency_ms":18648,"completion_tokens":128,"finish_reason":"length","cancelled":false,"error":null}
+{"request_id":"req-11","model":"mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx","prompt_tokens":7969,"max_tokens":128,"stream":true,"queue_time_ms":0,"ttft_ms":11313,"latency_ms":18713,"completion_tokens":128,"finish_reason":"length","cancelled":false,"error":null}
+{"request_id":"req-12","model":"mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx","prompt_tokens":7991,"max_tokens":128,"stream":true,"queue_time_ms":0,"ttft_ms":15239,"latency_ms":18750,"completion_tokens":128,"finish_reason":"length","cancelled":false,"error":null}
+{"request_id":"req-13","model":"mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx","prompt_tokens":6015,"max_tokens":1,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":7131,"completion_tokens":1,"finish_reason":"length","cancelled":false,"error":null}
+{"request_id":"req-14","model":"mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx","prompt_tokens":7977,"max_tokens":128,"stream":true,"queue_time_ms":0,"ttft_ms":3229,"latency_ms":18310,"completion_tokens":128,"finish_reason":"length","cancelled":false,"error":null}
+{"request_id":"req-17","model":"mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx","prompt_tokens":7996,"max_tokens":128,"stream":true,"queue_time_ms":0,"ttft_ms":15007,"latency_ms":18398,"completion_tokens":120,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"req-15","model":"mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx","prompt_tokens":7978,"max_tokens":128,"stream":true,"queue_time_ms":0,"ttft_ms":7185,"latency_ms":18399,"completion_tokens":128,"finish_reason":"length","cancelled":false,"error":null}
+{"request_id":"req-16","model":"mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx","prompt_tokens":8023,"max_tokens":128,"stream":true,"queue_time_ms":0,"ttft_ms":11120,"latency_ms":18438,"completion_tokens":128,"finish_reason":"length","cancelled":false,"error":null}
+runtime_config path=/Users/huydinhtrong/Desktop/project/mlx-server-runtime/benchmarks/results/mla-optimized-c55fc68/runtime-01.toml
+server host=127.0.0.1 port=58026
+worker python=/Users/huydinhtrong/Library/Application Support/mlx-air/environments/benchmark/0.7.0/1f63bb01ce54f83282e773b655df3f1b1d4e9b08c1b5d272882e15bb90f798a4/bin/python3 module=mlx_worker.main backend=native-mlx model=mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx drafter=<none> vlm_model=<none> transcription_model=<none> ipc_path=/tmp/mlx-air-501/benchmark-31740-7cca28c438dd.sock
+tool_calling parser=auto
+generation temperature=0 top_p=1 max_tokens=128
+limits max_pending_requests=8 max_active_requests=4 max_prompt_tokens=26256 max_completion_tokens=128 max_total_tokens_per_request=65536 request_timeout_seconds=300 max_vlm_images=5 max_audio_bytes=26214400 max_chat_body_bytes=33554432 allow_local_image_paths=false
+memory utilization=0.5 kv_cache_bytes=<derived> max_total_tokens_explicit=false
+telemetry enable_prometheus=true metrics_path=/metrics
+model_state_transition model=mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx from=NotLoaded to=LoadingWeights
+model_state_transition model=mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx from=LoadingWeights to=Verifying
+model_load_progress model=mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx phase=architecture_detection downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_load_progress model=mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx phase=artifact_validation downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx from=Verifying to=LoadingWeights
+model_load_progress model=mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx phase=weight_mapping downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx from=LoadingWeights to=InitializingRuntime
+model_load_progress model=mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx phase=native_executor_construction downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_load_progress model=mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx phase=prompt_tokenizer_readiness downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx from=InitializingRuntime to=WarmingUp
+model_load_progress model=mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx phase=deterministic_warmup downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx from=WarmingUp to=Ready
+model_load_progress model=mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx phase=deterministic_warmup downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+MLX Air is ready at http://127.0.0.1:58026
+{"request_id":"req-1","model":"mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx","prompt_tokens":16146,"max_tokens":128,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":4671,"completion_tokens":0,"finish_reason":"cancelled","cancelled":false,"error":null}
+runtime_config path=/Users/huydinhtrong/Desktop/project/mlx-server-runtime/benchmarks/results/mla-optimized-c55fc68/runtime-02.toml
+server host=127.0.0.1 port=58068
+worker python=/Users/huydinhtrong/Library/Application Support/mlx-air/environments/benchmark/0.7.0/1f63bb01ce54f83282e773b655df3f1b1d4e9b08c1b5d272882e15bb90f798a4/bin/python3 module=mlx_worker.main backend=native-mlx model=mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx drafter=<none> vlm_model=<none> transcription_model=<none> ipc_path=/tmp/mlx-air-501/benchmark-32345-7cca28c438dd.sock
+tool_calling parser=auto
+generation temperature=0 top_p=1 max_tokens=128
+limits max_pending_requests=8 max_active_requests=4 max_prompt_tokens=26256 max_completion_tokens=128 max_total_tokens_per_request=65536 request_timeout_seconds=300 max_vlm_images=5 max_audio_bytes=26214400 max_chat_body_bytes=33554432 allow_local_image_paths=false
+memory utilization=0.5 kv_cache_bytes=<derived> max_total_tokens_explicit=false
+telemetry enable_prometheus=true metrics_path=/metrics
+model_state_transition model=mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx from=NotLoaded to=LoadingWeights
+model_state_transition model=mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx from=LoadingWeights to=Verifying
+model_load_progress model=mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx phase=architecture_detection downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_load_progress model=mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx phase=artifact_validation downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx from=Verifying to=LoadingWeights
+model_load_progress model=mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx phase=weight_mapping downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx from=LoadingWeights to=InitializingRuntime
+model_load_progress model=mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx phase=native_executor_construction downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_load_progress model=mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx phase=prompt_tokenizer_readiness downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx from=InitializingRuntime to=WarmingUp
+model_load_progress model=mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx phase=deterministic_warmup downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx from=WarmingUp to=Ready
+model_load_progress model=mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx phase=deterministic_warmup downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+MLX Air is ready at http://127.0.0.1:58068
+{"request_id":"req-1","model":"mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx","prompt_tokens":16146,"max_tokens":128,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":30116,"completion_tokens":128,"finish_reason":"length","cancelled":false,"error":null}
+{"request_id":"req-4","model":"mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx","prompt_tokens":8097,"max_tokens":128,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":25449,"completion_tokens":128,"finish_reason":"length","cancelled":false,"error":null}
+{"request_id":"req-2","model":"mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx","prompt_tokens":8043,"max_tokens":128,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":25539,"completion_tokens":128,"finish_reason":"length","cancelled":false,"error":null}
+{"request_id":"req-3","model":"mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx","prompt_tokens":8042,"max_tokens":128,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":25605,"completion_tokens":128,"finish_reason":"length","cancelled":false,"error":null}
+{"request_id":"req-5","model":"mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx","prompt_tokens":8024,"max_tokens":128,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":25646,"completion_tokens":128,"finish_reason":"length","cancelled":false,"error":null}
+{"request_id":"req-6","model":"mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx","prompt_tokens":16284,"max_tokens":128,"stream":true,"queue_time_ms":0,"ttft_ms":28337,"latency_ms":30276,"completion_tokens":128,"finish_reason":"length","cancelled":false,"error":null}
+{"request_id":"req-7","model":"mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx","prompt_tokens":16262,"max_tokens":128,"stream":true,"queue_time_ms":0,"ttft_ms":28257,"latency_ms":29503,"completion_tokens":78,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"req-8","model":"mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx","prompt_tokens":6015,"max_tokens":1,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":7277,"completion_tokens":1,"finish_reason":"length","cancelled":false,"error":null}
+{"request_id":"req-9","model":"mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx","prompt_tokens":8079,"max_tokens":128,"stream":true,"queue_time_ms":0,"ttft_ms":3529,"latency_ms":18564,"completion_tokens":128,"finish_reason":"length","cancelled":false,"error":null}
+{"request_id":"req-10","model":"mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx","prompt_tokens":8039,"max_tokens":128,"stream":true,"queue_time_ms":0,"ttft_ms":7531,"latency_ms":18732,"completion_tokens":128,"finish_reason":"length","cancelled":false,"error":null}
+{"request_id":"req-11","model":"mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx","prompt_tokens":7969,"max_tokens":128,"stream":true,"queue_time_ms":0,"ttft_ms":11422,"latency_ms":18799,"completion_tokens":128,"finish_reason":"length","cancelled":false,"error":null}
+{"request_id":"req-12","model":"mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx","prompt_tokens":7991,"max_tokens":128,"stream":true,"queue_time_ms":0,"ttft_ms":15331,"latency_ms":18839,"completion_tokens":128,"finish_reason":"length","cancelled":false,"error":null}
+{"request_id":"req-13","model":"mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx","prompt_tokens":6015,"max_tokens":1,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":7488,"completion_tokens":1,"finish_reason":"length","cancelled":false,"error":null}
+{"request_id":"req-14","model":"mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx","prompt_tokens":7977,"max_tokens":128,"stream":true,"queue_time_ms":0,"ttft_ms":3301,"latency_ms":18584,"completion_tokens":128,"finish_reason":"length","cancelled":false,"error":null}
+{"request_id":"req-17","model":"mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx","prompt_tokens":7996,"max_tokens":128,"stream":true,"queue_time_ms":0,"ttft_ms":15296,"latency_ms":18727,"completion_tokens":120,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"req-15","model":"mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx","prompt_tokens":7978,"max_tokens":128,"stream":true,"queue_time_ms":0,"ttft_ms":7314,"latency_ms":18728,"completion_tokens":128,"finish_reason":"length","cancelled":false,"error":null}
+{"request_id":"req-16","model":"mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx","prompt_tokens":8023,"max_tokens":128,"stream":true,"queue_time_ms":0,"ttft_ms":11296,"latency_ms":18767,"completion_tokens":128,"finish_reason":"length","cancelled":false,"error":null}

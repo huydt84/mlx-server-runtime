@@ -298,9 +298,11 @@ Why DeepSeek-Coder-V2-Lite took 30.1 ms per token at 16K context while its KV
 pool filled a 24 GB Mac; storing the model's compressed vectors instead of
 16 heads of keys and values (10.67× less memory per token); one Metal kernel that
 reads each page once for all heads; finding that the first correct version copied
-its 5.2 GiB pool on every step; and how prefill chunk length, more than the new
-attention, decides whether output matches `mlx-lm` token for token. Time per
-output token at 16K fell to 15.3 ms (-49%).
+its 5.2 GiB pool on every step; and a Flash MLA prefill kernel (`d_qk=192, d_v=128`)
+with 4,096-token sliced FP16 expansion that removed MLX's unfused score-matrix
+spike. Time per output token at 16K fell to 15.3–15.8 ms (-48%), 16K TTFT fell
+from 33.1 s to 28.3 s (-14%), 4 × 8K throughput rose from 22.7 to 27.2 tokens/s
+(+20%), and all trials passed under the default 20% free-memory guard.
 
 ---
 

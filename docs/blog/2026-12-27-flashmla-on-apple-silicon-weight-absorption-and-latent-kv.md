@@ -4,7 +4,7 @@ title: "FlashMLA on Apple Silicon: Weight Absorption, a Latent KV Pool, and a Po
 author: "MLX Air"
 date: 2026-12-27
 tags: [apple-silicon, mlx, metal, mla, deepseek, kv-cache, kernels, long-context]
-excerpt: "How storing DeepSeek's compressed attention vectors halved time per output token at 16K context from 30.1 ms to 15.3 ms, why the first correct version still copied its whole KV pool on every step, and what prefill chunk length does to exact token parity."
+excerpt: "How storing DeepSeek's compressed attention vectors halved time per output token at 16K context from 30.1 ms to 15.3–15.8 ms, why the first correct version copied its whole KV pool on every step, and how a Flash MLA prefill kernel with sliced latent expansion cut 16K time to first token from 33.1 s to 28.3 s while restoring the default 20% free-memory guard."
 ---
 
 ## Introduction
@@ -160,9 +160,9 @@ methods around one length is not worth a second code path.
 In the harness, a decode step at 8K fell from 18.23 ms to 12.90 ms, and at 16K
 from 24.97 ms to 15.85 ms.
 
-### What we left alone
+### What we left alone on decode
 
-With attention this cheap, the experts dominate: 6.2 ms to 6.3 ms of a
+With decode attention this cheap, the experts dominate: 6.2 ms to 6.3 ms of a
 single-token step, most of it reading expert weights from memory. We tried three
 changes and kept none:
 
@@ -173,34 +173,99 @@ changes and kept none:
 | Weighted sum as a matrix product | 6.15–6.23 ms | At most about 2%, rejected |
 | Sort experts for one token | 6.77–6.82 ms | About 8% slower, rejected |
 
+We also switched `paged_mla_decode.py` from hardcoded `float16` MMA tiles to
+matching `bfloat16` when the pool or query is `bfloat16`, eliminating silent
+overflow above 65,504 on `bfloat16` checkpoints without changing the `float16`
+DeepSeek-Coder-V2-Lite path.
+
+### Flash MLA prefill and sliced latent expansion
+
+After `d80b7a0`, prompt processing was the remaining bottleneck and memory spike:
+16K TTFT took 30.98 s, the 31,055-token recall check took 86.0 s, and peak
+temporary memory forced us to lower the benchmark free-memory guard from 20% to
+15%.
+
+Profiling a single layer at the final chunk of a 16K prompt (`Q=1024, K=16384`)
+showed why: MLX's fused Steel FlashAttention supports `d_qk = d_v <= 128`
+(136 MB peak at `128/128`), so MLA's asymmetric `d_qk = 192, d_v = 128` fell
+back to materializing the full `(1, 16, 1024, 16384)` score matrix — spiking
+peak memory from 136 MB to 720 MB per call and taking 39.86 ms (4.2 TFLOP/s).
+On top of that, every chunk re-expanded all cached latents through 4-bit
+`kv_b_proj` (13.16 ms) and copied `k_nope || broadcast(k_pe)` into a contiguous
+192-wide key buffer.
+
+`flash_mla_prefill.metal` and `flash_mla_prefill.py` fix both problems:
+
+- **Fused FlashAttention for `d_qk = 192, d_v = 128`:** Streams `K_nope` and `V`
+  in 32-token blocks through threadgroup memory with 16-byte `uint4` loads,
+  reads the shared single-head `K_pe` directly without broadcasting, keeps
+  `Q_nope` in threadgroup memory and the 8-tile `Q_pe` in registers, and reduces
+  online softmax inside each simdgroup with two `simd_shuffle_xor` instructions.
+- **Sliced FP16 expansion (`k_slice = 4096`):** Expands cached latents in
+  4,096-token slices using the already-resident FP16 `W_UK` and `W_UV` matrices
+  (zero extra weight memory) and merges slices in `float32` via `logaddexp`,
+  bounding temporary expansion buffers at 32 MiB regardless of prompt length.
+- **Larger idle prefill chunks (`2,048` tokens):** With the score-matrix spike
+  gone, idle single-prompt prefill can safely double from 1,024 to 2,048 tokens
+  per step, halving how many times cached latents and MoE weights are re-read.
+
+Single-layer diagnostic microbenchmarks (`float16`, `H = 16`, causal, lower
+latency and peak memory are better):
+
+| Variant (`Q × K`) | Time | Peak memory | Verdict |
+| --- | ---: | ---: | --- |
+| MLX SDPA (`1024 × 16384`, unfused fallback) | 40.28 ms | 782 MB | Baseline |
+| Flash MLA, `Q` in registers (`BQ=32, BK=32`) | 59.60 ms | 152 MB | Register spill, rejected |
+| Flash MLA, `Q` in registers (`BQ=64, SG=4`) | 227.97 ms | 152 MB | Severe spill (0.73 TFLOP/s), rejected |
+| Flash MLA, zero-barrier L1-direct `K/V` (`BQ=64, BK=32`) | 48.49 ms | 152 MB | Slower than SMEM staging, rejected |
+| Flash MLA, `Q_nope` in SMEM (`BQ=64, BK=64`) | 41.43 ms | 152 MB | Slower than `BK=32`, rejected |
+| **Flash MLA (`BQ=64, BK=32, PAD=8`, `K_pe` direct)** | **37.63 ms** | **152 MB (-630 MB)** | **Shipped (4.42 TFLOP/s)** |
+| MLX SDPA (`2048 × 16384`) vs **shipped Flash MLA** | 80.52 ms → **72.10 ms** | 1,330 MB → **174 MB (-1,156 MB)** | **1.12× faster** |
+| MLX SDPA (`1024 × 32768`) vs **shipped Flash MLA** | 81.43 ms → **76.71 ms** | 1,544 MB → **282 MB (-1,262 MB)** | **1.06× faster** |
+
+In a full 27-layer 16K prefill harness, peak memory dropped from 11.95 GiB to
+11.18 GiB at 1,024-token chunks (32.09 s → 28.14 s) and reached 26.41 s at
+11.69 GiB peak with 2,048-token chunks.
+
 ## Results
 
 Same machine, same suite, same prompts, 5.2 GiB pool, four trials per workload.
 Lower latency is better; higher throughput is better.
 
-| Workload and metric | Before (`535b90a`) | After (`d80b7a0`) | Change |
-| --- | ---: | ---: | --- |
-| 16K, one request: **time per output token** | 30.128 ms (CV 1.40%) | **15.325 ms** (CV 3.01%) | 49% lower, better |
-| 16K, one request: time to first token | 33,085 ms | **30,976 ms** | 6% lower, better |
-| 16K, one request: end-to-end latency | 35,583 ms | **32,458 ms** | 9% lower, better |
-| 4 × 8K: **output throughput** | 22.711 tokens/s (CV 5.34%) | **26.217 tokens/s** (CV 1.43%) | 15% higher, better |
-| 4 × 8K: time per output token | 86.734 ms | **74.859 ms** | 14% lower, better |
-| 4 × 8K: time to first token | 10,711 ms | **9,652 ms** | 10% lower, better |
-| 4 × 8K: end-to-end latency | 21,314 ms | **18,983 ms** | 11% lower, better |
+| Workload and metric | Baseline (`535b90a`) | Latent decode (`d80b7a0`) | Flash MLA prefill (`c55fc68`) | `c55fc68` vs `535b90a` |
+| --- | ---: | ---: | ---: | --- |
+| Free-memory host guard | 15% (trial 8 lowered) | 15% (trials 5–8 lowered) | **20% (default)** | Restored default |
+| 16K, one request: **time per output token** | 30.128 ms (CV 1.40%) | **15.325 ms** (CV 3.01%) | 15.750 ms (CV 3.69%) | 48% lower, better |
+| 16K, one request: time to first token | 33,085 ms | 30,976 ms (CV 0.77%) | **28,346 ms** (CV 0.22%) | 14% lower, better |
+| 16K, one request: end-to-end latency | 35,583 ms | 32,458 ms (CV 2.06%) | **29,948 ms** (CV 1.41%) | 16% lower, better |
+| 4 × 8K: **output throughput** | 22.711 tokens/s (CV 5.34%) | 26.217 tokens/s (CV 1.43%) | **27.165 tokens/s** (CV 0.81%) | 20% higher, better |
+| 4 × 8K: time per output token | 86.734 ms | 74.859 ms (CV 1.88%) | **73.470 ms** (CV 0.88%) | 15% lower, better |
+| 4 × 8K: time to first token | 10,711 ms | 9,652 ms (CV 1.64%) | **9,318 ms** (CV 1.46%) | 13% lower, better |
+| 4 × 8K: end-to-end latency | 21,314 ms | 18,983 ms (CV 1.36%) | **18,624 ms** (CV 0.85%) | 13% lower, better |
 
-KV memory per token fell from 331,776 to 31,104 bytes.
+KV memory per token fell from 331,776 to 31,104 bytes. Compared directly with
+`d80b7a0`, `c55fc68` lowered 16K TTFT by 2,630 ms (-8.5%, better), lowered 16K
+end-to-end latency by 2,510 ms (-7.7%, better), raised 4 × 8K aggregate output
+throughput by 0.948 tokens/s (+3.6%, better), and raised post-trial host free
+memory from 22%–24% to 24%–27%. The 0.425 ms difference in 16K single-stream
+TPOT (15.750 ms vs 15.325 ms) is within run-to-run variation (CV 3.69% vs 3.01%).
 
-Three caveats. The throughput row of the baseline varied by 5.34%, just above our
-5% limit, so read its 15% gain as approximate. The benchmark stops when free
-memory falls below 20%; the last baseline trial and the last four optimized trials
-ran with that limit lowered to 15%, with the swap limit unchanged. And the pool is
-fixed at 5.2 GiB for comparability, so these runs do not show the memory a smaller
-latent pool would save.
+Caveats. The throughput row of the baseline (`535b90a`) varied by 5.34%, just
+above our 5% limit, so read gains against `535b90a` on that row as approximate.
+While `535b90a` and `d80b7a0` required lowering the free-memory guard from 20%
+to 15% on later trials, all eight kept trials of `c55fc68` completed under the
+default 20% guard with 0.0 MiB swap I/O (a single round-2 server-restart warmup
+hit a transient macOS swap spike and was resumed once idle with unchanged
+default limits). Because the pool is fixed at 5.2 GiB for comparability, these
+runs do not show the memory a smaller latent pool would save.
 
 Results: [`mla-baseline-535b90a`](../../benchmarks/results/mla-baseline-535b90a/),
 [`mla-optimized-57766c2`](../../benchmarks/results/mla-optimized-57766c2/) (before
-the prompt schedule changed), and
-[`mla-optimized-d80b7a0`](../../benchmarks/results/mla-optimized-d80b7a0/).
+the prompt schedule changed),
+[`mla-optimized-d80b7a0`](../../benchmarks/results/mla-optimized-d80b7a0/) (latent
+decode + 1,024-token prefill), and
+[`mla-optimized-c55fc68`](../../benchmarks/results/mla-optimized-c55fc68/) (Flash
+MLA prefill + sliced FP16 expansion + 2,048-token idle prefill).
 
 ### Correctness
 
@@ -227,15 +292,18 @@ is not just a matter of ties.
 
 `native_mla.sh` turns this into a check. It compares greedy output with `mlx-lm`
 and accepts a difference only where the two best scores are within 0.0625.
-On the final build all 288 compared tokens matched. The same 8K prompt answered
-from the prefix cache matched 42 of 48 and then differed at a gap of 0.031. We
-had first required the cached and uncached answers to be identical, which is
-stricter than the model allows: in `mlx-lm` itself, processing the last prompt
-token separately moves some scores by up to 0.77.
+On `d80b7a0` all 288 compared tokens matched; on `c55fc68` (with 2,048-token
+idle prefill chunks and Flash MLA prefill) 252 of 288 tokens matched before
+diverging only at `mlx-lm` score margins of 0.0312 (well within 0.0625). The
+same 8K prompt answered from the prefix cache matched 42 of 48 and differed at
+the same margin of 0.0312. We had first required the cached and uncached answers
+to be identical, which is stricter than the model allows: in `mlx-lm` itself,
+processing the last prompt token separately moves some scores by up to 0.77.
 
 The script also checks that a repeated prompt reuses 8,176 cached tokens, that
 cancelling a request returns its pages, and that a fact is recalled from a
-31,055-token prompt. That prompt used 972 MiB of a 1.5 GiB pool.
+31,055-token prompt. That prompt used 972 MiB of a 1.5 GiB pool and fell from
+122 s (256-token chunks) to 86.0 s (`d80b7a0`) to **79.2 s** (`c55fc68`).
 
 ### Reproduce
 
@@ -247,10 +315,15 @@ bash mlx-host-validation/scripts/native_mla.sh
 
 ## Next Steps
 
-1. **Prompt processing.** Every prompt chunk still expands all cached vectors, so
-   cost grows with the square of the prompt: the 31,055-token recall check took
-   86 s, down from 122 s with the old prompt schedule. This is the largest remaining cost.
-2. **Temporary memory.** That expansion also needs up to 1.7 GB at 16K tokens.
-   Attending in slices would bound it.
-3. **Larger models.** DeepSeek-V3 has 128 heads. The kernel supports them and is
+1. **Eliminating cached latent re-expansion across prefill chunks.** Sliced
+   FP16 expansion and `flash_mla_prefill.metal` removed the score-matrix memory
+   spike and brought 16K TTFT down to 28.3 s (and 31K recall to 79.2 s), but
+   each chunk still re-expands earlier chunks' latents. On prompts longer than
+   16K, either expanding directly from paged latents inside the Flash kernel or
+   trading small temporary K/V buffers against chunk size could cut remaining
+   prefill work further.
+2. **MoE prefill throughput.** At 2,048-token chunks, the 26 MoE layers take
+   roughly half of total 16K prefill time.
+3. **Larger models.** DeepSeek-V3 has 128 heads. Both `paged_mla_decode.metal`
+   and `flash_mla_prefill.metal` support them and `bfloat16` MMA tiles and are
    tested on synthetic tensors, but no such checkpoint fits this machine.
