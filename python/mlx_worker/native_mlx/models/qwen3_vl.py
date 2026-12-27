@@ -39,12 +39,15 @@ from ..vision.kernels import (
 )
 from ..vision.metal_preprocess import preprocess_qwen3_vl_metal
 from ..vision.preprocess import (
+    DecodedImage,
     Qwen3VLImageConfig,
+    _pil_preprocess_qwen3_vl_single,
     build_multimodal_prefix_keys,
     decode_image_sources,
     load_qwen3_vl_image_config,
-    preprocess_qwen3_vl_images,
+    smart_resize_image,
 )
+from ..vision.vision_cache import VisionFeatureCache, vision_cache_bytes_from_env
 
 
 @dataclass(frozen=True)
@@ -679,8 +682,14 @@ class Qwen3VLForConditionalGeneration(nn.Module):
             else _chunked_position_selector(config.mrope_section, config.head_dim // 2)
         )
         mx.eval(self._inv_freq, self._position_selector)
-        self._vision_cache: Any | None = None
+        self._vision_cache: VisionFeatureCache | None = None
         self._use_fused_mrope = False
+
+    def clear_vision_cache(self) -> None:
+        """Drop all cached vision embeddings (used by cold benchmark resets)."""
+
+        if self._vision_cache is not None:
+            self._vision_cache.clear()
 
     def encode_vision(
         self,
@@ -694,26 +703,58 @@ class Qwen3VLForConditionalGeneration(nn.Module):
                 state.encoded_image_features,
                 state.encoded_deepstack or (),
             )
-        assert mm.pixel_values is not None
         started = time.perf_counter()
         if self._vision_cache is not None and len(mm.image_digests) > 0:
             merged, deepstack, hits, misses = self._encode_with_cache(mm)
             state.vision_cache_hits += hits
             state.vision_cache_misses += misses
         else:
-            merged, deepstack = self.vision_tower(mm.pixel_values, mm.image_grids)
+            pixels = self._materialize_all_pixels(mm)
+            merged, deepstack = self.vision_tower(pixels, mm.image_grids)
             mx.eval(merged, *deepstack)
             state.vision_cache_misses += len(mm.image_digests)
+        mm.extra.pop("decoded_images", None)
         state.vision_encode_ms += max(0, int((time.perf_counter() - started) * 1000))
         state.encoded_image_features = merged
         state.encoded_deepstack = deepstack
         return merged, deepstack
 
+    def _materialize_image_pixels(
+        self,
+        mm: MultimodalPrompt,
+        idx: int,
+        patch_offset: int,
+        num_patches: int,
+    ) -> mx.array:
+        if mm.pixel_values is not None:
+            return mm.pixel_values[patch_offset : patch_offset + num_patches]
+        decoded_images: tuple[DecodedImage, ...] = mm.extra["decoded_images"]
+        image_cfg: Qwen3VLImageConfig = mm.extra["image_config"]
+        resize_fn = mm.extra.get("resize_fn")
+        _, grid_h, grid_w = mm.image_grids[idx]
+        target_h = int(grid_h) * image_cfg.patch_size
+        target_w = int(grid_w) * image_cfg.patch_size
+        if resize_fn is not None:
+            return resize_fn(decoded_images[idx].image, target_h, target_w, image_cfg)
+        return _pil_preprocess_qwen3_vl_single(
+            decoded_images[idx].image, target_h, target_w, image_cfg
+        )
+
+    def _materialize_all_pixels(self, mm: MultimodalPrompt) -> mx.array:
+        if mm.pixel_values is not None:
+            return mm.pixel_values
+        chunks: list[mx.array] = []
+        offset = 0
+        for idx, grid in enumerate(mm.image_grids):
+            num_patches = int(grid[0]) * int(grid[1]) * int(grid[2])
+            chunks.append(self._materialize_image_pixels(mm, idx, offset, num_patches))
+            offset += num_patches
+        return mx.concatenate(chunks, axis=0) if len(chunks) > 1 else chunks[0]
+
     def _encode_with_cache(
         self,
         mm: MultimodalPrompt,
     ) -> tuple[mx.array, tuple[mx.array, ...], int, int]:
-        assert mm.pixel_values is not None
         num_deepstack = len(self.vision_tower.deepstack_visual_indexes)
         cached_results: list[tuple[mx.array, tuple[mx.array, ...]] | None] = []
         miss_indices: list[int] = []
@@ -721,6 +762,7 @@ class Qwen3VLForConditionalGeneration(nn.Module):
         miss_grids: list[tuple[int, int, int]] = []
         patch_offset = 0
         hits = 0
+        assert self._vision_cache is not None
         for idx, (digest, grid) in enumerate(
             zip(mm.image_digests, mm.image_grids, strict=True)
         ):
@@ -735,7 +777,7 @@ class Qwen3VLForConditionalGeneration(nn.Module):
                 cached_results.append(None)
                 miss_indices.append(idx)
                 miss_patch_slices.append(
-                    mm.pixel_values[patch_offset : patch_offset + num_patches]
+                    self._materialize_image_pixels(mm, idx, patch_offset, num_patches)
                 )
                 miss_grids.append((t, h, w))
             patch_offset += num_patches
@@ -837,6 +879,7 @@ class Qwen3VLForConditionalGeneration(nn.Module):
                     if end >= row_mm.prompt_length:
                         row_mm.state.encoded_image_features = None
                         row_mm.state.encoded_deepstack = None
+                        row_mm.extra.pop("decoded_images", None)
                 else:
                     delta = rope_deltas[row_idx] if rope_deltas is not None else 0
                     row_1d = positions[row_idx] + delta
@@ -1025,9 +1068,27 @@ class Qwen3VLMultimodalProcessor:
         decoded = decode_image_sources(image_urls, max_images=self.max_images)
         decode_ms = max(0, int((time.perf_counter() - decode_started) * 1000))
         prep_started = time.perf_counter()
-        batch = preprocess_qwen3_vl_images(
-            decoded, self.image_config, resize_fn=self.resize_fn
-        )
+        factor = self.image_config.patch_size * self.image_config.merge_size
+        merge_sq = self.image_config.merge_size * self.image_config.merge_size
+        grids_list: list[tuple[int, int, int]] = []
+        digests_list: list[str] = []
+        token_counts_list: list[int] = []
+        for item in decoded:
+            target_h, target_w = smart_resize_image(
+                item.height,
+                item.width,
+                factor=factor,
+                min_pixels=self.image_config.min_pixels,
+                max_pixels=self.image_config.max_pixels,
+            )
+            grid_h = target_h // self.image_config.patch_size
+            grid_w = target_w // self.image_config.patch_size
+            grids_list.append((1, grid_h, grid_w))
+            digests_list.append(item.sha256)
+            token_counts_list.append((grid_h * grid_w) // merge_sq)
+        grids = tuple(grids_list)
+        digests = tuple(digests_list)
+        token_counts = tuple(token_counts_list)
         preprocess_ms = max(0, int((time.perf_counter() - prep_started) * 1000))
         template_messages = _render_multimodal_template_messages(request.messages)
         kwargs: dict[str, Any] = {}
@@ -1051,48 +1112,53 @@ class Qwen3VLMultimodalProcessor:
         img_idx = 0
         for tok in base_tokens:
             if tok == image_tok:
-                if img_idx >= len(batch.token_counts):
+                if img_idx >= len(token_counts):
                     raise ValueError(
                         "chat template produced more image placeholders than provided images"
                     )
-                count = batch.token_counts[img_idx]
+                count = token_counts[img_idx]
                 start_pos = len(expanded_tokens)
                 expanded_tokens.extend([image_tok] * count)
                 visual_positions.extend(range(start_pos, start_pos + count))
                 img_idx += 1
             else:
                 expanded_tokens.append(tok)
-        if img_idx != len(batch.token_counts):
+        if img_idx != len(token_counts):
             raise ValueError(
-                f"chat template consumed {img_idx} images, expected {len(batch.token_counts)}"
+                f"chat template consumed {img_idx} images, expected {len(token_counts)}"
             )
         prompt_tokens = tuple(expanded_tokens)
         prefix_keys = build_multimodal_prefix_keys(
             prompt_tokens,
             image_token_id=image_tok,
-            image_digests=batch.digests,
-            image_grids=batch.grids,
-            image_token_counts=batch.token_counts,
+            image_digests=digests,
+            image_grids=grids,
+            image_token_counts=token_counts,
         )
         mrope_positions, rope_delta = compute_qwen3_vl_mrope_positions(
             prompt_tokens,
-            batch.grids,
+            grids,
             spatial_merge_size=self.config.vision_config.spatial_merge_size,
             image_token_id=image_tok,
             vision_start_token_id=self.config.vision_start_token_id,
         )
         mm = MultimodalPrompt(
-            pixel_values=batch.pixel_values,
-            image_grid_thw=batch.image_grid_thw,
-            image_digests=batch.digests,
-            image_grids=batch.grids,
-            image_token_counts=batch.token_counts,
+            pixel_values=None,
+            image_grid_thw=mx.array(grids, dtype=mx.int32),
+            image_digests=digests,
+            image_grids=grids,
+            image_token_counts=token_counts,
             visual_token_indices=tuple(visual_positions),
             prompt_length=len(prompt_tokens),
             mrope_positions=mrope_positions,
             rope_delta=rope_delta,
             image_decode_ms=decode_ms,
             image_preprocess_ms=preprocess_ms,
+            extra={
+                "decoded_images": decoded,
+                "image_config": self.image_config,
+                "resize_fn": self.resize_fn,
+            },
             state=MultimodalState(),
         )
         return prompt_tokens, prefix_keys, mm
@@ -1297,6 +1363,9 @@ def build_qwen3_vl_model(
     model.load_weights(sanitized, strict=True)
     if _env_flag("MLX_RUNTIME_VLM_FAST_PATCH_GEMM", default=False):
         model.vision_tower.patch_embed.precompute_linear_weight()
+    cache_bytes = vision_cache_bytes_from_env()
+    if cache_bytes > 0:
+        model._vision_cache = VisionFeatureCache(cache_bytes)
     _configure_qwen3_vl_kernels(model)
     model.eval()
     mx.eval(model.parameters())

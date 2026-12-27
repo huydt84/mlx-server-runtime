@@ -283,6 +283,8 @@ class NativeContinuousScheduler:
         self._pending_events: list[SchedulerEvent] = []
         self._arrival_counter = 0
         self._scheduler_round = 0
+        self._multimodal_decode_burst = 0
+        self._multimodal_decode_pacing = 4
         self._last_step_prefilled = False
         self._in_flight: _SchedulerInFlight | None = None
         self._kv_admission_waits = 0
@@ -644,6 +646,12 @@ class NativeContinuousScheduler:
             raise RuntimeError("benchmark reset requires an idle scheduler")
         self._pending_events.clear()
         self._last_step_prefilled = False
+        self._multimodal_decode_burst = 0
+        if clear_cache:
+            model = getattr(self._executor, "model", None)
+            clear_vision = getattr(model, "clear_vision_cache", None)
+            if callable(clear_vision):
+                clear_vision()
         if reset_counters:
             self._arrival_counter = 0
             self._scheduler_round = 0
@@ -714,8 +722,18 @@ class NativeContinuousScheduler:
             if self._decode_ready(state)
         ]
         prefill_states = self._prefill_candidates()
+        if decode_work and prefill_states:
+            vision_heavy = all(_state_needs_vision_encode(s) for s in prefill_states)
+            if (
+                vision_heavy
+                and self._multimodal_decode_burst < self._multimodal_decode_pacing
+            ):
+                self._multimodal_decode_burst += 1
+                self._last_step_prefilled = False
+                return decode_work
         if decode_work and (not prefill_states or self._last_step_prefilled):
             self._last_step_prefilled = False
+            self._multimodal_decode_burst += 1
             if len(decode_work) == 1 and not prefill_states:
                 return [self._with_draft(decode_work[0])]
             return decode_work
@@ -724,7 +742,10 @@ class NativeContinuousScheduler:
         )
         if not selected and decode_work:
             self._last_step_prefilled = False
+            self._multimodal_decode_burst += 1
             return decode_work
+        if any(_state_needs_vision_encode(item.state) for item in selected):
+            self._multimodal_decode_burst = 0
         return selected
 
     @staticmethod
@@ -807,7 +828,11 @@ class NativeContinuousScheduler:
         kv_available = self._kv_available_pages()
         window_available = self._window_available_pages()
         admission_blocked = False
+        admitted_vision = False
         for state in prefill_states[:prefill_limit]:
+            needs_vision = _state_needs_vision_encode(state)
+            if needs_vision and admitted_vision:
+                continue
             request_id = state.work.request_id
             if state.cache_handle is None:
                 if admission_blocked:
@@ -853,6 +878,8 @@ class NativeContinuousScheduler:
                 state.running_started_at = time.perf_counter()
                 self._running[request_id] = state
             admitted.append(state)
+            if needs_vision:
+                admitted_vision = True
         self._last_step_prefilled = True
         chunk = self._prefill_step_size
         if admitted and not decode_waiting:
@@ -1400,6 +1427,15 @@ class NativeContinuousScheduler:
                 },
             )
         )
+
+
+def _state_needs_vision_encode(state: _ScheduledState) -> bool:
+    mm = state.work.multimodal
+    if mm is None or mm.state.encoded_image_features is not None:
+        return False
+    if not mm.visual_token_indices:
+        return False
+    return state.prompt_cursor <= mm.visual_token_indices[-1]
 
 
 def _elapsed_ms(started: float) -> int:

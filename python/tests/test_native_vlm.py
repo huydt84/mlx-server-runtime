@@ -913,3 +913,136 @@ def test_bicubic_pil_exact_metal_zero_pixel_error() -> None:
     assert e_pil[0].local_patches is not None and e_met[0].local_patches is not None
     mx.eval(e_pil[0].local_patches, e_met[0].local_patches)
     assert mx.array_equal(e_pil[0].local_patches, e_met[0].local_patches)
+
+
+def test_vision_feature_cache_lru_and_cross_prompt_reuse(tmp_path: Path) -> None:
+    from mlx_worker.native_mlx.vision.vision_cache import VisionFeatureCache
+
+    vcache = VisionFeatureCache(max_bytes=128)
+    a = mx.zeros((16,), dtype=mx.float32)
+    b = mx.ones((16,), dtype=mx.float32)
+    c = mx.full((16,), 2.0, dtype=mx.float32)
+    mx.eval(a, b, c)
+    vcache.put(("img-a", (1, 4, 4)), (a, ()))
+    vcache.put(("img-b", (1, 4, 4)), (b, ()))
+    assert len(vcache) == 2
+    assert vcache.get(("img-a", (1, 4, 4))) is not None
+    vcache.put(("img-c", (1, 4, 4)), (c, ()))
+    assert vcache.get(("img-b", (1, 4, 4))) is None
+    assert vcache.get(("img-a", (1, 4, 4))) is not None
+    assert vcache.get(("img-c", (1, 4, 4))) is not None
+    vcache.clear()
+    assert len(vcache) == 0
+    assert vcache.bytes_used == 0
+
+    runtime, model = _build_tiny_vlm_runtime(tmp_path, execution_mode="overlap")
+    model._vision_cache = VisionFeatureCache(max_bytes=16 * 1024 * 1024)
+    uri = _png_data_uri(32, 32, (80, 140, 220))
+
+    tower_calls = 0
+    orig_tower = model.vision_tower.__call__
+
+    def counted_tower(*args, **kwargs):
+        nonlocal tower_calls
+        tower_calls += 1
+        return orig_tower(*args, **kwargs)
+
+    model.vision_tower.__class__ = type(
+        "CountedVisionTower",
+        (model.vision_tower.__class__,),
+        {"__call__": lambda self, *a, **kw: counted_tower(*a, **kw)},
+    )
+
+    _run_request(
+        runtime,
+        "sys-a",
+        [
+            ChatMessage(role="system", content="system prompt alpha"),
+            ChatMessage(
+                role="user",
+                content=(ImageContent(url=uri), TextContent(text="inspect image")),
+            ),
+        ],
+    )
+    assert tower_calls == 1
+    assert model._vision_cache.misses == 1
+
+    _run_request(
+        runtime,
+        "sys-b",
+        [
+            ChatMessage(role="system", content="different system prompt beta"),
+            ChatMessage(
+                role="user",
+                content=(ImageContent(url=uri), TextContent(text="inspect image")),
+            ),
+        ],
+    )
+    assert tower_calls == 1
+    assert model._vision_cache.hits >= 1
+
+    runtime.benchmark_reset(clear_cache=True, reset_counters=True)
+    assert len(model._vision_cache) == 0
+    runtime.close()
+
+
+def test_mixed_roofline_scheduler_paces_multimodal_against_active_decode(
+    tmp_path: Path,
+) -> None:
+    runtime, _ = _build_tiny_vlm_runtime(tmp_path, execution_mode="serial")
+    uri = _png_data_uri(32, 32, (120, 60, 200))
+
+    text_req = ChatCompletionRequest(
+        request_id="decode-stream",
+        model="tiny-qwen3-vl",
+        messages=[ChatMessage(role="user", content="stream text tokens steadily")],
+        max_tokens=8,
+        temperature=0.0,
+        top_p=1.0,
+        max_prompt_tokens=512,
+        max_completion_tokens=64,
+        max_total_tokens_per_request=512,
+        stream=True,
+    )
+    runtime.submit(text_req)
+    first_decode_seen = False
+    while not first_decode_seen:
+        for ev in runtime.tick():
+            if ev.kind == "delta" and ev.payload.request_id == "decode-stream":
+                first_decode_seen = True
+
+    mm_req = ChatCompletionRequest(
+        request_id="vision-arrive",
+        model="tiny-qwen3-vl",
+        messages=[
+            ChatMessage(
+                role="user",
+                content=(ImageContent(url=uri), TextContent(text="describe screen")),
+            )
+        ],
+        max_tokens=3,
+        temperature=0.0,
+        top_p=1.0,
+        max_prompt_tokens=512,
+        max_completion_tokens=64,
+        max_total_tokens_per_request=512,
+        stream=True,
+    )
+    runtime.submit(mm_req)
+
+    decode_tokens_before_mm_first_token = 0
+    mm_started = False
+    completed: set[str] = set()
+    while not runtime.idle():
+        for ev in runtime.tick():
+            if ev.kind == "delta":
+                if ev.payload.request_id == "vision-arrive":
+                    mm_started = True
+                elif ev.payload.request_id == "decode-stream" and not mm_started:
+                    decode_tokens_before_mm_first_token += 1
+            elif ev.kind == "response":
+                completed.add(ev.payload.request_id)
+
+    assert completed == {"decode-stream", "vision-arrive"}
+    assert decode_tokens_before_mm_first_token >= 3
+    runtime.close()

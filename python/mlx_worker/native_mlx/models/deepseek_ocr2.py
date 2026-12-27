@@ -39,6 +39,7 @@ from ..vision.preprocess import (
     build_multimodal_prefix_keys,
     decode_image_sources,
 )
+from ..vision.vision_cache import VisionFeatureCache, vision_cache_bytes_from_env
 from .lfm2 import SwitchGLU
 
 DEFAULT_IMAGE_TOKEN = "<image>"
@@ -891,7 +892,13 @@ class DeepseekOCR2ForCausalLM(nn.Module):
         )
         self.view_separator = mx.zeros((config.projector_n_embed,))
         self.language_model = DeepseekOCR2LanguageModel(config)
-        self._vision_cache: Any | None = None
+        self._vision_cache: VisionFeatureCache | None = None
+
+    def clear_vision_cache(self) -> None:
+        """Drop all cached DeepEncoder V2 visual embeddings."""
+
+        if self._vision_cache is not None:
+            self._vision_cache.clear()
 
     def _encode_single_entry(self, entry: DeepseekOCR2ImageEntry) -> mx.array:
         parts: list[mx.array] = []
@@ -914,11 +921,16 @@ class DeepseekOCR2ForCausalLM(nn.Module):
         state = mm.state
         if state.encoded_image_features is not None:
             return state.encoded_image_features
-        entries: tuple[DeepseekOCR2ImageEntry, ...] = mm.extra["ocr_entries"]
+        entries: tuple[DeepseekOCR2ImageEntry, ...] | None = mm.extra.get("ocr_entries")
+        decoded_images: tuple[DecodedImage, ...] | None = mm.extra.get("decoded_images")
+        image_cfg: DeepseekOCR2ImageConfig | None = mm.extra.get("image_config")
+        use_metal_resize = bool(mm.extra.get("use_metal_resize", False))
         started = time.perf_counter()
         encoded_parts: list[mx.array] = []
-        for idx, entry in enumerate(entries):
-            cache_key = (mm.image_digests[idx], mm.image_grids[idx])
+        for idx, (digest, grid) in enumerate(
+            zip(mm.image_digests, mm.image_grids, strict=True)
+        ):
+            cache_key = (digest, grid)
             cached = (
                 self._vision_cache.get(cache_key)
                 if self._vision_cache is not None
@@ -928,12 +940,26 @@ class DeepseekOCR2ForCausalLM(nn.Module):
                 encoded_parts.append(cached[0])
                 state.vision_cache_hits += 1
             else:
+                if entries is not None:
+                    entry = entries[idx]
+                else:
+                    assert decoded_images is not None and image_cfg is not None
+                    built, *_ = preprocess_deepseek_ocr2_images(
+                        [decoded_images[idx]],
+                        image_cfg,
+                        tokens_per_patch=self.config.qwen2_encoder_config.query_768_tokens,
+                        tokens_per_global=self.config.qwen2_encoder_config.query_1024_tokens,
+                        use_metal_resize=use_metal_resize,
+                    )
+                    entry = built[0]
                 feats = self._encode_single_entry(entry)
                 mx.eval(feats)
                 encoded_parts.append(feats)
                 state.vision_cache_misses += 1
                 if self._vision_cache is not None:
                     self._vision_cache.put(cache_key, (feats, ()))
+        mm.extra.pop("decoded_images", None)
+        mm.extra.pop("ocr_entries", None)
         combined = (
             mx.concatenate(encoded_parts, axis=0)
             if len(encoded_parts) > 1
@@ -984,6 +1010,8 @@ class DeepseekOCR2ForCausalLM(nn.Module):
                         )
                     if end >= row_mm.prompt_length:
                         row_mm.state.encoded_image_features = None
+                        row_mm.extra.pop("decoded_images", None)
+                        row_mm.extra.pop("ocr_entries", None)
                 updated_rows.append(row_hidden)
             if any_visual:
                 hidden = mx.stack(updated_rows, axis=0)
@@ -1268,30 +1296,52 @@ class DeepseekOCR2MultimodalProcessor:
         decoded = decode_image_sources(image_urls, max_images=self.max_images)
         decode_ms = max(0, int((time.perf_counter() - decode_started) * 1000))
         prep_started = time.perf_counter()
-        entries, digests, grids, token_counts = preprocess_deepseek_ocr2_images(
-            decoded,
-            self.image_config,
-            tokens_per_patch=self.config.qwen2_encoder_config.query_768_tokens,
-            tokens_per_global=self.config.qwen2_encoder_config.query_1024_tokens,
-            use_metal_resize=self.use_metal_resize,
-        )
+        tokens_per_patch = self.config.qwen2_encoder_config.query_768_tokens
+        tokens_per_global = self.config.qwen2_encoder_config.query_1024_tokens
+        digests_list: list[str] = []
+        grids_list: list[tuple[int, int, int]] = []
+        token_counts_list: list[int] = []
+        for item in decoded:
+            if self.image_config.cropping and self.image_config.min_patches > 0:
+                cols, rows = select_ocr_crop_grid(
+                    item.width,
+                    item.height,
+                    min_num=self.image_config.min_patches,
+                    max_num=self.image_config.max_patches,
+                    image_size=self.image_config.image_size,
+                )
+                num_patches = cols * rows
+                spatial_crop = (cols, rows)
+            else:
+                num_patches = 0
+                spatial_crop = (0, 0)
+            digests_list.append(item.sha256)
+            grids_list.append((1, spatial_crop[0], spatial_crop[1]))
+            token_counts_list.append(
+                num_patches * tokens_per_patch
+                + tokens_per_global
+                + TOKENS_VIEW_SEPARATOR
+            )
+        digests = tuple(digests_list)
+        grids = tuple(grids_list)
+        token_counts = tuple(token_counts_list)
         preprocess_ms = max(0, int((time.perf_counter() - prep_started) * 1000))
         conversation = _render_ocr_conversation(
             request.messages, self.image_config.image_token
         )
         image_token = self.image_config.image_token
         placeholder_count = conversation.count(image_token)
-        if placeholder_count != len(entries):
+        if placeholder_count != len(token_counts):
             raise ValueError(
                 f"DeepSeek-OCR-2 prompt has {placeholder_count} image tags for "
-                f"{len(entries)} images"
+                f"{len(token_counts)} images"
             )
         raw_tokenizer = getattr(tokenizer, "_tokenizer", tokenizer)
         image_tok_id = self.config.image_token_id
         splits = conversation.split(image_token)
         prompt_tokens_list: list[int] = [self.config.bos_token_id]
         visual_positions: list[int] = []
-        for seg_idx, entry in enumerate(entries):
+        for seg_idx, num_img_tokens in enumerate(token_counts):
             seg_text = splits[seg_idx]
             if seg_text:
                 prompt_tokens_list.extend(
@@ -1299,8 +1349,8 @@ class DeepseekOCR2MultimodalProcessor:
                     for tok in raw_tokenizer.encode(seg_text, add_special_tokens=False)
                 )
             start_pos = len(prompt_tokens_list)
-            prompt_tokens_list.extend([image_tok_id] * entry.num_tokens)
-            visual_positions.extend(range(start_pos, start_pos + entry.num_tokens))
+            prompt_tokens_list.extend([image_tok_id] * num_img_tokens)
+            visual_positions.extend(range(start_pos, start_pos + num_img_tokens))
         tail = splits[-1]
         if tail:
             prompt_tokens_list.extend(
@@ -1326,7 +1376,11 @@ class DeepseekOCR2MultimodalProcessor:
             rope_delta=0,
             image_decode_ms=decode_ms,
             image_preprocess_ms=preprocess_ms,
-            extra={"ocr_entries": entries},
+            extra={
+                "decoded_images": decoded,
+                "image_config": self.image_config,
+                "use_metal_resize": self.use_metal_resize,
+            },
             state=MultimodalState(),
         )
         return prompt_tokens, prefix_keys, mm
@@ -1627,6 +1681,9 @@ def build_deepseek_ocr2_model(
     sanitized = [(name, _sanitize_conv2d_weight(name, arr)) for name, arr in stacked]
     _quantize_deepseek_ocr2(model, config, sanitized)
     model.load_weights(sanitized, strict=True)
+    cache_bytes = vision_cache_bytes_from_env()
+    if cache_bytes > 0:
+        model._vision_cache = VisionFeatureCache(cache_bytes)
     _configure_deepseek_ocr2_kernels(model)
     model.eval()
     mx.eval(model.parameters())
