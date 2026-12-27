@@ -20,6 +20,7 @@ from typing import Any, ClassVar
 import mlx.core as mx
 
 from .attention import AttentionBackendCapabilities
+from .block_attention import block_diffusion_attention, supports_block_attention
 from .cache import (
     BatchCacheReservation,
     PagedKVCacheBackend,
@@ -86,6 +87,18 @@ class BlockSpan:
         return mx.array(
             [page for cache in self.caches for page in cache.block_table[-pages:]],
             dtype=mx.int32,
+        )
+
+    def fits_kernel(self, query_heads: int) -> bool:
+        """Report whether every query attends to its row's whole cache."""
+
+        backend = self.backend
+        return (
+            self.tokens == backend.page_size
+            and backend.dtype in (mx.float16, mx.bfloat16)
+            and supports_block_attention(
+                query_heads, backend.num_kv_heads, backend.head_dim, self.tokens
+            )
         )
 
     def write(self, layer_index: int, keys: mx.array, values: mx.array) -> None:
@@ -180,14 +193,25 @@ class BlockAttentionContext:
 
         if mask is not None or window_size is not None:
             raise ValueError("block-diffusion attention defines its own mask")
-        self.span.write(self.layer_index, keys, values)
-        dense_keys, dense_values = self.span.gather(self.layer_index)
+        span, layer = self.span, self.layer_index
+        span.write(layer, keys, values)
+        if span.fits_kernel(queries.shape[1]):
+            return block_diffusion_attention(
+                queries,
+                span.backend.key_pages[layer],
+                span.backend.value_pages[layer],
+                span.block_tables,
+                span.lengths,
+                max_length=max(span.total_lengths),
+                scale=scale,
+            )
+        dense_keys, dense_values = span.gather(layer)
         return mx.fast.scaled_dot_product_attention(
             queries,
             dense_keys,
             dense_values,
             scale=scale,
-            mask=self.span.visible_keys,
+            mask=span.visible_keys,
         )
 
 
