@@ -10,6 +10,7 @@ import mlx.core as mx
 from mlx import nn
 
 from ..activations import swiglu
+from ..grouped_experts import grouped_expert_glu, supports_grouped_experts
 from ..interfaces import ForwardBatch, LayerAttentionContext, select_logits_positions
 from ..mapping import (
     WeightIndex,
@@ -258,10 +259,15 @@ class LLaDA2MoE(nn.Module):
 
     def __call__(self, x: mx.array) -> mx.array:
         experts, weights = self.gate(x)
-        output = (self.switch_mlp(x, experts) * weights[..., None]).sum(axis=-2)
+        output = (self._run_experts(x, experts) * weights[..., None]).sum(axis=-2)
         if self.shared_experts is not None:
             output = output + self.shared_experts(x)
         return output
+
+    def _run_experts(self, x: mx.array, experts: mx.array) -> mx.array:
+        if supports_grouped_experts(self.switch_mlp, x.dtype, experts.size):
+            return grouped_expert_glu(self.switch_mlp, x, experts)
+        return self.switch_mlp(x, experts)
 
 
 class LLaDA2DecoderLayer(nn.Module):
