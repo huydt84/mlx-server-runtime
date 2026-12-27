@@ -1,0 +1,26 @@
+[server]
+host = "127.0.0.1"
+port = 65194
+
+[worker]
+python = "/Users/huydinhtrong/Library/Application Support/mlx-air/environments/benchmark/0.7.0/1f63bb01ce54f83282e773b655df3f1b1d4e9b08c1b5d272882e15bb90f798a4/bin/python3"
+module = "mlx_worker.main"
+backend = "native-mlx"
+model = "mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx"
+ipc_path = "/tmp/mlx-air-501/benchmark-68753-74eaf1b2c8b2.sock"
+
+[generation]
+temperature = 0.0
+top_p = 1.0
+max_tokens = 128
+
+[limits]
+max_pending_requests = 8
+max_active_requests = 4
+max_prompt_tokens = 13256
+max_completion_tokens = 128
+request_timeout_seconds = 300
+
+[telemetry]
+enable_prometheus = true
+metrics_path = "/metrics"

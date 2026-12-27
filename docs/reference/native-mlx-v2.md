@@ -26,6 +26,8 @@ The registered architecture classes and their known-good checkpoints are:
 | `Qwen4MoeForConditionalGeneration` (text only, SSD Engram + budgeted MoE residency) | `unsloth/Qwen4-35B-A3B-MLX-4bit` |
 | `Qwen3VLForConditionalGeneration` (native VLM: text + images) | `mlx-community/Qwen3-VL-4B-Instruct-4bit` |
 | `DeepseekOCR2ForCausalLM` (native document OCR: text + images) | `mlx-community/DeepSeek-OCR-2-4bit` |
+| `DeepseekV2ForCausalLM` ([MLA with a latent KV pool](../adr/0026-mla-weight-absorption-and-latent-kv-cache.md)) | `mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx` |
+| `DeepseekV3ForCausalLM` (same graph; checked with synthetic weights only) | none validated |
 
 A checkpoint without `architectures` is matched by model type only where a
 registered class implements its weight format: `prism_hadamard_qwen35` maps to
@@ -89,7 +91,11 @@ request is decoding).
 Inkling-2-Mini and Neutrino-2 read faster in larger chunks. While no request is
 decoding, their prompts share a full step of prompt concurrency times chunk size
 tokens: with the defaults, one prompt reads 1,024 tokens per step and two read
-512 each ([ADR-0021](../adr/0021-idle-prefill-budget.md)). Streams that are
+512 each ([ADR-0021](../adr/0021-idle-prefill-budget.md)). DeepSeek
+MLA models prefill one prompt per step, in chunks of twice
+`MLX_RUNTIME_TEXT_PREFILL_CHUNK_SIZE` while another request decodes and of the
+whole step's token budget otherwise
+([ADR-0026](../adr/0026-mla-weight-absorption-and-latent-kv-cache.md)). Streams that are
 already decoding are not paused for longer, but a request that arrives while a
 lone long prompt is read waits for its current chunk, up to about 2.4 s for
 Neutrino-2 on an M4 Pro.
@@ -135,6 +141,7 @@ Useful native-v2 environment variables:
 | `MLX_RUNTIME_VLM_METAL_RESIZE` | `0`, `1` | PIL-exact fixed-point Metal bicubic resize and fused patchify/view preprocessing (`1` by default) |
 | `MLX_RUNTIME_VLM_PACKED_VIT_ATTENTION` | `0`, `1` | Opt-in packed `varlen` ViT FlashAttention and fused SAM relative-position attention (`0` by default; `varlen` auto-engages for 16+ packed images) |
 | `MLX_RUNTIME_VLM_FAST_PATCH_GEMM` | `0`, `1` | Opt-in Qwen3-VL `PatchEmbed` Conv3d-to-GEMM path (`0` by default to preserve bit-exact greedy parity) |
+| `MLX_RUNTIME_MLA_ABSORB_CROSSOVER` | non-negative integer | DeepSeek MLA models: steps with fewer tokens per row than this attend to the cached latents directly, longer steps expand them into per-head keys and values (default `128`; `0` always expands) |
 
 Invalid native execution-backend, execution-mode, page-size, KV-bits, prefix-cache
 strategy, or scheduler-policy values must fail startup. They must not silently

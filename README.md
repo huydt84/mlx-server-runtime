@@ -53,7 +53,8 @@ Mac's Metal working set for the weights and KV cache together, like vLLM's
 The default backend is `native-mlx`, which serves the architectures listed in
 [native-mlx](docs/reference/native-mlx-v2.md#support-boundary) with a paged KV
 cache, including native vision-language and document OCR models
-(`Qwen3-VL-4B-Instruct-4bit`, `DeepSeek-OCR-2-4bit`) directly via `--model`.
+(`Qwen3-VL-4B-Instruct-4bit`, `DeepSeek-OCR-2-4bit`) and DeepSeek MLA models
+(`DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx`) directly via `--model`.
 Add `--backend v1` to serve any other `mlx-lm` checkpoint or a legacy
 `--vlm-model` sidecar; a checkpoint native-mlx does not implement fails at
 startup and names that flag.

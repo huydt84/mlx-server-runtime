@@ -34,6 +34,7 @@ what it costs. Code comments are banned in this repository (see
 | [0023](0023-four-bit-full-context-kv.md) | Four-bit KV for layers that keep the whole context | Accepted |
 | [0024](0024-packed-forward-for-retrieval-models.md) | Packed forward pass for embedding and reranking models | Accepted |
 | [0025](0025-native-vlm-and-multimodal-prefix-cache.md) | Native vision-language serving, multimodal prefix caching, and Metal vision kernels | Accepted |
+| [0026](0026-mla-weight-absorption-and-latent-kv-cache.md) | MLA weight absorption, latent KV pool, and shared-latent decode kernel | Accepted |
 
 The [2026-11-22 comment audit](comment-audit-2026-11-22.md) lists every comment
 that ADRs 0002–0010 replaced.

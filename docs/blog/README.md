@@ -290,11 +290,25 @@ and warm Qwen3-VL TTFT to 67.3 ms (-22.7%, 46.7× faster than cold).
 
 ---
 
+**Dec 27, 2026 · 9 min read**
+
+### [FlashMLA on Apple Silicon: Weight Absorption, a Latent KV Pool, and a Pool Copied on Every Step](2026-12-27-flashmla-on-apple-silicon-weight-absorption-and-latent-kv.md)
+
+Why DeepSeek-Coder-V2-Lite took 30.1 ms per token at 16K context while its KV
+pool filled a 24 GB Mac; storing the model's compressed vectors instead of
+16 heads of keys and values (10.67× less memory per token); one Metal kernel that
+reads each page once for all heads; finding that the first correct version copied
+its 5.2 GiB pool on every step; and how prefill chunk length, more than the new
+attention, decides whether output matches `mlx-lm` token for token. Time per
+output token at 16K fell to 15.3 ms (-49%).
+
+---
+
 ## Reading paths
 
 - **New to LLM inference:** 2, 5, 3, 6, 8, 11, 18.
-- **Apple Silicon and MLX specifics:** 3, 4, 6, 9, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25.
-- **Running or operating MLX Air:** 1, 10, 11, 18, 23, 24, 25.
+- **Apple Silicon and MLX specifics:** 3, 4, 6, 9, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26.
+- **Running or operating MLX Air:** 1, 10, 11, 18, 23, 24, 25, 26.
 
 ## Writing a post
 
