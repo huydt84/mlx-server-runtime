@@ -136,8 +136,10 @@ fn decode_vector(encoded: &str) -> Option<Vec<f32>> {
         return None;
     }
     let vector: Vec<f32> = bytes
-        .chunks_exact(4)
-        .map(|word| f32::from_le_bytes([word[0], word[1], word[2], word[3]]))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|word| f32::from_le_bytes(*word))
         .collect();
     vector
         .iter()
