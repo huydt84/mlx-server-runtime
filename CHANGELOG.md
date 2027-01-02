@@ -4,6 +4,18 @@ All notable changes to MLX Server Runtime and the `mlx-air` distribution are
 recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.9.0](https://github.com/huydt84/mlx-server-runtime/compare/v0.8.2...v0.9.0) (2027-01-02)
+
+
+### Added
+
+* **world-model:** serve native V-JEPA 2, V-JEPA 2-AC, and V-JEPA 2.1 world models ([f1f6ffb](https://github.com/huydt84/mlx-server-runtime/commit/f1f6ffbca3d0d7d0dac1cb96a26cff6356831ecd))
+
+
+### Performance
+
+* **world-model:** add fused 3D-RoPE Metal kernel, frame-causal KV cache, and world_model benchmarks ([f9fd6f9](https://github.com/huydt84/mlx-server-runtime/commit/f9fd6f90717e0a1a01606c4fd75888b26b9a07b8))
+
 ## [0.8.2](https://github.com/huydt84/mlx-server-runtime/compare/v0.8.1...v0.8.2) (2027-01-02)
 
 
