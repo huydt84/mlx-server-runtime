@@ -108,7 +108,6 @@ Add an `ArchitectureSpec` entry in
 `python/mlx_worker/native_mlx/registry.py`. The entry connects:
 
 - the exact class named in `config.json` under `architectures[0]`;
-- one known-good checkpoint;
 - compatibility probes;
 - the configuration parser;
 - the weight adapter;
@@ -127,10 +126,8 @@ Extend `python/tests/test_native_mlx.py` with tests for:
 - checkpoint-name canonicalization and unsupported tensor names;
 - strict weight loading and quantization selection;
 - tensor shapes for prefill and decode;
-- unequal-length batching;
-- KV continuation and release;
-- absence of runtime, scheduler, executor, worker, and IPC dependencies in the
-  model module.
+- unequal-length batching; and
+- KV continuation and release.
 
 Use a tiny deterministic configuration. Unit tests should not download a full
 checkpoint.
