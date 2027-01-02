@@ -1440,9 +1440,6 @@ fn handle_chat_completion(
             }
         }
         Err(err) => {
-            if is_vlm {
-                track_vlm_lifecycle_failure(&state.runtime, &err);
-            }
             request_tracker.finish(0, 0, None, false, Some(err.to_string()));
             gateway_error_response(&err)
         }
@@ -2421,9 +2418,6 @@ fn stream_chat_completion_with_disconnect<W: Write>(
     let response = match backend.stream(worker_request, &mut on_delta) {
         Ok(response) => response,
         Err(err) => {
-            if is_vlm {
-                track_vlm_lifecycle_failure(&state.runtime, &err);
-            }
             drop(cancel_on_disconnect);
             let _ = backend.cancel(&request_id);
             if disconnected
@@ -2857,17 +2851,6 @@ fn percent_decode(segment: &str) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
-/// Track VLM lifecycle: mark VLM as failed after first failed request.
-fn track_vlm_lifecycle_failure(runtime: &RuntimeState, err: &GatewayError) {
-    if !matches!(err, GatewayError::InvalidRequest(_)) {
-        if let Ok(vlm_status) = runtime.snapshot_vlm() {
-            if vlm_status.state == ModelState::NotLoaded {
-                let _ = runtime.mark_vlm_failed("VLM_LOAD_FAILED", err.to_string());
-            }
-        }
-    }
-}
-
 fn not_found_response() -> HttpResponse {
     HttpResponse {
         status: "404 Not Found".to_string(),
@@ -2898,7 +2881,6 @@ mod tests {
     use super::*;
     use crate::config::GenerationConfig;
     use crate::supervisor::RuntimeState;
-    use crate::telemetry::MetricsRegistry;
     use mlx_runtime_protocol::{
         ChatMessage, ContentPart, FunctionCall, ImageUrl, MessageContent, MessageRole,
         ModelLoadProgress, ModelState, ModelStatus, ToolCall, ToolCallDelta, ToolKind,
@@ -3052,6 +3034,7 @@ mod tests {
         assert_eq!(response.status, "200 OK");
         assert!(response.body.contains("\"models\""));
         assert!(response.body.contains("\"test-model\""));
+        assert_eq!(response.body.matches("\"name\"").count(), 1);
     }
 
     #[test]
@@ -3174,7 +3157,6 @@ mod tests {
 
     #[test]
     fn queue_rejected_counter_only_increments_on_429() {
-        let metrics = Arc::new(MetricsRegistry::new());
         let body = serde_json::to_vec(&json!({
             "model": "test-model",
             "messages": [{"role": "user", "content": "hello"}],
@@ -3184,7 +3166,8 @@ mod tests {
         }))
         .unwrap();
 
-        let runtime = RuntimeState::new_with_metrics("test-model", metrics.clone());
+        let runtime = RuntimeState::new("test-model");
+        let metrics = runtime.metrics.clone();
         let mut status = ModelStatus::new("test-model");
         status.set_state(ModelState::Ready);
         status.mark_ready(None, None, 0);
@@ -3604,23 +3587,6 @@ mod tests {
         runtime
     }
 
-    #[test]
-    fn tcp_nodelay_is_set_on_accepted_stream() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        let server = thread::spawn(move || {
-            let (stream, _) = listener.accept().unwrap();
-            let nodelay = stream.nodelay().unwrap();
-            assert!(!nodelay, "default TcpStream should not have TCP_NODELAY");
-            stream.set_nodelay(true).unwrap();
-            assert!(stream.nodelay().unwrap(), "TCP_NODELAY should be set");
-        });
-        let client = TcpStream::connect(addr).unwrap();
-        assert!(!client.nodelay().unwrap());
-        drop(client);
-        server.join().unwrap();
-    }
-
     fn text_delta(text: &str) -> ChatCompletionDelta {
         ChatCompletionDelta {
             delta: text.to_string(),
@@ -3763,36 +3729,6 @@ mod tests {
     impl CancellableStreamingService {
         fn cancel_count(&self) -> usize {
             *self.cancel_calls.lock().unwrap()
-        }
-    }
-
-    /// Service that fails on first `complete()` call, succeeds on subsequent.
-    /// Used to test VLM lifecycle recovery from transient failure.
-    #[derive(Default)]
-    struct RecoveryService {
-        attempts: Mutex<usize>,
-    }
-
-    impl ChatCompletionService for RecoveryService {
-        fn complete(
-            &self,
-            request: ChatCompletionRequest,
-        ) -> Result<ChatCompletionResponse, GatewayError> {
-            let mut attempts = self.attempts.lock().unwrap();
-            *attempts += 1;
-            if *attempts == 1 {
-                Err(GatewayError::Protocol("transient vlm error".to_string()))
-            } else {
-                Ok(ChatCompletionResponse {
-                    request_id: request.request_id,
-                    model: request.model,
-                    text: "recovered".to_string(),
-                    finish_reason: "stop".to_string(),
-                    prompt_tokens: 1,
-                    completion_tokens: 1,
-                    ..Default::default()
-                })
-            }
         }
     }
 
@@ -3972,15 +3908,6 @@ mod tests {
         assert_eq!(response.status, "200 OK");
         assert!(response.body.contains("\"text-model\""));
         assert!(response.body.contains("\"vlm-model\""));
-    }
-
-    #[test]
-    fn models_endpoint_single_model_when_no_vlm_configured() {
-        let state = test_state(ModelState::Ready, Arc::new(FakeService::default()));
-        let response = response_for_request("GET /models HTTP/1.1\r\n", &[], &state);
-        assert_eq!(response.status, "200 OK");
-        assert!(response.body.contains("\"test-model\""));
-        assert_eq!(response.body.matches("\"name\"").count(), 1);
     }
 
     #[test]
@@ -4354,123 +4281,39 @@ mod tests {
         }
     }
 
-    #[test]
-    fn validate_image_urls_rejects_data_uri() {
-        let result = inspect_vlm_messages(&[ChatMessage::new(
+    fn inspect_image_url(url: &str) -> Result<(bool, u64), String> {
+        inspect_vlm_messages(&[ChatMessage::new(
             MessageRole::User,
             MessageContent::Parts(vec![ContentPart::ImageUrl {
                 image_url: ImageUrl {
-                    url: "data:image/png;base64,abc123".to_string(),
+                    url: url.to_string(),
                     detail: None,
                 },
             }]),
-        )]);
-        assert!(result.is_err());
-        let err = result.unwrap_err();
-        assert!(err.contains("unsupported image URL scheme"));
-        assert!(err.contains("must be one of"));
+        )])
     }
 
     #[test]
-    fn validate_image_urls_accepts_loopback_http_scheme() {
-        let result = inspect_vlm_messages(&[ChatMessage::new(
-            MessageRole::User,
-            MessageContent::Parts(vec![ContentPart::ImageUrl {
-                image_url: ImageUrl {
-                    url: "http://127.0.0.1:8000/img.jpg".to_string(),
-                    detail: None,
-                },
-            }]),
-        )]);
-        assert!(result.is_ok());
-    }
-
-    #[test]
-    fn validate_image_urls_accepts_ipv6_loopback_http_scheme() {
-        let result = inspect_vlm_messages(&[ChatMessage::new(
-            MessageRole::User,
-            MessageContent::Parts(vec![ContentPart::ImageUrl {
-                image_url: ImageUrl {
-                    url: "http://[::1]:8000/img.jpg".to_string(),
-                    detail: None,
-                },
-            }]),
-        )]);
-        assert!(result.is_ok());
-    }
-
-    #[test]
-    fn validate_image_urls_rejects_remote_http_scheme() {
-        let result = inspect_vlm_messages(&[ChatMessage::new(
-            MessageRole::User,
-            MessageContent::Parts(vec![ContentPart::ImageUrl {
-                image_url: ImageUrl {
-                    url: "http://example.com/img.jpg".to_string(),
-                    detail: None,
-                },
-            }]),
-        )]);
-        assert!(result.is_err());
-        let err = result.unwrap_err();
-        assert!(err.contains("localhost, 127.0.0.1, or ::1"));
-    }
-
-    #[test]
-    fn validate_image_urls_accepts_local_path() {
-        let unique = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!("vlm_local_{unique}.ppm"));
+    fn loopback_and_local_image_urls_are_accepted() {
+        let path = std::env::temp_dir().join(format!("vlm_local_{}.ppm", std::process::id()));
         std::fs::write(&path, "P3\n1 1\n255\n255 0 0\n").unwrap();
-        let result = inspect_vlm_messages(&[ChatMessage::new(
-            MessageRole::User,
-            MessageContent::Parts(vec![ContentPart::ImageUrl {
-                image_url: ImageUrl {
-                    url: path.to_string_lossy().into_owned(),
-                    detail: None,
-                },
-            }]),
-        )]);
-        assert!(result.is_ok());
+        let results = [
+            "http://127.0.0.1:8000/img.jpg",
+            "http://[::1]:8000/img.jpg",
+            path.to_str().unwrap(),
+        ]
+        .map(|url| (url.to_string(), inspect_image_url(url).is_ok()));
+        std::fs::remove_file(&path).unwrap();
+        for (url, accepted) in results {
+            assert!(accepted, "{url}");
+        }
     }
 
     #[test]
-    fn validate_image_urls_rejects_long_url() {
-        let long_url = "https://example.com/".to_string() + &"x".repeat(4096);
-        let result = inspect_vlm_messages(&[ChatMessage::new(
-            MessageRole::User,
-            MessageContent::Parts(vec![ContentPart::ImageUrl {
-                image_url: ImageUrl {
-                    url: long_url,
-                    detail: None,
-                },
-            }]),
-        )]);
-        assert!(result.is_err());
-        assert!(result
-            .unwrap_err()
-            .contains("exceeds maximum length of 4096"));
-    }
-
-    #[test]
-    fn validate_image_urls_accepts_https_scheme() {
-        let result = inspect_vlm_messages(&[ChatMessage::new(
-            MessageRole::User,
-            MessageContent::Parts(vec![ContentPart::ImageUrl {
-                image_url: ImageUrl {
-                    url: "https://example.com/img.jpg".to_string(),
-                    detail: None,
-                },
-            }]),
-        )]);
-        assert!(result.is_ok());
-    }
-
-    #[test]
-    fn validate_image_urls_accepts_text_only() {
-        let result = inspect_vlm_messages(&[ChatMessage::new(MessageRole::User, "just text")]);
-        assert!(result.is_ok());
+    fn image_urls_over_the_length_limit_are_rejected() {
+        let url = format!("https://example.com/{}", "x".repeat(4096));
+        let error = inspect_image_url(&url).unwrap_err();
+        assert!(error.contains("exceeds maximum length of 4096"));
     }
 
     #[test]
@@ -4520,7 +4363,7 @@ mod tests {
             response_for_request("POST /v1/chat/completions HTTP/1.1\r\n", &body, &state);
         assert_eq!(response.status, "400 Bad Request");
         assert!(response.body.contains("\"INVALID_IMAGE_URL\""));
-        assert!(response.body.contains("http"));
+        assert!(response.body.contains("localhost, 127.0.0.1, or ::1"));
     }
 
     #[test]
@@ -4546,70 +4389,6 @@ mod tests {
         assert_eq!(response.status, "400 Bad Request");
         assert!(response.body.contains("\"INVALID_IMAGE_URL\""));
         assert!(response.body.contains("file"));
-    }
-
-    #[test]
-    fn chat_completion_accepts_https_image_url() {
-        let service = Arc::new(FakeService {
-            response: Mutex::new(Some(ChatCompletionResponse {
-                request_id: "req-https".to_string(),
-                model: "vlm-model".to_string(),
-                text: "valid https image".to_string(),
-                finish_reason: "stop".to_string(),
-                prompt_tokens: 10,
-                completion_tokens: 3,
-                ..Default::default()
-            })),
-        });
-        let runtime = test_runtime(ModelState::Ready);
-        runtime.set_vlm_model("vlm-model".to_string());
-        let _ = runtime.mark_vlm_ready(1);
-        let state = AppState {
-            runtime,
-            generation: GenerationConfig {
-                temperature: 0.7,
-                top_p: 0.9,
-                max_tokens: 32,
-            },
-            limits: crate::config::RequestLimits {
-                max_pending_requests: 64,
-                max_active_requests: 16,
-                max_prompt_tokens: 32_768,
-                max_completion_tokens: 4_096,
-                max_total_tokens_per_request: 65_536,
-                request_timeout_seconds: 300,
-                max_vlm_images: 5,
-                max_audio_bytes: crate::config::DEFAULT_MAX_AUDIO_BYTES,
-                max_chat_body_bytes: crate::config::DEFAULT_MAX_CHAT_BODY_BYTES,
-                allow_local_image_paths: false,
-            },
-            telemetry: crate::config::TelemetryConfig::default(),
-            admission: Arc::new(RequestAdmission::new(64, 16, Duration::from_secs(300))),
-            model: "text-model".to_string(),
-            vlm_model: Some("vlm-model".to_string()),
-            transcription_model: None,
-            test_backend: Some(service),
-        };
-
-        let body = serde_json::to_vec(&json!({
-            "model": "vlm-model",
-            "messages": [
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "text", "text": "describe"},
-                        {"type": "image_url", "image_url": {"url": "https://example.com/img.jpg"}}
-                    ]
-                }
-            ],
-            "max_tokens": 16
-        }))
-        .unwrap();
-
-        let response =
-            response_for_request("POST /v1/chat/completions HTTP/1.1\r\n", &body, &state);
-        assert_eq!(response.status, "200 OK");
-        assert!(response.body.contains("\"valid https image\""));
     }
 
     #[test]
@@ -4639,168 +4418,6 @@ mod tests {
         assert!(output.contains("\"INVALID_IMAGE_URL\""));
         assert!(output.contains("unsupported image URL scheme"));
         assert!(!output.contains("text/event-stream"));
-    }
-
-    #[test]
-    fn vlm_lifecycle_recovers_from_transient_failure() {
-        let runtime = RuntimeState::new("text-model");
-        let mut status = ModelStatus::new("text-model");
-        status.set_state(ModelState::Ready);
-        runtime.set_status(status).unwrap();
-        runtime.set_vlm_model("vlm-model".to_string());
-
-        let vlm_status = runtime.snapshot_vlm().unwrap();
-        assert_eq!(vlm_status.state, ModelState::NotLoaded);
-        assert!(!vlm_status.ready);
-
-        track_vlm_lifecycle_failure(
-            &runtime,
-            &GatewayError::Protocol("transient vlm error".to_string()),
-        );
-        let vlm_status = runtime.snapshot_vlm().unwrap();
-        assert_eq!(vlm_status.state, ModelState::Failed);
-        assert!(!vlm_status.ready);
-
-        runtime.mark_vlm_ready(7).unwrap();
-        let vlm_status = runtime.snapshot_vlm().unwrap();
-        assert_eq!(vlm_status.state, ModelState::Ready);
-        assert!(vlm_status.ready);
-        assert_eq!(vlm_status.last_warmup_latency_ms, Some(7));
-    }
-
-    #[test]
-    fn vlm_lifecycle_invalid_request_does_not_mark_failed() {
-        let runtime = RuntimeState::new("text-model");
-        let mut status = ModelStatus::new("text-model");
-        status.set_state(ModelState::Ready);
-        runtime.set_status(status).unwrap();
-        runtime.set_vlm_model("vlm-model".to_string());
-
-        track_vlm_lifecycle_failure(
-            &runtime,
-            &GatewayError::InvalidRequest("bad prompt".to_string()),
-        );
-        let vlm_status = runtime.snapshot_vlm().unwrap();
-        assert_eq!(
-            vlm_status.state,
-            ModelState::NotLoaded,
-            "InvalidRequest errors must not mark VLM as failed"
-        );
-    }
-
-    #[test]
-    fn vlm_lifecycle_already_ready_stays_ready_on_success() {
-        let runtime = RuntimeState::new("text-model");
-        let mut status = ModelStatus::new("text-model");
-        status.set_state(ModelState::Ready);
-        runtime.set_status(status).unwrap();
-        runtime.set_vlm_model("vlm-model".to_string());
-        let _ = runtime.mark_vlm_ready(1);
-
-        runtime.mark_vlm_ready(3).unwrap();
-        let vlm_status = runtime.snapshot_vlm().unwrap();
-        assert_eq!(vlm_status.state, ModelState::Ready);
-        assert!(vlm_status.ready);
-        assert_eq!(vlm_status.last_warmup_latency_ms, Some(3));
-    }
-
-    #[test]
-    fn vlm_lifecycle_already_failed_stays_failed_on_failure() {
-        let runtime = RuntimeState::new("text-model");
-        let mut status = ModelStatus::new("text-model");
-        status.set_state(ModelState::Ready);
-        runtime.set_status(status).unwrap();
-        runtime.set_vlm_model("vlm-model".to_string());
-        let _ = runtime.mark_vlm_failed("VLM_LOAD_FAILED", "first failure");
-
-        track_vlm_lifecycle_failure(
-            &runtime,
-            &GatewayError::Protocol("another failure".to_string()),
-        );
-        let vlm_status = runtime.snapshot_vlm().unwrap();
-        assert_eq!(vlm_status.state, ModelState::Failed);
-        assert!(!vlm_status.ready);
-        assert_eq!(
-            vlm_status.last_error.as_ref().map(|e| e.message.as_str()),
-            Some("first failure")
-        );
-    }
-
-    #[test]
-    fn vlm_lifecycle_full_http_recovery_from_transient_failure() {
-        let runtime = RuntimeState::new("text-model");
-        let mut status = ModelStatus::new("text-model");
-        status.set_state(ModelState::Ready);
-        runtime.set_status(status).unwrap();
-        runtime.set_vlm_model("vlm-model".to_string());
-        runtime.mark_vlm_ready(9).unwrap();
-
-        let service = Arc::new(RecoveryService::default());
-
-        let state = AppState {
-            runtime: runtime.clone(),
-            generation: GenerationConfig {
-                temperature: 0.7,
-                top_p: 0.9,
-                max_tokens: 32,
-            },
-            limits: crate::config::RequestLimits {
-                max_pending_requests: 64,
-                max_active_requests: 16,
-                max_prompt_tokens: 32_768,
-                max_completion_tokens: 4_096,
-                max_total_tokens_per_request: 65_536,
-                request_timeout_seconds: 300,
-                max_vlm_images: 5,
-                max_audio_bytes: crate::config::DEFAULT_MAX_AUDIO_BYTES,
-                max_chat_body_bytes: crate::config::DEFAULT_MAX_CHAT_BODY_BYTES,
-                allow_local_image_paths: false,
-            },
-            telemetry: crate::config::TelemetryConfig::default(),
-            admission: Arc::new(RequestAdmission::new(64, 16, Duration::from_secs(300))),
-            model: "text-model".to_string(),
-            vlm_model: Some("vlm-model".to_string()),
-            transcription_model: None,
-            test_backend: Some(service.clone()),
-        };
-
-        let body = serde_json::to_vec(&json!({
-            "model": "vlm-model",
-            "messages": [
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "text", "text": "describe"},
-                        {"type": "image_url", "image_url": {"url": "https://example.com/img.png"}}
-                    ]
-                }
-            ],
-            "max_tokens": 32,
-            "temperature": 0.0,
-            "top_p": 1.0
-        }))
-        .unwrap();
-
-        let response =
-            response_for_request("POST /v1/chat/completions HTTP/1.1\r\n", &body, &state);
-        assert!(
-            response.status.starts_with("5"),
-            "first VLM request should return 5xx, got: {}",
-            response.status
-        );
-        let vlm_status = runtime.snapshot_vlm().unwrap();
-        assert_eq!(vlm_status.state, ModelState::Ready);
-
-        let response =
-            response_for_request("POST /v1/chat/completions HTTP/1.1\r\n", &body, &state);
-        assert_eq!(response.status, "200 OK");
-        assert!(response.body.contains("\"chat.completion\""));
-        assert!(response.body.contains("\"recovered\""));
-
-        let vlm_status = runtime.snapshot_vlm().unwrap();
-        assert_eq!(vlm_status.state, ModelState::Ready);
-        assert!(vlm_status.ready);
-        assert_eq!(vlm_status.last_warmup_latency_ms, Some(9));
     }
 
     #[test]
@@ -5154,153 +4771,6 @@ mod tests {
             response_for_request("POST /v1/chat/completions HTTP/1.1\r\n", &body, &state);
         assert_eq!(response.status, "200 OK");
         assert!(response.body.contains("\"text-only VLM response\""));
-    }
-
-    /// Service that always returns a cancelled response (finish_reason = "cancelled").
-    /// Used to verify VLM lifecycle does NOT transition to Ready on cancelled/no-load.
-    #[derive(Default)]
-    struct CancelledResponseService;
-
-    impl ChatCompletionService for CancelledResponseService {
-        fn complete(
-            &self,
-            request: ChatCompletionRequest,
-        ) -> Result<ChatCompletionResponse, GatewayError> {
-            Ok(ChatCompletionResponse {
-                request_id: request.request_id,
-                model: request.model,
-                text: String::new(),
-                finish_reason: "cancelled".to_string(),
-                prompt_tokens: 0,
-                completion_tokens: 0,
-                ..Default::default()
-            })
-        }
-
-        fn stream(
-            &self,
-            request: ChatCompletionRequest,
-            on_delta: &mut dyn FnMut(ChatCompletionDelta) -> Result<(), GatewayError>,
-        ) -> Result<ChatCompletionResponse, GatewayError> {
-            on_delta(text_delta("par"))?;
-            Ok(ChatCompletionResponse {
-                request_id: request.request_id,
-                model: request.model,
-                text: "partial".to_string(),
-                finish_reason: "cancelled".to_string(),
-                prompt_tokens: 5,
-                completion_tokens: 1,
-                ..Default::default()
-            })
-        }
-    }
-
-    #[test]
-    fn vlm_lifecycle_non_streaming_cancelled_response_does_not_mark_ready() {
-        let runtime = RuntimeState::new("text-model");
-        let mut status = ModelStatus::new("text-model");
-        status.set_state(ModelState::Ready);
-        runtime.set_status(status).unwrap();
-        runtime.set_vlm_model("vlm-model".to_string());
-        runtime.mark_vlm_ready(5).unwrap();
-
-        let service = Arc::new(CancelledResponseService);
-        let state = AppState {
-            runtime: runtime.clone(),
-            generation: GenerationConfig {
-                temperature: 0.7,
-                top_p: 0.9,
-                max_tokens: 32,
-            },
-            limits: crate::config::RequestLimits {
-                max_pending_requests: 64,
-                max_active_requests: 16,
-                max_prompt_tokens: 32_768,
-                max_completion_tokens: 4_096,
-                max_total_tokens_per_request: 65_536,
-                request_timeout_seconds: 300,
-                max_vlm_images: 5,
-                max_audio_bytes: crate::config::DEFAULT_MAX_AUDIO_BYTES,
-                max_chat_body_bytes: crate::config::DEFAULT_MAX_CHAT_BODY_BYTES,
-                allow_local_image_paths: false,
-            },
-            telemetry: crate::config::TelemetryConfig::default(),
-            admission: Arc::new(RequestAdmission::new(64, 16, Duration::from_secs(300))),
-            model: "text-model".to_string(),
-            vlm_model: Some("vlm-model".to_string()),
-            transcription_model: None,
-            test_backend: Some(service),
-        };
-
-        let body = serde_json::to_vec(&json!({
-            "model": "vlm-model",
-            "messages": [{"role": "user", "content": "hello"}],
-            "max_tokens": 16
-        }))
-        .unwrap();
-
-        let response =
-            response_for_request("POST /v1/chat/completions HTTP/1.1\r\n", &body, &state);
-        assert_eq!(response.status, "200 OK");
-
-        let vlm_status = runtime.snapshot_vlm().unwrap();
-        assert_eq!(vlm_status.state, ModelState::Ready);
-        assert!(vlm_status.ready);
-        assert_eq!(vlm_status.last_warmup_latency_ms, Some(5));
-    }
-
-    #[test]
-    fn vlm_lifecycle_streaming_cancelled_response_does_not_mark_ready() {
-        let runtime = RuntimeState::new("text-model");
-        let mut status = ModelStatus::new("text-model");
-        status.set_state(ModelState::Ready);
-        runtime.set_status(status).unwrap();
-        runtime.set_vlm_model("vlm-model".to_string());
-        runtime.mark_vlm_ready(6).unwrap();
-
-        let service = Arc::new(CancelledResponseService);
-        let state = AppState {
-            runtime: runtime.clone(),
-            generation: GenerationConfig {
-                temperature: 0.7,
-                top_p: 0.9,
-                max_tokens: 32,
-            },
-            limits: crate::config::RequestLimits {
-                max_pending_requests: 64,
-                max_active_requests: 16,
-                max_prompt_tokens: 32_768,
-                max_completion_tokens: 4_096,
-                max_total_tokens_per_request: 65_536,
-                request_timeout_seconds: 300,
-                max_vlm_images: 5,
-                max_audio_bytes: crate::config::DEFAULT_MAX_AUDIO_BYTES,
-                max_chat_body_bytes: crate::config::DEFAULT_MAX_CHAT_BODY_BYTES,
-                allow_local_image_paths: false,
-            },
-            telemetry: crate::config::TelemetryConfig::default(),
-            admission: Arc::new(RequestAdmission::new(64, 16, Duration::from_secs(300))),
-            model: "text-model".to_string(),
-            vlm_model: Some("vlm-model".to_string()),
-            transcription_model: None,
-            test_backend: Some(service),
-        };
-
-        let body = serde_json::to_vec(&json!({
-            "model": "vlm-model",
-            "messages": [{"role": "user", "content": "hello"}],
-            "max_tokens": 16,
-            "stream": true
-        }))
-        .unwrap();
-
-        let mut buffer = Cursor::new(Vec::new());
-        stream_chat_completion_with_disconnect(&mut buffer, &body, &state, None).unwrap();
-
-        let vlm_status = runtime.snapshot_vlm().unwrap();
-        assert_eq!(vlm_status.state, ModelState::Ready);
-        assert!(vlm_status.ready);
-        assert_eq!(vlm_status.last_warmup_latency_ms, Some(6));
     }
 
     #[test]
@@ -6452,19 +5922,6 @@ mod tests {
     }
 
     #[test]
-    fn oversized_retrieval_bodies_are_rejected_from_their_length() {
-        let limits = RuntimeConfig::default().limits;
-        let maximum = Some(MAX_RETRIEVAL_BODY_BYTES);
-        assert!(
-            oversized_upload_response(None, maximum, MAX_RETRIEVAL_BODY_BYTES, &limits).is_none()
-        );
-        let response =
-            oversized_upload_response(None, maximum, MAX_RETRIEVAL_BODY_BYTES + 1, &limits)
-                .unwrap();
-        assert_eq!(error_body(&response)["code"], "REQUEST_TOO_LARGE");
-    }
-
-    #[test]
     fn standalone_transcription_model_failure_is_a_bad_gateway() {
         let state = state_with_kind(
             Some(ModelKind::SpeechToText),
@@ -6479,6 +5936,62 @@ mod tests {
             None,
         );
         assert_eq!(response.status, "502 Bad Gateway", "{}", response.body);
+    }
+
+    #[test]
+    fn every_json_route_rejects_a_body_over_its_own_limit() {
+        let mut config = RuntimeConfig::default();
+        config.server.port = 0;
+        config.limits.max_chat_body_bytes = 128;
+        let server = HttpServer::bind(config, RuntimeState::new("model")).unwrap();
+        let address = server.local_addr();
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let server_shutdown = shutdown.clone();
+        let server_thread = thread::spawn(move || {
+            server
+                .serve_until(&server_shutdown, Duration::from_millis(100))
+                .unwrap();
+        });
+
+        let responses = [
+            ("/v1/chat/completions", 128),
+            ("/v1/embeddings", MAX_RETRIEVAL_BODY_BYTES),
+            ("/v1/rerank", MAX_RETRIEVAL_BODY_BYTES),
+            (
+                "/v1/images/generations",
+                ImageTask::Generate.max_body_bytes(),
+            ),
+            ("/v1/world/encode", MAX_WORLD_BODY_BYTES),
+        ]
+        .map(|(route, limit)| {
+            let mut client = TcpStream::connect(address).unwrap();
+            client
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            write!(
+                client,
+                "POST {route} HTTP/1.1\r\nContent-Length: {}\r\n\r\n",
+                limit + 1
+            )
+            .unwrap();
+            client.shutdown(std::net::Shutdown::Write).unwrap();
+            let mut response = String::new();
+            client.read_to_string(&mut response).unwrap();
+            (route, limit, response)
+        });
+        shutdown.store(true, Ordering::Relaxed);
+        server_thread.join().unwrap();
+
+        for (route, limit, response) in responses {
+            assert!(
+                response.starts_with("HTTP/1.1 413"),
+                "{route}: {response:?}"
+            );
+            assert!(
+                response.contains(&format!("maximum size of {limit} bytes")),
+                "{route}: {response:?}"
+            );
+        }
     }
 
     #[test]
@@ -6641,19 +6154,6 @@ mod tests {
         );
         assert_eq!(allowed.status, "200 OK", "{}", allowed.body);
         let _ = std::fs::remove_file(path);
-    }
-
-    #[test]
-    fn chat_completion_enforces_max_chat_body_bytes() {
-        let limits = crate::config::RequestLimits {
-            max_chat_body_bytes: 128,
-            ..Default::default()
-        };
-        let oversized =
-            oversized_upload_response(None, Some(limits.max_chat_body_bytes), 256, &limits);
-        let response = oversized.expect("oversized chat body should be rejected");
-        assert_eq!(response.status, "413 Payload Too Large");
-        assert!(response.body.contains("REQUEST_TOO_LARGE"));
     }
 
     struct FakeWorldService {

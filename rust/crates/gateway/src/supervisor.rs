@@ -62,22 +62,6 @@ impl RuntimeState {
         }
     }
 
-    /// Creates a runtime state with a shared metrics registry (for tests).
-    #[cfg(test)]
-    pub fn new_with_metrics(model: impl Into<String>, metrics: Arc<MetricsRegistry>) -> Self {
-        Self {
-            started_at: Instant::now(),
-            pid: std::process::id(),
-            model_status: Arc::new(RwLock::new(ModelStatus::new(model))),
-            worker_client: Arc::new(Mutex::new(None)),
-            metrics,
-            benchmark_enabled: Arc::new(AtomicBool::new(false)),
-            vlm_model_name: Arc::new(RwLock::new(None)),
-            vlm_status: Arc::new(RwLock::new(None)),
-            transcription_status: Arc::new(RwLock::new(None)),
-        }
-    }
-
     /// Return whether internal benchmark control operations are authorized.
     pub fn benchmark_enabled(&self) -> bool {
         self.benchmark_enabled.load(Ordering::Relaxed)
@@ -756,6 +740,13 @@ fn warmup_transcription_model(runtime: RuntimeState, client: Arc<WorkerClient>, 
 }
 
 fn worker_env(config: &RuntimeConfig) -> Vec<(&'static str, String)> {
+    worker_env_with(config, |key| std::env::var(key).ok())
+}
+
+fn worker_env_with(
+    config: &RuntimeConfig,
+    inherited: impl Fn(&str) -> Option<String>,
+) -> Vec<(&'static str, String)> {
     let mut values = vec![
         ("MLX_RUNTIME_SOCKET", config.worker.ipc_path.clone()),
         (
@@ -837,7 +828,7 @@ fn worker_env(config: &RuntimeConfig) -> Vec<(&'static str, String)> {
         "MLX_RUNTIME_DIFFUSION_T2T_STEPS",
         "MLX_RUNTIME_IMAGE_STEP_CACHE",
     ] {
-        if let Ok(value) = std::env::var(key) {
+        if let Some(value) = inherited(key) {
             values.push((key, value));
         }
     }
@@ -1179,29 +1170,23 @@ mod tests {
     }
 
     #[test]
-    fn worker_env_forwards_pipeline_profile_configuration() {
-        let config = RuntimeConfig::default();
-        unsafe { std::env::set_var("MLX_RUNTIME_NATIVE_PIPELINE_PROFILE", "1") };
+    fn worker_env_inherits_only_allowlisted_variables() {
+        let env = worker_env_with(&RuntimeConfig::default(), |key| {
+            Some(format!("inherited {key}"))
+        });
+        let get = |name: &str| {
+            env.iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| value.as_str())
+        };
 
-        let env = worker_env(&config);
-
-        unsafe { std::env::remove_var("MLX_RUNTIME_NATIVE_PIPELINE_PROFILE") };
-        assert!(env
-            .iter()
-            .any(|(key, value)| { *key == "MLX_RUNTIME_NATIVE_PIPELINE_PROFILE" && value == "1" }));
-    }
-
-    #[test]
-    fn worker_env_forwards_native_execution_mode() {
-        let config = RuntimeConfig::default();
-        unsafe { std::env::set_var("MLX_RUNTIME_NATIVE_EXECUTION_MODE", "overlap") };
-
-        let env = worker_env(&config);
-
-        unsafe { std::env::remove_var("MLX_RUNTIME_NATIVE_EXECUTION_MODE") };
-        assert!(env.iter().any(|(key, value)| {
-            *key == "MLX_RUNTIME_NATIVE_EXECUTION_MODE" && value == "overlap"
-        }));
+        for key in [
+            "MLX_RUNTIME_NATIVE_PIPELINE_PROFILE",
+            "MLX_RUNTIME_NATIVE_EXECUTION_MODE",
+        ] {
+            assert_eq!(get(key), Some(format!("inherited {key}").as_str()));
+        }
+        assert_eq!(get("PYTHONPATH"), None);
     }
 
     #[test]
