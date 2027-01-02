@@ -45,15 +45,43 @@ jobs:
           manifest-file: .release-please-manifest.json
           skip-github-release: true
 
-  build:
-    name: Validate and build darwin-arm64 archive
+  verify:
+    name: Verify tests passed for this code
     if: needs.release-please.outputs.release_created == 'true'
     needs: release-please
-    uses: ./.github/workflows/validate.yml
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      commit: ${{ steps.commit.outputs.commit }}
+    steps:
+      - name: Check out release commit
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.release-please.outputs.tag_name }}
+          persist-credentials: false
+
+      - name: Resolve release commit
+        id: commit
+        run: echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Require a successful CI run for this code
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci_evidence.py wait
+
+  build:
+    name: Build darwin-arm64 archive
+    if: needs.release-please.outputs.release_created == 'true'
+    needs:
+      - release-please
+      - verify
+    uses: ./.github/workflows/package.yml
     permissions:
       contents: read
     with:
-      ref: ${{ needs.release-please.outputs.tag_name }}
+      ref: ${{ needs.verify.outputs.commit }}
       tag: ${{ needs.release-please.outputs.tag_name }}
       upload-artifact: true
 
@@ -69,7 +97,7 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - name: Download validated release outputs
+      - name: Download release outputs
         uses: actions/download-artifact@v7
         with:
           name: mlx-air-${{ needs.build.outputs.version }}-darwin-arm64

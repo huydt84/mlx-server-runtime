@@ -38,6 +38,7 @@ what it costs. Code comments are banned in this repository (see
 | [0027](0027-block-diffusion-llm-scheduler-and-dual-kv.md) | Block-diffusion scheduler, in-place block KV pages, and grouped experts | Accepted |
 | [0028](0028-rectified-flow-image-generation-and-staged-residency.md) | Rectified-flow image generation, staged residency, and bounded decoding | Accepted |
 | [0029](0029-jepa-world-models-and-cem-planning.md) | Native JEPA world models and in-worker CEM planning | Accepted |
+| [0030](0030-ci-evidence-by-code-key.md) | CI evidence keyed by tested code | Accepted |
 
 The [2026-11-22 comment audit](comment-audit-2026-11-22.md) lists every comment
 that ADRs 0002–0010 replaced.

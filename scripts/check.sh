@@ -57,8 +57,8 @@ cargo fmt --check
     if [[ "$FAST" -eq 0 ]]; then
         uv sync --locked
     fi
-    uv run --no-sync ruff format --check . ../scripts/release_tool.py ../scripts/check_comments.py
-    uv run --no-sync ruff check . ../scripts/release_tool.py ../scripts/check_comments.py
+    uv run --no-sync ruff format --check . ../scripts/release_tool.py ../scripts/check_comments.py ../scripts/ci_evidence.py
+    uv run --no-sync ruff check . ../scripts/release_tool.py ../scripts/check_comments.py ../scripts/ci_evidence.py
     uv run --no-sync actionlint -shellcheck= -pyflakes= ../.github/workflows/*.yml
 )
 

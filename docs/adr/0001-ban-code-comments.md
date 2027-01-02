@@ -51,4 +51,4 @@ for them as a set, and they went stale silently when the code moved.
 - `scripts/check_comments.py` — scanner and ratchet.
 - `scripts/comment-baseline.json` — per-file allowance.
 - `python/tests/test_check_comments.py` — scanner and ratchet behavior.
-- `.github/workflows/validate.yml` — CI step "Check comment ratchet" (reused by `ci.yml`, `release.yml`, and `release-please.yml`).
+- `.github/workflows/validate.yml` — CI step "Check comment ratchet" (reused by `ci.yml`).
