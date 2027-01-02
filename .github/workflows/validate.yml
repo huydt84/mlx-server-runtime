@@ -2,60 +2,19 @@ name: Validate MLX Air
 
 on:
   workflow_call:
-    inputs:
-      ref:
-        description: Git ref to check out (defaults to the caller ref)
-        required: false
-        type: string
-        default: ""
-      tag:
-        description: Expected v-prefixed release tag to validate against package versions
-        required: false
-        type: string
-        default: ""
-      upload-artifact:
-        description: Upload the validated release archive and installer as a workflow artifact
-        required: false
-        type: boolean
-        default: false
-    outputs:
-      version:
-        description: Validated semantic release version
-        value: ${{ jobs.validate.outputs.version }}
 
 permissions:
   contents: read
 
 jobs:
-  validate:
-    name: Validate and build darwin-arm64 archive
+  rust:
+    name: Rust checks
     runs-on: macos-15
-    outputs:
-      version: ${{ steps.version.outputs.version }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
         with:
-          ref: ${{ inputs.ref }}
           persist-credentials: false
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
-        with:
-          version: "0.11.21"
-
-      - name: Validate release version
-        id: version
-        env:
-          EXPECTED_TAG: ${{ inputs.tag }}
-        run: |
-          if [[ -n "$EXPECTED_TAG" ]]; then
-            version="$(python3 scripts/release_tool.py version --repo-root . --tag "$EXPECTED_TAG")"
-          else
-            version="$(python3 scripts/release_tool.py version --repo-root .)"
-          fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "VERSION=$version" >> "$GITHUB_ENV"
 
       - name: Verify Apple Silicon runner
         run: |
@@ -72,52 +31,46 @@ jobs:
           cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
           cargo test --workspace --all-features --locked
 
-      - name: Run Python checks
+  python:
+    name: Python tests (${{ matrix.shard }})
+    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    defaults:
+      run:
         working-directory: python
-        run: |
-          uv sync --locked
-          uv run ruff format --check . ../scripts/release_tool.py ../scripts/check_comments.py
-          uv run ruff check . ../scripts/release_tool.py ../scripts/check_comments.py
-          uv run pytest
-
-      - name: Stage and archive distribution
-        run: scripts/package-mlx-air.sh --output-dir release --version "$VERSION"
-
-      - name: Install archive and run doctor outside source checkout
-        env:
-          UV_CACHE_DIR: ${{ runner.temp }}/uv-cache
-        run: |
-          mkdir -p "$RUNNER_TEMP/outside" "$RUNNER_TEMP/home"
-          release/install.sh \
-            --version "$VERSION" \
-            --archive "release/mlx-air-$VERSION-darwin-arm64.tar.gz" \
-            --checksum "release/mlx-air-$VERSION-darwin-arm64.tar.gz.sha256" \
-            --install-root "$RUNNER_TEMP/install" \
-            --bin-dir "$RUNNER_TEMP/bin" \
-            --no-modify-path
-          export MLX_AIR_CLI="$RUNNER_TEMP/bin/mlx-air"
-          export MLX_AIR_TEST_HOME="$RUNNER_TEMP/home"
-          export MLX_AIR_TEST_CWD="$RUNNER_TEMP/outside"
-          python3 - <<'PY'
-          import os
-          import subprocess
-
-          environment = os.environ.copy()
-          environment["HOME"] = environment["MLX_AIR_TEST_HOME"]
-          subprocess.run(
-              [environment["MLX_AIR_CLI"], "doctor"],
-              cwd=environment["MLX_AIR_TEST_CWD"],
-              env=environment,
-              check=True,
-              timeout=1800,
-          )
-          PY
-
-      - name: Upload validated release outputs
-        if: ${{ inputs.upload-artifact }}
-        uses: actions/upload-artifact@v7
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
         with:
-          name: mlx-air-${{ steps.version.outputs.version }}-darwin-arm64
-          path: release/*
-          if-no-files-found: error
-          retention-days: 14
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+        with:
+          version: "0.11.21"
+
+      - name: Verify Apple Silicon runner
+        run: |
+          test "$(uname -s)" = "Darwin"
+          test "$(uname -m)" = "arm64"
+
+      - name: Install Python dependencies
+        run: uv sync --locked
+
+      - name: Run ruff
+        if: matrix.shard == 1
+        run: |
+          uv run ruff format --check . ../scripts/release_tool.py ../scripts/check_comments.py ../scripts/ci_evidence.py
+          uv run ruff check . ../scripts/release_tool.py ../scripts/check_comments.py ../scripts/ci_evidence.py
+
+      - name: Run pytest
+        run: uv run pytest --durations=25 --shard ${{ matrix.shard }}/${{ strategy.job-total }}
+
+  package:
+    name: Package
+    uses: ./.github/workflows/package.yml
+    permissions:
+      contents: read

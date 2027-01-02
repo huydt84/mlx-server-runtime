@@ -7,20 +7,83 @@ on:
   push:
     branches:
       - main
+  workflow_dispatch:
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: "ci-${{ github.workflow }}-${{ github.ref }}${{ startsWith(github.event.head_commit.message, 'chore(main): release ') && format('-{0}', github.sha) || '' }}"
   cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
+  scope:
+    name: Find untested code
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      key: ${{ steps.scope.outputs.key }}
+      untested: ${{ steps.scope.outputs.untested }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Look for a CI run that already tested this code
+        id: scope
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          untested=true
+          if [[ "$GITHUB_EVENT_NAME" != "workflow_dispatch" ]] && python3 scripts/ci_evidence.py find; then
+            untested=false
+          fi
+          key="$(python3 scripts/ci_evidence.py key)"
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+          echo "untested=$untested" >> "$GITHUB_OUTPUT"
+
   validate:
-    name: Validate and build darwin-arm64 archive
-    if: "github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'chore(main): release ')"
+    name: Validate
+    if: needs.scope.outputs.untested == 'true'
+    needs: scope
     uses: ./.github/workflows/validate.yml
     permissions:
       contents: read
-    with:
-      upload-artifact: false
+
+  result:
+    name: CI result
+    if: always()
+    needs:
+      - scope
+      - validate
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Require tested code
+        env:
+          SCOPE: ${{ needs.scope.result }}
+          UNTESTED: ${{ needs.scope.outputs.untested }}
+          VALIDATE: ${{ needs.validate.result }}
+        run: |
+          echo "scope=$SCOPE untested=$UNTESTED validate=$VALIDATE"
+          [[ "$SCOPE" == "success" ]]
+          [[ "$VALIDATE" == "success" || ( "$UNTESTED" == "false" && "$VALIDATE" == "skipped" ) ]]
+
+      - name: Describe the tested code
+        if: needs.validate.result == 'success'
+        env:
+          KEY: ${{ needs.scope.outputs.key }}
+        run: echo "$KEY $GITHUB_SHA" > tested-code.txt
+
+      - name: Record that this code passed
+        if: needs.validate.result == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: tested-code-${{ needs.scope.outputs.key }}
+          path: tested-code.txt
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 90

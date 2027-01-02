@@ -29,20 +29,35 @@ stay in lockstep on every CI and release run.
    gh workflow run release-please.yml --ref main
    ```
 
-3. Wait for the `CI` workflow (`.github/workflows/validate.yml` on `macos-15`)
-   on the Release PR to pass.
+3. Wait for the `CI result` check on the Release PR to pass. It runs
+   `.github/workflows/validate.yml` (Rust, three Python shards, and packaging
+   on `macos-15`) and records which code passed.
 4. Squash-merge the Release PR (`chore(main): release X.Y.Z`).
 5. Merging the Release PR triggers `.github/workflows/release-please.yml` on
    `push: [main]`, which:
    - creates the draft GitHub Release and `vX.Y.Z` tag;
-   - runs `.github/workflows/validate.yml` on Apple Silicon `macos-15` (tests,
-     packaging, clean install, `mlx-air doctor`);
+   - verifies that a successful `CI` run tested exactly this code;
+   - runs `.github/workflows/package.yml` on Apple Silicon `macos-15`
+     (packaging, clean install, `mlx-air doctor`) without repeating the tests;
    - generates SLSA build provenance attestation; and
    - uploads assets and publishes the release.
 
-`.github/workflows/ci.yml` skips `push` runs whose head commit starts with
-`chore(main): release ` so merging a Release PR does not duplicate the
-`macos-15` validation build.
+## How a Release Proves It Was Tested
+
+`scripts/ci_evidence.py` hashes every tracked file except Markdown outside
+`python/` and `rust/` into a code key. When validation passes, `ci.yml` uploads
+an artifact named `tested-code-<key>` and keeps it for 90 days. The release
+builds only if a successful `ci.yml` run from this repository (never a fork)
+holds the artifact for its own key. See
+[ADR-0030](../adr/0030-ci-evidence-by-code-key.md).
+
+- **`main` did not change since the Release PR's CI run**, or only Markdown
+  changed: the key matches, the `main` push skips the macOS jobs, and the
+  release builds immediately.
+- **Code landed on `main` after the Release PR's CI run**: the merged code was
+  never tested as a whole, so the `main` push runs the full validation and the
+  release waits for it, for up to 30 minutes.
+- **No run passes**: the release stops before building and stays a draft.
 
 ## Forcing an Explicit Version
 
@@ -56,6 +71,16 @@ git commit --allow-empty -m "chore: release 0.9.0" -m "Release-As: 0.9.0"
 
 ## Troubleshooting
 
+- **`Verify tests passed for this code` failed**: nothing was built or
+  published. Run the full validation on the tag, wait for it to pass, then
+  rerun the failed release jobs:
+
+  ```bash
+  gh workflow run ci.yml --ref vX.Y.Z
+  gh run rerun <release-run-id> --failed
+  ```
+
+  If the tests themselves fail, fix `main` and release a new patch version.
 - **Workflow hangs for 2+ minutes without opening a PR**: Octokit is likely
   retrying an HTTP 422 or 403 API error (such as an invalid `package-name` git
   ref or a missing/expired `RELEASE_PLEASE_TOKEN` fine-grained PAT with
@@ -70,3 +95,4 @@ git commit --allow-empty -m "chore: release 0.9.0" -m "Release-As: 0.9.0"
   cached locally). Use `cargo check --workspace --offline`.
 - **Emergency tag fallback**: `.github/workflows/release.yml` builds and
   publishes from a pushed `v*.*.*` tag only when Release Please cannot be used.
+  It requires the same proof that the code was tested.
