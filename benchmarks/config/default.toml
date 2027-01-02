@@ -135,6 +135,49 @@ height = 1024
 steps = 4
 editing = true
 
+[prompts.world_ac_encode]
+kind = "world-model"
+count = 4
+target_tokens = 32
+task = "encode"
+frames = 1
+
+[prompts.world_ac_rollout_h4]
+kind = "world-model"
+count = 4
+target_tokens = 32
+task = "predict_ac"
+frames = 1
+horizon = 4
+shared_goal = true
+
+[prompts.world_ac_plan_h2]
+kind = "world-model"
+count = 3
+target_tokens = 32
+task = "plan"
+frames = 1
+horizon = 2
+samples = 32
+topk = 6
+cem_steps = 4
+shared_goal = true
+
+[prompts.world_v21_encode_video]
+kind = "world-model"
+count = 4
+target_tokens = 32
+task = "encode"
+frames = 4
+hierarchical = true
+
+[prompts.world_v21_masked_predict]
+kind = "world-model"
+count = 4
+target_tokens = 32
+task = "predict_masked"
+frames = 2
+
 [prompts.rag_passages]
 kind = "text-batch"
 count = 6
@@ -279,6 +322,13 @@ checkpoint = "mflux-community/flux2-klein-4b-mflux-q4"
 [models.image_z]
 checkpoint = "mflux-community/z-image-turbo-mflux-q4"
 
+# Standalone JEPA world-model instances.
+[models.world_vjepa2_ac]
+checkpoint = "mlx-community/V-JEPA2-AC-vitg"
+
+[models.world_vjepa21]
+checkpoint = "mnmly/vjepa2.1-vit-large-384"
+
 # These configurations pin the KV pool and the prefix-cache entry limit so
 # their results stay comparable across versions; native-mlx's own defaults size
 # both from the memory planner (see mail_native). 2 GiB holds ~14.5k tokens on
@@ -351,6 +401,10 @@ backend = "native-mlx"
 environment = {}
 
 [runtime_configurations.image_default]
+backend = "native-mlx"
+environment = {}
+
+[runtime_configurations.world_default]
 backend = "native-mlx"
 environment = {}
 
@@ -622,6 +676,61 @@ streaming = false
 load_mode = "sequential"
 concurrency = 1
 requests_per_trial = 2
+cache_state = "cold"
+primary_metric = "end_to_end_latency"
+
+[workloads.world_ac_encode_c1]
+endpoint = "world"
+prompt_group = "world_ac_encode"
+output_tokens = 1
+streaming = false
+load_mode = "sequential"
+concurrency = 1
+requests_per_trial = 4
+cache_state = "cold"
+primary_metric = "end_to_end_latency"
+
+[workloads.world_ac_rollout_h4_c1]
+endpoint = "world"
+prompt_group = "world_ac_rollout_h4"
+output_tokens = 1
+streaming = false
+load_mode = "sequential"
+concurrency = 1
+requests_per_trial = 4
+cache_state = "cold"
+primary_metric = "end_to_end_latency"
+
+[workloads.world_ac_plan_h2_c1]
+endpoint = "world"
+prompt_group = "world_ac_plan_h2"
+output_tokens = 1
+streaming = false
+load_mode = "sequential"
+concurrency = 1
+requests_per_trial = 3
+cache_state = "cold"
+primary_metric = "end_to_end_latency"
+
+[workloads.world_v21_encode_video_c1]
+endpoint = "world"
+prompt_group = "world_v21_encode_video"
+output_tokens = 1
+streaming = false
+load_mode = "sequential"
+concurrency = 1
+requests_per_trial = 4
+cache_state = "cold"
+primary_metric = "end_to_end_latency"
+
+[workloads.world_v21_masked_predict_c1]
+endpoint = "world"
+prompt_group = "world_v21_masked_predict"
+output_tokens = 1
+streaming = false
+load_mode = "sequential"
+concurrency = 1
+requests_per_trial = 4
 cache_state = "cold"
 primary_metric = "end_to_end_latency"
 
@@ -942,3 +1051,12 @@ trials = 2
 runtime_configurations = ["diffusion_speed", "diffusion_quality"]
 diagnostics = []
 coverage = { diffusion_llada2 = ["diffusion_code_c1", "diffusion_batch_c4"] }
+
+# Native JEPA world models: V-JEPA 2-AC encoding, 4-step rollout, and horizon-2
+# CEM planning; V-JEPA 2.1 hierarchical video encoding and masked prediction.
+[suites.world_model]
+rounds = 2
+trials = 2
+runtime_configurations = ["world_default"]
+diagnostics = []
+coverage = { world_vjepa2_ac = ["world_ac_encode_c1", "world_ac_rollout_h4_c1", "world_ac_plan_h2_c1"], world_vjepa21 = ["world_v21_encode_video_c1", "world_v21_masked_predict_c1"] }

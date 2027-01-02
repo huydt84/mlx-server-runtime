@@ -108,7 +108,11 @@ class StatusReporter:
 
 
 def serve_requests(
-    client: socket.socket, handler: CommandHandler, kind: ModelKind
+    client: socket.socket,
+    handler: CommandHandler,
+    kind: ModelKind,
+    *,
+    on_reset: Callable[[], None] | None = None,
 ) -> None:
     """Serve one request at a time until the gateway closes the socket."""
 
@@ -133,6 +137,8 @@ def serve_requests(
             if isinstance(command, CancelRequest):
                 continue
             if isinstance(command, BenchmarkResetRequest):
+                if command.clear_cache and on_reset is not None:
+                    on_reset()
                 event: object = BenchmarkResetState(
                     request_id=command.request_id,
                     scheduler_idle=True,

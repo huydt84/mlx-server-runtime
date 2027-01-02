@@ -1,0 +1,142 @@
+runtime_config path=/Users/huydinhtrong/Developer/mlx-server-runtime/benchmarks/results/world-model-optimized/runtime-00.toml
+server host=127.0.0.1 port=57155
+worker python=/Users/huydinhtrong/Developer/mlx-server-runtime/python/.venv/bin/python3 module=mlx_worker.main backend=native-mlx model=mlx-community/V-JEPA2-AC-vitg drafter=<none> vlm_model=<none> transcription_model=<none> ipc_path=/tmp/mlx-air-501/benchmark-94268-6a094d161f18.sock
+tool_calling parser=auto
+generation temperature=0 top_p=1 max_tokens=16
+limits max_pending_requests=8 max_active_requests=1 max_prompt_tokens=768 max_completion_tokens=16 max_total_tokens_per_request=65536 request_timeout_seconds=300 max_vlm_images=5 max_audio_bytes=26214400 max_chat_body_bytes=33554432 allow_local_image_paths=false
+memory utilization=0.5 kv_cache_bytes=<derived> max_total_tokens_explicit=false
+telemetry enable_prometheus=true metrics_path=/metrics
+model_state_transition model=mlx-community/V-JEPA2-AC-vitg from=NotLoaded to=LoadingWeights
+model_load_progress model=mlx-community/V-JEPA2-AC-vitg phase=loading_weights downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=mlx-community/V-JEPA2-AC-vitg from=LoadingWeights to=WarmingUp
+model_load_progress model=mlx-community/V-JEPA2-AC-vitg phase=warming_up downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=mlx-community/V-JEPA2-AC-vitg from=WarmingUp to=Ready
+MLX Air is ready at http://127.0.0.1:57155
+{"request_id":"world-encode-1","model":"mlx-community/V-JEPA2-AC-vitg","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":130,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-predict-2","model":"mlx-community/V-JEPA2-AC-vitg","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":386,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-plan-3","model":"mlx-community/V-JEPA2-AC-vitg","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":7804,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-encode-4","model":"mlx-community/V-JEPA2-AC-vitg","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":137,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-encode-5","model":"mlx-community/V-JEPA2-AC-vitg","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":129,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-encode-6","model":"mlx-community/V-JEPA2-AC-vitg","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":131,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-encode-7","model":"mlx-community/V-JEPA2-AC-vitg","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":128,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-encode-8","model":"mlx-community/V-JEPA2-AC-vitg","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":130,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-encode-9","model":"mlx-community/V-JEPA2-AC-vitg","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":131,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-encode-10","model":"mlx-community/V-JEPA2-AC-vitg","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":129,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-encode-11","model":"mlx-community/V-JEPA2-AC-vitg","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":129,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-predict-12","model":"mlx-community/V-JEPA2-AC-vitg","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":382,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-predict-13","model":"mlx-community/V-JEPA2-AC-vitg","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":275,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-predict-14","model":"mlx-community/V-JEPA2-AC-vitg","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":274,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-predict-15","model":"mlx-community/V-JEPA2-AC-vitg","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":274,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-predict-16","model":"mlx-community/V-JEPA2-AC-vitg","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":381,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-predict-17","model":"mlx-community/V-JEPA2-AC-vitg","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":273,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-predict-18","model":"mlx-community/V-JEPA2-AC-vitg","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":274,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-predict-19","model":"mlx-community/V-JEPA2-AC-vitg","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":274,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-plan-20","model":"mlx-community/V-JEPA2-AC-vitg","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":8032,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-plan-21","model":"mlx-community/V-JEPA2-AC-vitg","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":7922,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-plan-22","model":"mlx-community/V-JEPA2-AC-vitg","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":7920,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-plan-23","model":"mlx-community/V-JEPA2-AC-vitg","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":8027,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-plan-24","model":"mlx-community/V-JEPA2-AC-vitg","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":7926,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-plan-25","model":"mlx-community/V-JEPA2-AC-vitg","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":7928,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+runtime_config path=/Users/huydinhtrong/Developer/mlx-server-runtime/benchmarks/results/world-model-optimized/runtime-01.toml
+server host=127.0.0.1 port=57208
+worker python=/Users/huydinhtrong/Developer/mlx-server-runtime/python/.venv/bin/python3 module=mlx_worker.main backend=native-mlx model=mnmly/vjepa2.1-vit-large-384 drafter=<none> vlm_model=<none> transcription_model=<none> ipc_path=/tmp/mlx-air-501/benchmark-94268-6a094d161f18.sock
+tool_calling parser=auto
+generation temperature=0 top_p=1 max_tokens=16
+limits max_pending_requests=8 max_active_requests=1 max_prompt_tokens=768 max_completion_tokens=16 max_total_tokens_per_request=65536 request_timeout_seconds=300 max_vlm_images=5 max_audio_bytes=26214400 max_chat_body_bytes=33554432 allow_local_image_paths=false
+memory utilization=0.5 kv_cache_bytes=<derived> max_total_tokens_explicit=false
+telemetry enable_prometheus=true metrics_path=/metrics
+model_state_transition model=mnmly/vjepa2.1-vit-large-384 from=NotLoaded to=LoadingWeights
+model_load_progress model=mnmly/vjepa2.1-vit-large-384 phase=loading_weights downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=mnmly/vjepa2.1-vit-large-384 from=LoadingWeights to=WarmingUp
+model_load_progress model=mnmly/vjepa2.1-vit-large-384 phase=warming_up downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=mnmly/vjepa2.1-vit-large-384 from=WarmingUp to=Ready
+MLX Air is ready at http://127.0.0.1:57208
+{"request_id":"world-encode-1","model":"mnmly/vjepa2.1-vit-large-384","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":454,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-predict-2","model":"mnmly/vjepa2.1-vit-large-384","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":48,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-encode-3","model":"mnmly/vjepa2.1-vit-large-384","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":452,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-encode-4","model":"mnmly/vjepa2.1-vit-large-384","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":460,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-encode-5","model":"mnmly/vjepa2.1-vit-large-384","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":448,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-encode-6","model":"mnmly/vjepa2.1-vit-large-384","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":443,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-encode-7","model":"mnmly/vjepa2.1-vit-large-384","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":453,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-encode-8","model":"mnmly/vjepa2.1-vit-large-384","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":450,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-encode-9","model":"mnmly/vjepa2.1-vit-large-384","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":465,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-encode-10","model":"mnmly/vjepa2.1-vit-large-384","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":460,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-predict-11","model":"mnmly/vjepa2.1-vit-large-384","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":36,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-predict-12","model":"mnmly/vjepa2.1-vit-large-384","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":35,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-predict-13","model":"mnmly/vjepa2.1-vit-large-384","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":35,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-predict-14","model":"mnmly/vjepa2.1-vit-large-384","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":35,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-predict-15","model":"mnmly/vjepa2.1-vit-large-384","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":35,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-predict-16","model":"mnmly/vjepa2.1-vit-large-384","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":35,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-predict-17","model":"mnmly/vjepa2.1-vit-large-384","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":35,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-predict-18","model":"mnmly/vjepa2.1-vit-large-384","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":35,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+runtime_config path=/Users/huydinhtrong/Developer/mlx-server-runtime/benchmarks/results/world-model-optimized/runtime-02.toml
+server host=127.0.0.1 port=57243
+worker python=/Users/huydinhtrong/Developer/mlx-server-runtime/python/.venv/bin/python3 module=mlx_worker.main backend=native-mlx model=mlx-community/V-JEPA2-AC-vitg drafter=<none> vlm_model=<none> transcription_model=<none> ipc_path=/tmp/mlx-air-501/benchmark-94268-6a094d161f18.sock
+tool_calling parser=auto
+generation temperature=0 top_p=1 max_tokens=16
+limits max_pending_requests=8 max_active_requests=1 max_prompt_tokens=768 max_completion_tokens=16 max_total_tokens_per_request=65536 request_timeout_seconds=300 max_vlm_images=5 max_audio_bytes=26214400 max_chat_body_bytes=33554432 allow_local_image_paths=false
+memory utilization=0.5 kv_cache_bytes=<derived> max_total_tokens_explicit=false
+telemetry enable_prometheus=true metrics_path=/metrics
+model_state_transition model=mlx-community/V-JEPA2-AC-vitg from=NotLoaded to=LoadingWeights
+model_load_progress model=mlx-community/V-JEPA2-AC-vitg phase=loading_weights downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=mlx-community/V-JEPA2-AC-vitg from=LoadingWeights to=WarmingUp
+model_load_progress model=mlx-community/V-JEPA2-AC-vitg phase=warming_up downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=mlx-community/V-JEPA2-AC-vitg from=WarmingUp to=Ready
+MLX Air is ready at http://127.0.0.1:57243
+{"request_id":"world-encode-1","model":"mlx-community/V-JEPA2-AC-vitg","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":129,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-predict-2","model":"mlx-community/V-JEPA2-AC-vitg","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":395,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-plan-3","model":"mlx-community/V-JEPA2-AC-vitg","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":7830,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-encode-4","model":"mlx-community/V-JEPA2-AC-vitg","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":130,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-encode-5","model":"mlx-community/V-JEPA2-AC-vitg","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":128,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-encode-6","model":"mlx-community/V-JEPA2-AC-vitg","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":129,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-encode-7","model":"mlx-community/V-JEPA2-AC-vitg","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":128,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-encode-8","model":"mlx-community/V-JEPA2-AC-vitg","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":129,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-encode-9","model":"mlx-community/V-JEPA2-AC-vitg","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":129,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-encode-10","model":"mlx-community/V-JEPA2-AC-vitg","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":128,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-encode-11","model":"mlx-community/V-JEPA2-AC-vitg","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":128,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-predict-12","model":"mlx-community/V-JEPA2-AC-vitg","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":382,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-predict-13","model":"mlx-community/V-JEPA2-AC-vitg","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":274,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-predict-14","model":"mlx-community/V-JEPA2-AC-vitg","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":275,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-predict-15","model":"mlx-community/V-JEPA2-AC-vitg","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":274,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-predict-16","model":"mlx-community/V-JEPA2-AC-vitg","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":382,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-predict-17","model":"mlx-community/V-JEPA2-AC-vitg","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":274,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-predict-18","model":"mlx-community/V-JEPA2-AC-vitg","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":274,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-predict-19","model":"mlx-community/V-JEPA2-AC-vitg","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":274,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-plan-20","model":"mlx-community/V-JEPA2-AC-vitg","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":8026,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-plan-21","model":"mlx-community/V-JEPA2-AC-vitg","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":7926,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-plan-22","model":"mlx-community/V-JEPA2-AC-vitg","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":7935,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-plan-23","model":"mlx-community/V-JEPA2-AC-vitg","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":8038,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-plan-24","model":"mlx-community/V-JEPA2-AC-vitg","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":8027,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-plan-25","model":"mlx-community/V-JEPA2-AC-vitg","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":8024,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+runtime_config path=/Users/huydinhtrong/Developer/mlx-server-runtime/benchmarks/results/world-model-optimized/runtime-03.toml
+server host=127.0.0.1 port=57294
+worker python=/Users/huydinhtrong/Developer/mlx-server-runtime/python/.venv/bin/python3 module=mlx_worker.main backend=native-mlx model=mnmly/vjepa2.1-vit-large-384 drafter=<none> vlm_model=<none> transcription_model=<none> ipc_path=/tmp/mlx-air-501/benchmark-94268-6a094d161f18.sock
+tool_calling parser=auto
+generation temperature=0 top_p=1 max_tokens=16
+limits max_pending_requests=8 max_active_requests=1 max_prompt_tokens=768 max_completion_tokens=16 max_total_tokens_per_request=65536 request_timeout_seconds=300 max_vlm_images=5 max_audio_bytes=26214400 max_chat_body_bytes=33554432 allow_local_image_paths=false
+memory utilization=0.5 kv_cache_bytes=<derived> max_total_tokens_explicit=false
+telemetry enable_prometheus=true metrics_path=/metrics
+model_state_transition model=mnmly/vjepa2.1-vit-large-384 from=NotLoaded to=LoadingWeights
+model_load_progress model=mnmly/vjepa2.1-vit-large-384 phase=loading_weights downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=mnmly/vjepa2.1-vit-large-384 from=LoadingWeights to=WarmingUp
+model_load_progress model=mnmly/vjepa2.1-vit-large-384 phase=warming_up downloaded_bytes=unknown total_bytes=unknown loaded_tensors=unknown total_tensors=unknown
+model_state_transition model=mnmly/vjepa2.1-vit-large-384 from=WarmingUp to=Ready
+MLX Air is ready at http://127.0.0.1:57294
+{"request_id":"world-encode-1","model":"mnmly/vjepa2.1-vit-large-384","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":449,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-predict-2","model":"mnmly/vjepa2.1-vit-large-384","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":49,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-encode-3","model":"mnmly/vjepa2.1-vit-large-384","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":452,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-encode-4","model":"mnmly/vjepa2.1-vit-large-384","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":451,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-encode-5","model":"mnmly/vjepa2.1-vit-large-384","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":447,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-encode-6","model":"mnmly/vjepa2.1-vit-large-384","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":444,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-encode-7","model":"mnmly/vjepa2.1-vit-large-384","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":440,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-encode-8","model":"mnmly/vjepa2.1-vit-large-384","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":456,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-encode-9","model":"mnmly/vjepa2.1-vit-large-384","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":453,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-encode-10","model":"mnmly/vjepa2.1-vit-large-384","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":450,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-predict-11","model":"mnmly/vjepa2.1-vit-large-384","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":36,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-predict-12","model":"mnmly/vjepa2.1-vit-large-384","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":35,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-predict-13","model":"mnmly/vjepa2.1-vit-large-384","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":35,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-predict-14","model":"mnmly/vjepa2.1-vit-large-384","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":35,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-predict-15","model":"mnmly/vjepa2.1-vit-large-384","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":35,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-predict-16","model":"mnmly/vjepa2.1-vit-large-384","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":35,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-predict-17","model":"mnmly/vjepa2.1-vit-large-384","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":35,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}
+{"request_id":"world-predict-18","model":"mnmly/vjepa2.1-vit-large-384","prompt_tokens":0,"max_tokens":0,"stream":false,"queue_time_ms":0,"ttft_ms":null,"latency_ms":35,"completion_tokens":0,"finish_reason":"stop","cancelled":false,"error":null}

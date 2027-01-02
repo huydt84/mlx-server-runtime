@@ -198,6 +198,28 @@ pub(crate) fn render_encode_response(
     response: &WorldEncodeResponse,
     format: EncodingFormat,
 ) -> Option<String> {
+    if format == EncodingFormat::Base64 {
+        if !validate_base64_f32(&response.latent_base64, &response.shape) {
+            return None;
+        }
+        return Some(render_base64_envelope(
+            "world.encoding",
+            &response.model,
+            &response.architecture,
+            Some((&response.mode, &response.grid)),
+            &response.shape,
+            "latent",
+            &response.latent_base64,
+            None,
+            None,
+            &json!({
+                "frames": response.frames,
+                "tokens": response.tokens,
+                "preprocess_latency_ms": response.preprocess_latency_ms,
+                "encode_latency_ms": response.encode_latency_ms,
+            }),
+        ));
+    }
     let latent = render_tensor(&response.latent_base64, &response.shape, format)?;
     Some(
         json!({
@@ -227,6 +249,29 @@ pub(crate) fn render_predict_response(
 ) -> Option<String> {
     if response.energy.is_some_and(|value| !value.is_finite()) {
         return None;
+    }
+    if format == EncodingFormat::Base64 {
+        if !validate_base64_f32(&response.predicted_latent_base64, &response.shape) {
+            return None;
+        }
+        let states = (!response.predicted_states.is_empty()).then_some(&response.predicted_states);
+        return Some(render_base64_envelope(
+            "world.prediction",
+            &response.model,
+            &response.architecture,
+            None,
+            &response.shape,
+            "predicted_latent",
+            &response.predicted_latent_base64,
+            states,
+            response.energy,
+            &json!({
+                "frames": response.frames,
+                "steps": response.steps,
+                "encode_latency_ms": response.encode_latency_ms,
+                "predict_latency_ms": response.predict_latency_ms,
+            }),
+        ));
     }
     let predicted = render_tensor(&response.predicted_latent_base64, &response.shape, format)?;
     let mut body = json!({
@@ -491,6 +536,83 @@ fn parse_indices(fields: &Map<String, Value>, name: &str) -> Result<Vec<u32>, St
     Ok(indices)
 }
 
+fn validate_base64_f32(encoded: &str, shape: &[u32]) -> bool {
+    let Some(expected) = shape
+        .iter()
+        .try_fold(1usize, |acc, &dim| acc.checked_mul(dim as usize))
+    else {
+        return false;
+    };
+    if expected == 0 || shape.is_empty() {
+        return false;
+    }
+    let bytes = encoded.as_bytes();
+    if bytes.is_empty() || !bytes.len().is_multiple_of(4) {
+        return false;
+    }
+    let padding = bytes
+        .iter()
+        .rev()
+        .take(2)
+        .take_while(|&&b| b == b'=')
+        .count();
+    let decoded_len = (bytes.len() / 4) * 3 - padding;
+    if decoded_len != expected * 4 {
+        return false;
+    }
+    let payload_end = bytes.len() - padding;
+    bytes[..payload_end]
+        .iter()
+        .all(|&b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/')
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_base64_envelope(
+    object: &str,
+    model: &str,
+    architecture: &str,
+    mode_and_grid: Option<(&str, &[u32; 3])>,
+    shape: &[u32],
+    tensor_key: &str,
+    tensor_b64: &str,
+    predicted_states: Option<&Vec<Vec<f32>>>,
+    energy: Option<f64>,
+    usage: &Value,
+) -> String {
+    let mut out = String::with_capacity(tensor_b64.len() + 384);
+    out.push_str("{\"object\":");
+    out.push_str(&serde_json::to_string(object).unwrap_or_default());
+    out.push_str(",\"model\":");
+    out.push_str(&serde_json::to_string(model).unwrap_or_default());
+    out.push_str(",\"architecture\":");
+    out.push_str(&serde_json::to_string(architecture).unwrap_or_default());
+    if let Some((mode, grid)) = mode_and_grid {
+        out.push_str(",\"mode\":");
+        out.push_str(&serde_json::to_string(mode).unwrap_or_default());
+        out.push_str(",\"grid\":");
+        out.push_str(&serde_json::to_string(grid).unwrap_or_default());
+    }
+    out.push_str(",\"shape\":");
+    out.push_str(&serde_json::to_string(shape).unwrap_or_default());
+    out.push_str(",\"encoding_format\":\"base64\",\"");
+    out.push_str(tensor_key);
+    out.push_str("\":\"");
+    out.push_str(tensor_b64);
+    out.push('"');
+    if let Some(states) = predicted_states {
+        out.push_str(",\"predicted_states\":");
+        out.push_str(&serde_json::to_string(states).unwrap_or_default());
+    }
+    if let Some(value) = energy {
+        out.push_str(",\"energy\":");
+        out.push_str(&serde_json::to_string(&value).unwrap_or_default());
+    }
+    out.push_str(",\"usage\":");
+    out.push_str(&usage.to_string());
+    out.push('}');
+    out
+}
+
 fn render_tensor(encoded: &str, shape: &[u32], format: EncodingFormat) -> Option<Value> {
     let expected: usize = shape
         .iter()
@@ -659,5 +781,17 @@ mod tests {
                 .unwrap();
         assert_eq!(b64["encoding_format"], "base64");
         assert_eq!(b64["latent"], resp.latent_base64);
+
+        let mut malformed = resp.clone();
+        malformed.latent_base64 = "AAAA".to_string();
+        assert_eq!(
+            render_encode_response(&malformed, EncodingFormat::Base64),
+            None
+        );
+        malformed.latent_base64 = "bad!chars=======".to_string();
+        assert_eq!(
+            render_encode_response(&malformed, EncodingFormat::Base64),
+            None
+        );
     }
 }

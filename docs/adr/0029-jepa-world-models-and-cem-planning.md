@@ -44,12 +44,24 @@ Apple Silicon imposes four constraints:
 - Action-conditioned rollout and CEM trajectory optimization run inside the
   Python worker (`rollout_actions`, `plan_cem`) in microbatches
   (`DEFAULT_CEM_MICROBATCH = 16`), using pure NumPy extrinsic `xyz` Euler
-  pose integration so `scipy` is not added as a dependency. Cooperative
-  cancellation is polled between CEM steps and microbatches.
+  pose integration (`integrate_pose_trajectory`) so `scipy` is not added as a
+  dependency. Cooperative cancellation is polled between CEM steps and
+  microbatches.
+- Multi-step action-conditioned rollouts use a frame-causal KV cache
+  (`VjepaACKVCache`, `step_cached`) and shared step-0 frame precomputation
+  (`prepare_shared_frame`) so horizon-`H` rollouts perform `O(H)` rather than
+  `O(H^2)` predictor work while keeping `float32` parity.
+- A fused Metal kernel (`vjepa_rope_qkv.metal`) splits the fused QKV projection
+  and applies either duplicated V-JEPA 2 3D-RoPE, interleaved/interpolated
+  V-JEPA 2.1 3D-RoPE, or AC conditioning-token identity RoPE in one pass using
+  cached `float32` `(N, D, 2)` `(cos, sin)` tables.
 - Latent tensors travel over IPC as base64 little-endian `float32` buffers,
-  matching `EmbeddingResponse`, and are rendered to JSON float arrays or
-  pass-through base64 in Rust. Frame payloads are never echoed in debug output
-  or error messages.
+  matching `EmbeddingResponse`. Worker-side NumPy finiteness checks allow the
+  Rust gateway to pass validated `encoding_format: "base64"` payloads straight
+  through without decoding multi-megabyte hierarchical tensors, and
+  `WorldModelService` maintains a bounded 32-entry LRU `FrameLatentCache`
+  cleared on `BenchmarkResetRequest`. Frame payloads are never echoed in debug
+  output or error messages.
 
 ## Consequences
 
@@ -59,8 +71,10 @@ Apple Silicon imposes four constraints:
   with no PyTorch runtime dependency.
 - World-model endpoints are custom (`/v1/world/*`) because no OpenAI schema
   exists for latent world models or MPC planning.
-- Requests are stateless; if high-frequency closed-loop control later needs
-  cross-request goal-latent caching or persistent visual context, an explicit
+- Requests are stateless at the HTTP layer while sharing a bounded internal
+  `FrameLatentCache` for repeated goal/context frames (resettable via
+  `BenchmarkResetRequest`); if high-frequency closed-loop control later needs
+  persistent multi-step `VjepaACKVCache` handles across HTTP calls, an explicit
   session cache can be added inside `WorldModelService` without changing the
   core networks.
 
@@ -75,21 +89,27 @@ Apple Silicon imposes four constraints:
 - `python/mlx_worker/world_model/rope.py` — `rotate_queries_or_keys`,
   `apply_3d_rope`, `build_action_block_causal_mask`: implements both V-JEPA 2
   duplicated and V-JEPA 2.1 interleaved 3D-RoPE plus frame-causal masks.
+- `python/mlx_worker/native_mlx/kernels/vjepa_rope_qkv.metal` &
+  `python/mlx_worker/world_model/kernels.py` — `fused_rope_qkv`,
+  `vjepa_rope_table`, `ac_rope_table`: fused Metal QKV split + 3D-RoPE kernel
+  and cached `float32` `(cos, sin)` tables.
 - `python/mlx_worker/world_model/vjepa.py` — `VjepaEncoder`,
-  `VjepaACPredictor`, `VjepaMaskedPredictor`: native MLX encoder and predictors.
+  `VjepaACPredictor`, `VjepaACKVCache`, `VjepaMaskedPredictor`: native MLX
+  encoder, frame-causal KV-cached AC predictor, and masked predictor.
 - `python/mlx_worker/world_model/mpc.py` — `compute_new_pose`,
-  `rollout_actions`, `plan_cem`: pure NumPy pose composition and microbatched
-  in-worker CEM planning.
+  `integrate_pose_trajectory`, `rollout_actions`, `plan_cem`: pure NumPy pose
+  composition, `mx.fast.layer_norm`, and microbatched in-worker CEM planning.
 - `python/mlx_worker/world_model/weights.py` — `load_world_model`: maps all
   supported Hugging Face and MLX safetensors naming conventions.
-- `python/mlx_worker/world_model/service.py` — `WorldModelService`: frame
-  decoding, ImageNet preprocessing, encode/predict/plan dispatch, and timing.
+- `python/mlx_worker/world_model/service.py` — `WorldModelService`,
+  `FrameLatentCache`: frame decoding, LRU latent caching, ImageNet
+  preprocessing, encode/predict/plan dispatch, and timing.
 - `python/mlx_worker/world_model_worker.py` — `run_world_model_worker`:
-  standalone worker bootstrap, warmup, and request loop.
+  standalone worker bootstrap, warmup, reset hook, and request loop.
 - `rust/crates/gateway/src/world_model.rs` — `WorldTask`,
   `parse_encode_request`, `parse_predict_request`, `parse_plan_request`,
   `render_encode_response`, `render_predict_response`, `render_plan_response`:
-  HTTP validation and response rendering.
+  HTTP validation and zero-decode base64 response rendering.
 - `rust/crates/gateway/src/http.rs` — `ModelEndpoint::WorldModel`,
   `handle_world_model_request`: endpoint isolation, admission, and disconnect
   cancellation.

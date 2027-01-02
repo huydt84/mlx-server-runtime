@@ -9,6 +9,7 @@ from typing import Any
 
 from mlx_benchmark import images as image_prompts
 from mlx_benchmark import mail_assistant, retrieval, speech, vlm
+from mlx_benchmark import world_model as world_prompts
 
 _WORDS = (
     "amber",
@@ -274,6 +275,20 @@ def _generate_group(
                     target_tokens=target_tokens,
                     text=text,
                     sha256=image_prompts.prompt_digest(text, settings),
+                    settings=settings,
+                )
+            )
+            continue
+        if kind == world_prompts.PROMPT_KIND:
+            text, settings = world_prompts.world_prompt(definition, index)
+            prompts.append(
+                Prompt(
+                    group=name,
+                    name=f"{name}-{index:04d}",
+                    index=index,
+                    target_tokens=target_tokens,
+                    text=text,
+                    sha256=world_prompts.prompt_digest(text, settings),
                     settings=settings,
                 )
             )

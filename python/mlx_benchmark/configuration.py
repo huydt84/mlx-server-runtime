@@ -18,6 +18,8 @@ from mlx_benchmark.statistics import (
 )
 from mlx_benchmark.vlm import PROMPT_KIND as VLM_PROMPT_KIND
 from mlx_benchmark.vlm import SCENE_KINDS as VLM_SCENE_KINDS
+from mlx_benchmark.world_model import PROMPT_KIND as WORLD_PROMPT_KIND
+from mlx_benchmark.world_model import WORLD, WORLD_TASKS
 
 SCHEMA_VERSION = 2
 _PROMPT_KINDS = {
@@ -33,8 +35,9 @@ _PROMPT_KINDS = {
     PROMPT_KIND,
     IMAGE_PROMPT_KIND,
     VLM_PROMPT_KIND,
+    WORLD_PROMPT_KIND,
 }
-_ENDPOINTS = {"chat", "transcription", IMAGES, *RETRIEVAL_ENDPOINTS}
+_ENDPOINTS = {"chat", "transcription", IMAGES, WORLD, *RETRIEVAL_ENDPOINTS}
 _LOAD_MODES = {"sequential", "burst", "closed-loop"}
 _CACHE_STATES = {"cold", "warm-prefix", "primed", "cache-pressure"}
 _BACKENDS = {"v1", "native-mlx"}
@@ -245,6 +248,22 @@ def _validate(check: _Checker, raw: dict[str, Any]) -> None:
             check.integer(prompt, "steps", f"{field}.steps", 1, 50)
             if "editing" in prompt:
                 check.boolean(prompt, "editing", f"{field}.editing")
+        if kind == WORLD_PROMPT_KIND:
+            check.string(prompt, "task", f"{field}.task", choices=set(WORLD_TASKS))
+            if "frames" in prompt:
+                check.integer(prompt, "frames", f"{field}.frames", 1, 64)
+            if "horizon" in prompt:
+                check.integer(prompt, "horizon", f"{field}.horizon", 1, 8)
+            if "samples" in prompt:
+                check.integer(prompt, "samples", f"{field}.samples", 4, 512)
+            if "topk" in prompt:
+                check.integer(prompt, "topk", f"{field}.topk", 1, 512)
+            if "cem_steps" in prompt:
+                check.integer(prompt, "cem_steps", f"{field}.cem_steps", 1, 25)
+            if "hierarchical" in prompt:
+                check.boolean(prompt, "hierarchical", f"{field}.hierarchical")
+            if "shared_goal" in prompt:
+                check.boolean(prompt, "shared_goal", f"{field}.shared_goal")
         if kind == PROMPT_KIND:
             check.integer(prompt, "texts", f"{field}.texts", 1, 2_048)
             check.integer(
@@ -356,6 +375,11 @@ def _validate_workload(
         check.fail(
             f"{field}.prompt_group",
             f"{IMAGE_PROMPT_KIND} prompt groups and the images endpoint need each other",
+        )
+    if (endpoint == WORLD) != (prompts[group]["kind"] == WORLD_PROMPT_KIND):
+        check.fail(
+            f"{field}.prompt_group",
+            f"{WORLD_PROMPT_KIND} prompt groups and the world endpoint need each other",
         )
     if endpoint in (EMBEDDINGS, RERANK) and (endpoint == RERANK) != (
         "query_tokens" in prompts[group]

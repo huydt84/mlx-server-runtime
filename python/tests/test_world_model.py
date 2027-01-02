@@ -651,6 +651,133 @@ def test_hf_vjepa2_pytorch_layout_encode_and_masked_predict(tmp_path: Path) -> N
     assert masked.energy is not None and masked.energy >= 0.0
 
 
+def test_fused_metal_rope_qkv_matches_reference() -> None:
+    from mlx_worker.world_model.kernels import (
+        cached_encoder_rope_table,
+        fused_rope_qkv,
+    )
+    from mlx_worker.world_model.rope import apply_3d_rope, separate_positions
+
+    for interleaved, interp in ((False, False), (True, True)):
+        hp, wp, heads, head_dim = 2, 2, 2, 12
+        seq_len = hp * wp
+        rng = np.random.default_rng(7 if interleaved else 3)
+        qkv = mx.array(
+            rng.normal(0.0, 0.5, size=(2, seq_len, 3 * heads * head_dim)).astype(
+                np.float32
+            )
+        )
+        table = cached_encoder_rope_table(
+            seq_len, hp, wp, head_dim, interleaved, interp, 2
+        )
+        qf, kf, vf = fused_rope_qkv(qkv, table, heads)
+
+        qkv_r = qkv.reshape(2, seq_len, 3, heads, head_dim)
+        qr = qkv_r[:, :, 0].transpose(0, 2, 1, 3)
+        kr = qkv_r[:, :, 1].transpose(0, 2, 1, 3)
+        vr = qkv_r[:, :, 2].transpose(0, 2, 1, 3)
+        d_p, h_p, w_p = separate_positions(mx.arange(seq_len), hp, wp)
+        if interp:
+            h_p = h_p * 1.0 / max(hp - 1, 1)
+            w_p = w_p * 1.0 / max(wp - 1, 1)
+        d_dim = 2 * ((head_dim // 3) // 2)
+        qr = apply_3d_rope(
+            qr, d_p, h_p, w_p, d_dim, d_dim, d_dim, interleaved=interleaved
+        )
+        kr = apply_3d_rope(
+            kr, d_p, h_p, w_p, d_dim, d_dim, d_dim, interleaved=interleaved
+        )
+        mx.eval(qf, kf, vf, qr, kr, vr)
+        np.testing.assert_allclose(np.asarray(qf), np.asarray(qr), atol=1e-5)
+        np.testing.assert_allclose(np.asarray(kf), np.asarray(kr), atol=1e-5)
+        np.testing.assert_allclose(np.asarray(vf), np.asarray(vr), atol=1e-6)
+
+
+def test_frame_causal_kv_cache_matches_full_sequence_predictor(
+    tmp_path: Path,
+) -> None:
+    from mlx_worker.world_model.mpc import (
+        compute_new_pose,
+        rollout_actions,
+        token_layer_norm,
+    )
+    from mlx_worker.world_model.weights import load_world_model
+
+    _save_tiny_vjepa2_ac(tmp_path)
+    loaded = load_world_model(tmp_path)
+    assert loaded.ac_predictor is not None
+
+    rng = np.random.default_rng(11)
+    ctx = mx.array(rng.normal(0.0, 0.2, size=(1, 1, 4, 24)).astype(np.float32))
+    init_pose = np.array([[[0.1, 0.2, 0.3, 0.0, 0.0, 0.0, 0.5]]], dtype=np.float32)
+    actions = np.array(
+        [
+            [
+                [0.02, -0.01, 0.0, 0.0, 0.0, 0.0, 0.1],
+                [-0.01, 0.03, 0.01, 0.0, 0.0, 0.0, -0.05],
+                [0.0, 0.01, -0.02, 0.0, 0.0, 0.0, 0.0],
+            ]
+        ],
+        dtype=np.float32,
+    )
+
+    frame_traj = ctx
+    pose_traj = init_pose.copy()
+    act_hist = None
+    for step in range(3):
+        a_step = actions[:, step : step + 1, :]
+        act_hist = (
+            a_step if act_hist is None else np.concatenate([act_hist, a_step], axis=1)
+        )
+        flat = frame_traj.reshape(1, frame_traj.shape[1] * 4, 24)
+        pred_all = loaded.ac_predictor(
+            flat,
+            mx.array(act_hist),
+            mx.array(pose_traj),
+            h_patches=2,
+            w_patches=2,
+        )
+        nxt = token_layer_norm(pred_all[:, -4:, :]).reshape(1, 1, 4, 24)
+        nxt_pose = compute_new_pose(pose_traj[:, -1, :], a_step[:, 0, :])[:, None, :]
+        frame_traj = mx.concatenate([frame_traj, nxt], axis=1)
+        pose_traj = np.concatenate([pose_traj, nxt_pose], axis=1)
+    ref_final = frame_traj[:, -1, :, :]
+
+    sv_emb, sv_qkv = loaded.ac_predictor.prepare_shared_frame(
+        ctx[:, 0, :, :], mx.array(init_pose)
+    )
+    cached = rollout_actions(
+        loaded.ac_predictor,
+        ctx,
+        init_pose,
+        actions,
+        h_patches=2,
+        w_patches=2,
+        normalize_reps=True,
+        shared_sv_emb=sv_emb,
+        shared_sv_qkv=sv_qkv,
+        sync_each_step=False,
+    )
+    mx.eval(ref_final, cached.final_latent)
+    np.testing.assert_allclose(
+        np.asarray(cached.final_latent), np.asarray(ref_final), atol=1e-4
+    )
+
+
+def test_frame_latent_cache_evicts_lru_and_resets() -> None:
+    from mlx_worker.world_model.service import FrameLatentCache
+
+    cache = FrameLatentCache(capacity=2)
+    cache.put(("a", True), (mx.array([1.0]), 2, 2))
+    cache.put(("b", True), (mx.array([2.0]), 2, 2))
+    assert cache.get(("a", True)) is not None
+    cache.put(("c", True), (mx.array([3.0]), 2, 2))
+    assert cache.get(("b", True)) is None
+    assert cache.get(("a", True)) is not None
+    cache.clear()
+    assert cache.get(("a", True)) is None
+
+
 def test_parse_world_config_detects_supported_families(tmp_path: Path) -> None:
     assert detect_architecture({"model_type": "vjepa2"}) == "vjepa2"
     assert detect_architecture({"model_type": "vjepa21"}) == "vjepa2.1"

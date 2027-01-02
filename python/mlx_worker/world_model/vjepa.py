@@ -8,10 +8,15 @@ import mlx.core as mx
 from mlx import nn
 
 from .checkpoint import ACPredictorConfig, MaskedPredictorConfig, WorldModelConfig
+from .kernels import (
+    cached_ac_rope_table,
+    cached_encoder_rope_table,
+    fused_rope_qkv,
+    rope_table_for_positions,
+)
 from .rope import (
     apply_3d_rope,
     build_action_block_causal_mask,
-    rotate_queries_or_keys,
     separate_positions,
 )
 
@@ -121,50 +126,72 @@ class RopeAttention(nn.Module):
         h_patches: int,
         w_patches: int,
         position_ids: mx.array | None = None,
+        rope_table: mx.array | None = None,
     ) -> mx.array:
         batch_size, seq_len, _ = x.shape
-        qkv = self.qkv(x).reshape(batch_size, seq_len, 3, self.num_heads, self.head_dim)
-        q = qkv[:, :, 0].transpose(0, 2, 1, 3)
-        k = qkv[:, :, 1].transpose(0, 2, 1, 3)
-        v = qkv[:, :, 2].transpose(0, 2, 1, 3)
-
-        if position_ids is None:
-            ids = mx.arange(seq_len)
+        qkv = self.qkv(x)
+        if rope_table is not None:
+            q, k, v = fused_rope_qkv(qkv, rope_table, self.num_heads)
+        elif position_ids is None:
+            table = cached_encoder_rope_table(
+                seq_len,
+                h_patches,
+                w_patches,
+                self.head_dim,
+                self.interleaved_rope,
+                self.interpolate_rope,
+                self.pretrained_grid_size,
+            )
+            q, k, v = fused_rope_qkv(qkv, table, self.num_heads)
+        elif batch_size == 1:
+            table = rope_table_for_positions(
+                position_ids[0],
+                h_patches,
+                w_patches,
+                self.head_dim,
+                interleaved=self.interleaved_rope,
+                interpolate_rope=self.interpolate_rope,
+                pretrained_grid_size=self.pretrained_grid_size,
+            )
+            q, k, v = fused_rope_qkv(qkv, table, self.num_heads)
         else:
+            qkv_r = qkv.reshape(batch_size, seq_len, 3, self.num_heads, self.head_dim)
+            q = qkv_r[:, :, 0].transpose(0, 2, 1, 3)
+            k = qkv_r[:, :, 1].transpose(0, 2, 1, 3)
+            v = qkv_r[:, :, 2].transpose(0, 2, 1, 3)
             ids = mx.expand_dims(position_ids, axis=1)
-        d_pos, h_pos, w_pos = separate_positions(ids, h_patches, w_patches)
-        if self.interpolate_rope:
-            h_pos = (
-                h_pos
-                * float(self.pretrained_grid_size - 1)
-                / float(max(h_patches - 1, 1))
+            d_pos, h_pos, w_pos = separate_positions(ids, h_patches, w_patches)
+            if self.interpolate_rope:
+                h_pos = (
+                    h_pos
+                    * float(self.pretrained_grid_size - 1)
+                    / float(max(h_patches - 1, 1))
+                )
+                w_pos = (
+                    w_pos
+                    * float(self.pretrained_grid_size - 1)
+                    / float(max(w_patches - 1, 1))
+                )
+            q = apply_3d_rope(
+                q,
+                d_pos,
+                h_pos,
+                w_pos,
+                self.d_dim,
+                self.h_dim,
+                self.w_dim,
+                interleaved=self.interleaved_rope,
             )
-            w_pos = (
-                w_pos
-                * float(self.pretrained_grid_size - 1)
-                / float(max(w_patches - 1, 1))
+            k = apply_3d_rope(
+                k,
+                d_pos,
+                h_pos,
+                w_pos,
+                self.d_dim,
+                self.h_dim,
+                self.w_dim,
+                interleaved=self.interleaved_rope,
             )
-
-        q = apply_3d_rope(
-            q,
-            d_pos,
-            h_pos,
-            w_pos,
-            self.d_dim,
-            self.h_dim,
-            self.w_dim,
-            interleaved=self.interleaved_rope,
-        )
-        k = apply_3d_rope(
-            k,
-            d_pos,
-            h_pos,
-            w_pos,
-            self.d_dim,
-            self.h_dim,
-            self.w_dim,
-            interleaved=self.interleaved_rope,
-        )
         out = mx.fast.scaled_dot_product_attention(q, k, v, scale=self.scale)
         out = out.transpose(0, 2, 1, 3).reshape(batch_size, seq_len, self.hidden_size)
         return self.proj(out)
@@ -213,12 +240,14 @@ class TransformerBlock(nn.Module):
         h_patches: int,
         w_patches: int,
         position_ids: mx.array | None = None,
+        rope_table: mx.array | None = None,
     ) -> mx.array:
         x = x + self.attn(
             self.norm1(x),
             h_patches=h_patches,
             w_patches=w_patches,
             position_ids=position_ids,
+            rope_table=rope_table,
         )
         return x + self.mlp(self.norm2(x))
 
@@ -337,6 +366,31 @@ class VjepaEncoder(nn.Module):
             tokens = _gather_tokens(tokens, context_indices)
             position_ids = context_indices
 
+        head_dim = self.config.hidden_size // self.config.num_attention_heads
+        rope_table: mx.array | None
+        if position_ids is None:
+            rope_table = cached_encoder_rope_table(
+                int(tokens.shape[1]),
+                h_patches,
+                w_patches,
+                head_dim,
+                self.config.interleaved_rope,
+                self.config.interpolate_rope,
+                self.config.pretrained_grid_size,
+            )
+        elif int(tokens.shape[0]) == 1:
+            rope_table = rope_table_for_positions(
+                position_ids[0],
+                h_patches,
+                w_patches,
+                head_dim,
+                interleaved=self.config.interleaved_rope,
+                interpolate_rope=self.config.interpolate_rope,
+                pretrained_grid_size=self.config.pretrained_grid_size,
+            )
+        else:
+            rope_table = None
+
         hier_layers = self.config.hierarchical_layers
         distill_set = set(self.config.distillation_layers)
         hier_outputs: list[mx.array] = []
@@ -347,6 +401,7 @@ class VjepaEncoder(nn.Module):
                 h_patches=h_patches,
                 w_patches=w_patches,
                 position_ids=position_ids,
+                rope_table=rope_table,
             )
             if return_hierarchical and index in distill_set:
                 norm_idx = hier_layers.index(index)
@@ -372,7 +427,7 @@ class VjepaEncoder(nn.Module):
 
 
 class ACRoPEAttention(nn.Module):
-    """Action-conditioned 3D-RoPE self-attention for V-JEPA 2-AC."""
+    """Action-conditioned 3D-RoPE self-attention with fused QKV and KV caching."""
 
     def __init__(self, hidden_size: int, num_heads: int, *, grid_size: int) -> None:
         super().__init__()
@@ -380,7 +435,6 @@ class ACRoPEAttention(nn.Module):
         self.num_heads = num_heads
         self.head_dim = hidden_size // num_heads
         self.scale = self.head_dim**-0.5
-        self.d_dim, self.h_dim, self.w_dim = _rope_dims(self.head_dim)
         self.grid_size = grid_size
         self.qkv = nn.Linear(hidden_size, hidden_size * 3, bias=True)
         self.proj = nn.Linear(hidden_size, hidden_size, bias=True)
@@ -389,111 +443,23 @@ class ACRoPEAttention(nn.Module):
         self,
         x: mx.array,
         *,
-        attn_mask: mx.array,
-        num_frames: int,
-        h_patches: int,
-        w_patches: int,
-        cond_tokens: int,
-    ) -> mx.array:
+        rope_table: mx.array,
+        attn_mask: mx.array | None = None,
+        past_k: mx.array | None = None,
+        past_v: mx.array | None = None,
+        qkv_override: mx.array | None = None,
+    ) -> tuple[mx.array, mx.array, mx.array]:
         batch_size, seq_len, channels = x.shape
-        tokens_per_frame = cond_tokens + h_patches * w_patches
-        grouped = x.reshape(batch_size, num_frames, tokens_per_frame, channels)
-
-        cond = grouped[:, :, :cond_tokens, :]
-        frames = grouped[:, :, cond_tokens:, :].reshape(
-            batch_size, num_frames * h_patches * w_patches, channels
-        )
-
-        frame_ids = mx.arange(num_frames * h_patches * w_patches)
-        d_pos, h_pos, w_pos = separate_positions(frame_ids, h_patches, w_patches)
-        h_pos = h_pos * float(self.grid_size) / float(h_patches)
-        w_pos = w_pos * float(self.grid_size) / float(w_patches)
-
-        fqkv = self.qkv(frames).reshape(
-            batch_size,
-            num_frames * h_patches * w_patches,
-            3,
-            self.num_heads,
-            self.head_dim,
-        )
-        fq = fqkv[:, :, 0].transpose(0, 2, 1, 3)
-        fk = fqkv[:, :, 1].transpose(0, 2, 1, 3)
-        fv = fqkv[:, :, 2].transpose(0, 2, 1, 3)
-        fq = apply_3d_rope(
-            fq,
-            d_pos,
-            h_pos,
-            w_pos,
-            self.d_dim,
-            self.h_dim,
-            self.w_dim,
-            interleaved=False,
-        )
-        fk = apply_3d_rope(
-            fk,
-            d_pos,
-            h_pos,
-            w_pos,
-            self.d_dim,
-            self.h_dim,
-            self.w_dim,
-            interleaved=False,
-        )
-
-        cond_flat = cond.reshape(batch_size, num_frames * cond_tokens, channels)
-        cqkv = self.qkv(cond_flat).reshape(
-            batch_size, num_frames, cond_tokens, 3, self.num_heads, self.head_dim
-        )
-        cq = cqkv[:, :, :, 0].transpose(0, 3, 1, 2, 4)
-        ck = cqkv[:, :, :, 1].transpose(0, 3, 1, 2, 4)
-        cv = cqkv[:, :, :, 2].transpose(0, 3, 1, 2, 4)
-        t_pos = mx.repeat(mx.arange(num_frames, dtype=mx.float32), cond_tokens)
-        cq_flat = cq.reshape(
-            batch_size, self.num_heads, num_frames * cond_tokens, self.head_dim
-        )
-        ck_flat = ck.reshape(
-            batch_size, self.num_heads, num_frames * cond_tokens, self.head_dim
-        )
-        cq_rot = mx.concatenate(
-            [
-                rotate_queries_or_keys(
-                    cq_flat[..., : self.d_dim], t_pos, interleaved=False
-                ),
-                cq_flat[..., self.d_dim :],
-            ],
-            axis=-1,
-        ).reshape(batch_size, self.num_heads, num_frames, cond_tokens, self.head_dim)
-        ck_rot = mx.concatenate(
-            [
-                rotate_queries_or_keys(
-                    ck_flat[..., : self.d_dim], t_pos, interleaved=False
-                ),
-                ck_flat[..., self.d_dim :],
-            ],
-            axis=-1,
-        ).reshape(batch_size, self.num_heads, num_frames, cond_tokens, self.head_dim)
-
-        def merge(frame_t: mx.array, cond_t: mx.array) -> mx.array:
-            ft = frame_t.reshape(
-                batch_size,
-                self.num_heads,
-                num_frames,
-                h_patches * w_patches,
-                self.head_dim,
-            )
-            return mx.concatenate([cond_t, ft], axis=3).reshape(
-                batch_size, self.num_heads, seq_len, self.head_dim
-            )
-
-        q = merge(fq, cq_rot)
-        k = merge(fk, ck_rot)
-        v = merge(fv, cv)
-
+        qkv = self.qkv(x) if qkv_override is None else qkv_override
+        q, k, v = fused_rope_qkv(qkv, rope_table, self.num_heads)
+        if past_k is not None and past_v is not None:
+            k = mx.concatenate([past_k, k], axis=2)
+            v = mx.concatenate([past_v, v], axis=2)
         out = mx.fast.scaled_dot_product_attention(
             q, k, v, scale=self.scale, mask=attn_mask
         )
         out = out.transpose(0, 2, 1, 3).reshape(batch_size, seq_len, channels)
-        return self.proj(out)
+        return self.proj(out), k, v
 
 
 class ACBlock(nn.Module):
@@ -516,21 +482,32 @@ class ACBlock(nn.Module):
         self,
         x: mx.array,
         *,
-        attn_mask: mx.array,
-        num_frames: int,
-        h_patches: int,
-        w_patches: int,
-        cond_tokens: int,
-    ) -> mx.array:
-        x = x + self.attn(
-            self.norm1(x),
+        rope_table: mx.array,
+        attn_mask: mx.array | None = None,
+        past_k: mx.array | None = None,
+        past_v: mx.array | None = None,
+        qkv_override: mx.array | None = None,
+    ) -> tuple[mx.array, mx.array, mx.array]:
+        attn_in = x if qkv_override is not None else self.norm1(x)
+        attn_out, k_all, v_all = self.attn(
+            attn_in,
+            rope_table=rope_table,
             attn_mask=attn_mask,
-            num_frames=num_frames,
-            h_patches=h_patches,
-            w_patches=w_patches,
-            cond_tokens=cond_tokens,
+            past_k=past_k,
+            past_v=past_v,
+            qkv_override=qkv_override,
         )
-        return x + self.mlp(self.norm2(x))
+        x = x + attn_out
+        return x + self.mlp(self.norm2(x)), k_all, v_all
+
+
+class VjepaACKVCache:
+    """Per-layer frame-causal KV cache for autoregressive V-JEPA 2-AC rollouts."""
+
+    def __init__(self, depth: int) -> None:
+        self.keys: list[mx.array | None] = [None] * depth
+        self.values: list[mx.array | None] = [None] * depth
+        self.frames: int = 0
 
 
 class VjepaACPredictor(nn.Module):
@@ -550,6 +527,136 @@ class VjepaACPredictor(nn.Module):
         self.predictor_norm = nn.LayerNorm(dim, eps=config.layer_norm_eps)
         self.predictor_proj = nn.Linear(dim, config.embed_dim, bias=True)
 
+    def make_cache(self) -> VjepaACKVCache:
+        """Create an empty frame-causal KV cache for one rollout batch."""
+
+        return VjepaACKVCache(len(self.predictor_blocks))
+
+    def prepare_shared_frame(
+        self, frame_tokens: mx.array, state: mx.array
+    ) -> tuple[mx.array, mx.array]:
+        """Pre-embed a shared single-sample initial frame and its block-0 QKV.
+
+        Args:
+            frame_tokens: Context tokens of shape ``(1, HW, embed_dim)``.
+            state: Initial 7-DoF pose of shape ``(1, 1, 7)``.
+
+        Returns:
+            Tuple ``(state_and_visual_emb, block0_state_and_visual_qkv)`` for
+            broadcasting across CEM candidate batches at step 0.
+        """
+
+        dtype = self.predictor_embed.weight.dtype
+        vis_emb = self.predictor_embed(frame_tokens.astype(dtype))
+        s_emb = self.state_encoder(state.astype(dtype))
+        sv_emb = mx.concatenate([s_emb, vis_emb], axis=1)
+        blk0 = self.predictor_blocks[0]
+        sv_qkv = blk0.attn.qkv(blk0.norm1(sv_emb))
+        return sv_emb, sv_qkv
+
+    def step_cached(
+        self,
+        frame_tokens: mx.array | None,
+        actions: mx.array,
+        states: mx.array | None,
+        cache: VjepaACKVCache,
+        *,
+        h_patches: int | None = None,
+        w_patches: int | None = None,
+        update_cache: bool = True,
+        shared_sv_emb: mx.array | None = None,
+        shared_sv_qkv: mx.array | None = None,
+    ) -> mx.array:
+        """Advance an autoregressive rollout by ``num_new_frames`` using ``cache``.
+
+        Returns the predicted next-frame visual tokens ``(B, HW, embed_dim)``.
+        """
+
+        dtype = self.predictor_embed.weight.dtype
+        hp = h_patches or self.config.grid_size
+        wp = w_patches or self.config.grid_size
+        tokens_per_frame = hp * wp
+        cond_tokens = 2
+        head_dim = self.config.predictor_embed_dim // self.config.num_heads
+        batch_size = int(actions.shape[0])
+        num_new_frames = int(actions.shape[1])
+
+        a = mx.expand_dims(self.action_encoder(actions.astype(dtype)), axis=2)
+        block0_qkv: mx.array | None = None
+        if (
+            shared_sv_emb is not None
+            and shared_sv_qkv is not None
+            and num_new_frames == 1
+        ):
+            sv = mx.broadcast_to(
+                shared_sv_emb,
+                (batch_size, 1 + tokens_per_frame, shared_sv_emb.shape[-1]),
+            )
+            x = mx.concatenate([a[:, 0, :, :], sv], axis=1)
+            blk0 = self.predictor_blocks[0]
+            a_qkv = blk0.attn.qkv(blk0.norm1(a[:, 0, :, :]))
+            sv_qkv = mx.broadcast_to(
+                shared_sv_qkv,
+                (batch_size, 1 + tokens_per_frame, shared_sv_qkv.shape[-1]),
+            )
+            block0_qkv = mx.concatenate([a_qkv, sv_qkv], axis=1)
+        else:
+            assert frame_tokens is not None and states is not None
+            dim = self.config.predictor_embed_dim
+            x_emb = self.predictor_embed(frame_tokens.astype(dtype)).reshape(
+                batch_size, num_new_frames, tokens_per_frame, dim
+            )
+            s = mx.expand_dims(self.state_encoder(states.astype(dtype)), axis=2)
+            x = mx.concatenate([a, s, x_emb], axis=2).reshape(
+                batch_size, num_new_frames * (cond_tokens + tokens_per_frame), dim
+            )
+
+        rope_table = cached_ac_rope_table(
+            cache.frames,
+            num_new_frames,
+            hp,
+            wp,
+            self.config.grid_size,
+            cond_tokens,
+            head_dim,
+        )
+        attn_mask: mx.array | None = None
+        if num_new_frames > 1:
+            local_mask = build_action_block_causal_mask(
+                num_new_frames, hp, wp, cond_tokens, dtype=dtype
+            )
+            if cache.frames > 0:
+                past_tokens = cache.frames * (cond_tokens + tokens_per_frame)
+                past_open = mx.zeros((local_mask.shape[0], past_tokens), dtype=dtype)
+                attn_mask = mx.concatenate([past_open, local_mask], axis=1)
+            else:
+                attn_mask = local_mask
+
+        for idx, block in enumerate(self.predictor_blocks):
+            x, k_all, v_all = block(
+                x,
+                rope_table=rope_table,
+                attn_mask=attn_mask,
+                past_k=cache.keys[idx],
+                past_v=cache.values[idx],
+                qkv_override=block0_qkv if idx == 0 else None,
+            )
+            if update_cache:
+                cache.keys[idx] = k_all
+                cache.values[idx] = v_all
+
+        if update_cache:
+            cache.frames += num_new_frames
+
+        x = x.reshape(
+            batch_size,
+            num_new_frames,
+            cond_tokens + tokens_per_frame,
+            self.config.predictor_embed_dim,
+        )
+        last_vis = x[:, -1, cond_tokens:, :]
+        return self.predictor_proj(self.predictor_norm(last_vis))
+
     def __call__(
         self,
         context_tokens: mx.array,
@@ -559,7 +666,7 @@ class VjepaACPredictor(nn.Module):
         h_patches: int | None = None,
         w_patches: int | None = None,
     ) -> mx.array:
-        """Predict next-step latent tokens from context tokens, actions, and states."""
+        """Predict next-step latent tokens over a full frame sequence."""
 
         dtype = self.predictor_embed.weight.dtype
         hp = h_patches or self.config.grid_size
@@ -577,18 +684,19 @@ class VjepaACPredictor(nn.Module):
             batch_size, num_frames * (cond_tokens + tokens_per_frame), dim
         )
 
-        attn_mask = build_action_block_causal_mask(
-            num_frames, hp, wp, cond_tokens, dtype=dtype
+        head_dim = dim // self.config.num_heads
+        rope_table = cached_ac_rope_table(
+            0, num_frames, hp, wp, self.config.grid_size, cond_tokens, head_dim
+        )
+        attn_mask = (
+            None
+            if num_frames == 1
+            else build_action_block_causal_mask(
+                num_frames, hp, wp, cond_tokens, dtype=dtype
+            )
         )
         for block in self.predictor_blocks:
-            x = block(
-                x,
-                attn_mask=attn_mask,
-                num_frames=num_frames,
-                h_patches=hp,
-                w_patches=wp,
-                cond_tokens=cond_tokens,
-            )
+            x, _, _ = block(x, rope_table=rope_table, attn_mask=attn_mask)
 
         x = x.reshape(batch_size, num_frames, cond_tokens + tokens_per_frame, dim)
         x = x[:, :, cond_tokens:, :].reshape(
@@ -677,12 +785,28 @@ class VjepaMaskedPredictor(nn.Module):
             mod = self.img_mod_embed if mode == "image" else self.video_mod_embed
             hidden = hidden + mod.astype(dtype)
 
+        head_dim = self.config.predictor_embed_dim // self.config.num_heads
+        rope_table: mx.array | None = (
+            rope_table_for_positions(
+                sorted_pos[0],
+                h_patches,
+                w_patches,
+                head_dim,
+                interleaved=self.config.interleaved_rope,
+                interpolate_rope=self.config.interpolate_rope,
+                pretrained_grid_size=self.config.pretrained_grid_size,
+            )
+            if batch_size == 1
+            else None
+        )
+
         for block in self.blocks:
             hidden = block(
                 hidden,
                 h_patches=h_patches,
                 w_patches=w_patches,
                 position_ids=sorted_pos,
+                rope_table=rope_table,
             )
 
         hidden = self.layernorm(hidden)

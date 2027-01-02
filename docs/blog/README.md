@@ -331,11 +331,26 @@ transformer has little speed left to gain, why parity has to be judged in
 
 ---
 
+**Jan 2, 2027 · 9 min read**
+
+### [Accelerating JEPA World Models on Apple Silicon: Zero-Decode Wire Paths, Fused 3D-RoPE Metal Kernels, and Frame-Causal KV Caching](2027-01-02-accelerating-jepa-world-models-on-apple-silicon-metal.md)
+
+Why a 4-frame V-JEPA 2.1 encode took 1,692 ms when Metal only needed 165 ms,
+and why horizon-2 CEM planning on V-JEPA 2-AC took 13.67 seconds; how
+zero-decode base64 passthrough, dropping an unused target encoder pass, a fused
+`vjepa_rope_qkv.metal` kernel, frame-causal KV caching with shared step-0
+precompute, `mx.fast.layer_norm`, and a bounded LRU frame cache cut end-to-end
+latencies by 1.72× to 3.65× and pushed `VjepaACPredictor` to 98.2% of M4 Pro
+FP16 peak, plus the numbers behind rejecting `mx.compile`, `gelu_approx`,
+`mx.async_eval`, and `microbatch=32`.
+
+---
+
 ## Reading paths
 
 - **New to LLM inference:** 2, 5, 3, 6, 8, 11, 18.
-- **Apple Silicon and MLX specifics:** 3, 4, 6, 9, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28.
-- **Running or operating MLX Air:** 1, 10, 11, 18, 23, 24, 25, 26, 27, 28.
+- **Apple Silicon and MLX specifics:** 3, 4, 6, 9, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29.
+- **Running or operating MLX Air:** 1, 10, 11, 18, 23, 24, 25, 26, 27, 28, 29.
 
 ## Writing a post
 

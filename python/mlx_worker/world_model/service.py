@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import time
+from collections import OrderedDict
 from collections.abc import Callable
 
 import mlx.core as mx
@@ -86,6 +88,8 @@ def encode_f32_base64(tensor: mx.array) -> tuple[str, tuple[int, ...]]:
     """Serialize an MLX tensor as base64 little-endian float32 bytes."""
 
     arr = np.ascontiguousarray(np.asarray(tensor.astype(mx.float32)), dtype="<f4")
+    if not np.all(np.isfinite(arr)):
+        raise ValueError("world model produced non-finite latent values")
     return base64.b64encode(arr.tobytes()).decode("ascii"), tuple(
         int(dim) for dim in arr.shape
     )
@@ -99,6 +103,37 @@ def pool_tokens(tokens: mx.array, pooling: WorldPooling) -> mx.array:
     return tokens[0]
 
 
+class FrameLatentCache:
+    """Bounded LRU cache of encoded single-frame latents keyed by frame SHA-256."""
+
+    def __init__(self, capacity: int = 32) -> None:
+        self._capacity = capacity
+        self._entries: OrderedDict[tuple[str, bool], tuple[mx.array, int, int]] = (
+            OrderedDict()
+        )
+
+    def get(self, key: tuple[str, bool]) -> tuple[mx.array, int, int] | None:
+        """Return ``(tokens, h_patches, w_patches)`` when cached, refreshing LRU."""
+
+        value = self._entries.get(key)
+        if value is not None:
+            self._entries.move_to_end(key)
+        return value
+
+    def put(self, key: tuple[str, bool], value: tuple[mx.array, int, int]) -> None:
+        """Insert or refresh one encoded frame latent, evicting the oldest entry."""
+
+        self._entries[key] = value
+        self._entries.move_to_end(key)
+        while len(self._entries) > self._capacity:
+            self._entries.popitem(last=False)
+
+    def clear(self) -> None:
+        """Drop all cached frame latents."""
+
+        self._entries.clear()
+
+
 class WorldModelService:
     """Serves encode, predict, and plan requests with one loaded world model."""
 
@@ -106,6 +141,12 @@ class WorldModelService:
         self.model_ref = model_ref
         self._loaded = loaded
         self._config = loaded.config
+        self._frame_cache = FrameLatentCache()
+
+    def reset_cache(self) -> None:
+        """Clear cached frame latents between cold-cache benchmark trials."""
+
+        self._frame_cache.clear()
 
     def handle_encode(
         self,
@@ -224,18 +265,16 @@ class WorldModelService:
                 f"model '{self.model_ref}' ({self._config.architecture}) does not have an action-conditioned predictor"
             )
         t0 = time.perf_counter()
-        frames = [decode_frame(frame) for frame in request.frames_base64]
-        goal_frames = [decode_frame(frame) for frame in request.goal_frames_base64]
         if should_cancel():
             raise WorldModelCancelled()
 
-        encoded_ctx, h_patches, w_patches = self._encode_per_frame(
-            frames, normalize=request.normalize
+        encoded_ctx, h_patches, w_patches = self._encode_per_frame_b64(
+            request.frames_base64, normalize=request.normalize
         )
         goal_latent: mx.array | None = None
-        if goal_frames:
-            encoded_goal, _, _ = self._encode_per_frame(
-                goal_frames[-1:], normalize=request.normalize
+        if request.goal_frames_base64:
+            encoded_goal, _, _ = self._encode_per_frame_b64(
+                request.goal_frames_base64[-1:], normalize=request.normalize
             )
             goal_latent = encoded_goal[:, 0, :, :]
         t1 = time.perf_counter()
@@ -277,7 +316,7 @@ class WorldModelService:
             predicted_latent_base64=latent_b64,
             predicted_states=pred_states,
             energy=energy,
-            frames=len(frames),
+            frames=len(request.frames_base64),
             steps=len(request.actions),
             encode_latency_ms=round((t1 - t0) * 1000),
             predict_latency_ms=round((t2 - t1) * 1000),
@@ -298,13 +337,29 @@ class WorldModelService:
             raise WorldModelCancelled()
 
         need_hier = predictor.config.hierarchical_input_levels > 1
-        full_enc = self._loaded.encoder(video, return_hierarchical=need_hier)
-        full_tokens = (
-            full_enc.hierarchical_tokens
-            if need_hier and full_enc.hierarchical_tokens is not None
-            else full_enc.tokens
+        num_frames = int(video.shape[1])
+        h_patches = int(video.shape[2]) // self._config.patch_size
+        w_patches = int(video.shape[3]) // self._config.patch_size
+        is_image = (
+            self._loaded.encoder.patch_embed_img is not None
+            and self._config.img_temporal_dim_size is not None
+            and num_frames == self._config.img_temporal_dim_size
         )
-        total_tokens = int(full_tokens.shape[1])
+        if is_image:
+            t_patches = num_frames
+            mode = "image"
+        else:
+            padded_frames = max(
+                self._config.tubelet_size,
+                (
+                    (num_frames + self._config.tubelet_size - 1)
+                    // self._config.tubelet_size
+                )
+                * self._config.tubelet_size,
+            )
+            t_patches = padded_frames // self._config.tubelet_size
+            mode = "video"
+        total_tokens = t_patches * h_patches * w_patches
         ctx_indices = list(request.context_indices)
         tgt_indices = list(request.target_indices)
         for name, indices in (
@@ -326,25 +381,36 @@ class WorldModelService:
             if need_hier and ctx_enc.hierarchical_tokens is not None
             else ctx_enc.tokens
         )
-        mx.eval(ctx_tokens)
+        encoder_out_dim = int(ctx_tokens.shape[-1])
+        need_target_truth = predictor.config.output_dim == encoder_out_dim
+        full_tokens: mx.array | None = None
+        if need_target_truth:
+            full_enc = self._loaded.encoder(video, return_hierarchical=need_hier)
+            full_tokens = (
+                full_enc.hierarchical_tokens
+                if need_hier and full_enc.hierarchical_tokens is not None
+                else full_enc.tokens
+            )
+            mx.eval(ctx_tokens, full_tokens)
+        else:
+            mx.eval(ctx_tokens)
         t1 = time.perf_counter()
         if should_cancel():
             raise WorldModelCancelled()
 
-        _, h_patches, w_patches = full_enc.grid
         predicted = predictor(
             ctx_tokens,
             ctx_arr,
             tgt_arr,
             h_patches=h_patches,
             w_patches=w_patches,
-            mode=full_enc.mode,
+            mode=mode,
             mask_index=request.mask_index,
         )
         if request.normalize:
             predicted = token_layer_norm(predicted)
         energy: float | None = None
-        if predicted.shape[-1] == full_tokens.shape[-1]:
+        if full_tokens is not None:
             target_truth = full_tokens[:, tgt_arr[0], :]
             if request.normalize:
                 target_truth = token_layer_norm(target_truth)
@@ -384,15 +450,15 @@ class WorldModelService:
                 f"state must have {predictor.config.state_dim} elements"
             )
         t0 = time.perf_counter()
-        current_frames = [decode_frame(frame) for frame in request.frames_base64]
-        goal_frames = [decode_frame(frame) for frame in request.goal_frames_base64]
         if should_cancel():
             raise WorldModelCancelled()
 
-        encoded_ctx, h_patches, w_patches = self._encode_per_frame(
-            current_frames[-1:], normalize=True
+        encoded_ctx, h_patches, w_patches = self._encode_per_frame_b64(
+            request.frames_base64[-1:], normalize=True
         )
-        encoded_goal, _, _ = self._encode_per_frame(goal_frames[-1:], normalize=True)
+        encoded_goal, _, _ = self._encode_per_frame_b64(
+            request.goal_frames_base64[-1:], normalize=True
+        )
         goal_latent = encoded_goal[:, 0, :, :]
         t1 = time.perf_counter()
 
@@ -427,19 +493,28 @@ class WorldModelService:
             plan_latency_ms=round((t2 - t1) * 1000),
         )
 
-    def _encode_per_frame(
-        self, frames: list[Image.Image], *, normalize: bool
+    def _encode_per_frame_b64(
+        self, frames_b64: tuple[str, ...], *, normalize: bool
     ) -> tuple[mx.array, int, int]:
-        """Encode each observation frame as one AC frame token block ``(1, T, HW, D)``."""
+        """Encode each base64 frame with LRU caching into ``(1, T, HW, D)``."""
 
         per_frame: list[mx.array] = []
         h_patches = 0
         w_patches = 0
-        for frame in frames:
-            video = preprocess_frames([frame], self._config)
-            enc = self._loaded.encoder(video)
-            tokens = token_layer_norm(enc.tokens) if normalize else enc.tokens
-            _, h_patches, w_patches = enc.grid
+        for raw_frame in frames_b64:
+            digest = hashlib.sha256(raw_frame.encode("ascii")).hexdigest()
+            cache_key = (digest, normalize)
+            cached = self._frame_cache.get(cache_key)
+            if cached is not None:
+                tokens, h_patches, w_patches = cached
+            else:
+                frame = decode_frame(raw_frame)
+                video = preprocess_frames([frame], self._config)
+                enc = self._loaded.encoder(video)
+                tokens = token_layer_norm(enc.tokens) if normalize else enc.tokens
+                mx.eval(tokens)
+                _, h_patches, w_patches = enc.grid
+                self._frame_cache.put(cache_key, (tokens, h_patches, w_patches))
             per_frame.append(tokens)
         stacked = mx.stack([item[0] for item in per_frame], axis=0)[None, ...]
         mx.eval(stacked)

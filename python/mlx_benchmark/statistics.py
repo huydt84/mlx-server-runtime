@@ -9,6 +9,7 @@ from typing import Any
 
 from mlx_benchmark.images import IMAGES
 from mlx_benchmark.retrieval import RETRIEVAL_ENDPOINTS
+from mlx_benchmark.world_model import WORLD
 
 METRICS = {
     "ttft": ("ms", "lower"),
@@ -58,7 +59,7 @@ def endpoint_metrics(endpoint: str) -> tuple[str, ...]:
         return _TRANSCRIPTION_METRICS
     if endpoint in RETRIEVAL_ENDPOINTS:
         return _RETRIEVAL_METRICS
-    if endpoint == IMAGES:
+    if endpoint in (IMAGES, WORLD):
         return _IMAGE_METRICS
     return _CHAT_METRICS
 

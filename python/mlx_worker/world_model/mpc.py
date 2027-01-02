@@ -1,4 +1,4 @@
-"""7-DoF pose integration, action rollout, and CEM planning for V-JEPA 2-AC."""
+"""7-DoF pose integration, KV-cached action rollout, and CEM planning for V-JEPA 2-AC."""
 
 from __future__ import annotations
 
@@ -24,10 +24,7 @@ class WorldModelCancelled(Exception):
 def token_layer_norm(tokens: mx.array, eps: float = 1e-5) -> mx.array:
     """Apply parameter-free layer normalization along the last dimension."""
 
-    x = tokens.astype(mx.float32)
-    mean = mx.mean(x, axis=-1, keepdims=True)
-    var = mx.var(x, axis=-1, keepdims=True)
-    return ((x - mean) * mx.rsqrt(var + eps)).astype(tokens.dtype)
+    return mx.fast.layer_norm(tokens, None, None, eps)
 
 
 def euler_xyz_to_matrix(angles: np.ndarray) -> np.ndarray:
@@ -90,6 +87,20 @@ def compute_new_pose(poses: np.ndarray, actions: np.ndarray) -> np.ndarray:
     )
 
 
+def integrate_pose_trajectory(
+    initial_states: np.ndarray, actions: np.ndarray
+) -> np.ndarray:
+    """Precompute all rolled-out 7-DoF poses ``(B, H, 7)`` for ``actions``."""
+
+    horizon = actions.shape[1]
+    current = initial_states[:, -1, :].astype(np.float32)
+    out = np.empty((actions.shape[0], horizon, 7), dtype=np.float32)
+    for step in range(horizon):
+        current = compute_new_pose(current, actions[:, step, :])
+        out[:, step, :] = current
+    return out
+
+
 @dataclass(frozen=True)
 class RolloutOutput:
     """Result of an action-conditioned autoregressive latent rollout."""
@@ -108,8 +119,11 @@ def rollout_actions(
     w_patches: int,
     normalize_reps: bool = True,
     should_cancel: ShouldCancel = lambda: False,
+    shared_sv_emb: mx.array | None = None,
+    shared_sv_qkv: mx.array | None = None,
+    sync_each_step: bool = True,
 ) -> RolloutOutput:
-    """Roll out an action sequence autoregressively from context tokens.
+    """Roll out an action sequence autoregressively using a frame-causal KV cache.
 
     Args:
         predictor: Loaded action-conditioned predictor.
@@ -120,61 +134,84 @@ def rollout_actions(
         w_patches: Spatial width in patches.
         normalize_reps: Whether to apply token layer normalization after each step.
         should_cancel: Cooperative cancellation callback checked between steps.
+        shared_sv_emb: Optional pre-embedded ``(1, 1+HW, D_pred)`` for step 0.
+        shared_sv_qkv: Optional precomputed block-0 QKV for step 0.
+        sync_each_step: Whether to evaluate between horizon steps.
     """
 
     tokens_per_frame = h_patches * w_patches
-    batch_size = context_tokens.shape[0]
-    horizon = actions.shape[1]
-    t0 = context_tokens.shape[1]
+    batch_size = int(context_tokens.shape[0])
+    horizon = int(actions.shape[1])
+    t0 = int(context_tokens.shape[1])
     if initial_states.shape[1] != t0:
         raise ValueError(
             f"states length ({initial_states.shape[1]}) must match encoded frame count ({t0})"
         )
 
-    frame_traj = context_tokens
-    pose_traj = initial_states.astype(np.float32)
-    action_history: np.ndarray | None = None
-    predicted_states: list[np.ndarray] = []
+    predicted_states = integrate_pose_trajectory(initial_states, actions)
+    actions_mx = mx.array(actions.astype(np.float32))
+    states_init_mx = mx.array(initial_states.astype(np.float32))
+    states_pred_mx = mx.array(predicted_states)
 
-    if t0 > 1:
-        padding = np.zeros((batch_size, t0 - 1, 7), dtype=np.float32)
-        action_history = padding
+    cache = predictor.make_cache()
+    next_rep: mx.array
 
     for step in range(horizon):
         if should_cancel():
             raise WorldModelCancelled()
-        step_action = actions[:, step : step + 1, :].astype(np.float32)
-        action_history = (
-            step_action
-            if action_history is None
-            else np.concatenate([action_history, step_action], axis=1)
-        )
-        flat_reps = frame_traj.reshape(
-            batch_size, frame_traj.shape[1] * tokens_per_frame, frame_traj.shape[-1]
-        )
-        pred_all = predictor(
-            flat_reps,
-            mx.array(action_history),
-            mx.array(pose_traj),
-            h_patches=h_patches,
-            w_patches=w_patches,
-        )
-        next_rep = pred_all[:, -tokens_per_frame:, :]
+        is_last = step == horizon - 1
+        if step == 0:
+            if t0 == 1 and shared_sv_emb is not None and shared_sv_qkv is not None:
+                step_actions = actions_mx[:, 0:1, :]
+                next_rep = predictor.step_cached(
+                    None,
+                    step_actions,
+                    None,
+                    cache,
+                    h_patches=h_patches,
+                    w_patches=w_patches,
+                    update_cache=not is_last,
+                    shared_sv_emb=shared_sv_emb,
+                    shared_sv_qkv=shared_sv_qkv,
+                )
+            else:
+                if t0 > 1:
+                    pad = mx.zeros((batch_size, t0 - 1, 7), dtype=mx.float32)
+                    step_actions = mx.concatenate([pad, actions_mx[:, 0:1, :]], axis=1)
+                else:
+                    step_actions = actions_mx[:, 0:1, :]
+                flat_ctx = context_tokens.reshape(
+                    batch_size, t0 * tokens_per_frame, context_tokens.shape[-1]
+                )
+                next_rep = predictor.step_cached(
+                    flat_ctx,
+                    step_actions,
+                    states_init_mx,
+                    cache,
+                    h_patches=h_patches,
+                    w_patches=w_patches,
+                    update_cache=not is_last,
+                )
+        else:
+            next_rep = predictor.step_cached(
+                next_rep,
+                actions_mx[:, step : step + 1, :],
+                states_pred_mx[:, step - 1 : step, :],
+                cache,
+                h_patches=h_patches,
+                w_patches=w_patches,
+                update_cache=not is_last,
+            )
         if normalize_reps:
             next_rep = token_layer_norm(next_rep)
-        mx.eval(next_rep)
-        next_rep = next_rep.reshape(batch_size, 1, tokens_per_frame, next_rep.shape[-1])
-        next_pose = compute_new_pose(pose_traj[:, -1, :], step_action[:, 0, :])[
-            :, None, :
-        ]
-        predicted_states.append(next_pose[:, 0, :])
-        frame_traj = mx.concatenate([frame_traj, next_rep], axis=1)
-        pose_traj = np.concatenate([pose_traj, next_pose], axis=1)
+        if sync_each_step and not is_last:
+            mx.eval(next_rep)
 
-    stacked_states = np.stack(predicted_states, axis=1)
+    if sync_each_step:
+        mx.eval(next_rep)
     return RolloutOutput(
-        final_latent=frame_traj[:, -1, :, :],
-        predicted_states=stacked_states,
+        final_latent=next_rep,
+        predicted_states=predicted_states,
     )
 
 
@@ -215,28 +252,7 @@ def plan_cem(
     seed: int | None = None,
     should_cancel: ShouldCancel = lambda: False,
 ) -> CemPlanOutput:
-    """Run Cross-Entropy Method trajectory planning in V-JEPA 2-AC latent space.
-
-    Args:
-        predictor: Loaded action-conditioned predictor.
-        context_frame: Normalized current observation latent ``(1, T0, HW, D)``.
-        goal_frame: Normalized goal observation latent ``(1, HW, D)``.
-        context_pose: Initial 7-DoF pose ``(1, T0, 7)``.
-        h_patches: Spatial grid height in patches.
-        w_patches: Spatial grid width in patches.
-        horizon: Number of rollout steps to optimize.
-        samples: Candidate trajectories evaluated per CEM iteration.
-        topk: Elite trajectories used to update the sampling distribution.
-        cem_steps: Number of CEM refinement iterations.
-        max_norm: Per-axis translation clip bound.
-        momentum_mean: Exponential moving average momentum for translation mean.
-        momentum_std: Exponential moving average momentum for translation std.
-        momentum_mean_gripper: Momentum for gripper mean.
-        momentum_std_gripper: Momentum for gripper std.
-        microbatch_size: Max trajectories evaluated in one Metal pass.
-        seed: Optional NumPy RNG seed for deterministic planning.
-        should_cancel: Cooperative cancellation callback.
-    """
+    """Run Cross-Entropy Method trajectory planning in V-JEPA 2-AC latent space."""
 
     rng = np.random.default_rng(seed)
     mean = np.zeros((horizon, 4), dtype=np.float32)
@@ -248,6 +264,15 @@ def plan_cem(
         axis=-1,
     )
     chunk_size = max(1, min(microbatch_size, samples))
+
+    shared_sv_emb: mx.array | None = None
+    shared_sv_qkv: mx.array | None = None
+    if int(context_frame.shape[1]) == 1:
+        shared_sv_emb, shared_sv_qkv = predictor.prepare_shared_frame(
+            context_frame[:, 0, :, :],
+            mx.array(context_pose.astype(np.float32)),
+        )
+        mx.eval(shared_sv_emb, shared_sv_qkv)
 
     for _ in range(cem_steps):
         if should_cancel():
@@ -269,9 +294,12 @@ def plan_cem(
                 raise WorldModelCancelled()
             end = min(start + chunk_size, samples)
             batch_n = end - start
-            ctx_batch = mx.repeat(context_frame, batch_n, axis=0)
+            ctx_batch = mx.broadcast_to(
+                context_frame,
+                (batch_n, *context_frame.shape[1:]),
+            )
             pose_batch = np.repeat(context_pose, batch_n, axis=0)
-            goal_batch = mx.repeat(goal_frame, batch_n, axis=0)
+            goal_batch = mx.broadcast_to(goal_frame, (batch_n, *goal_frame.shape[1:]))
             rollout = rollout_actions(
                 predictor,
                 ctx_batch,
@@ -281,6 +309,9 @@ def plan_cem(
                 w_patches=w_patches,
                 normalize_reps=True,
                 should_cancel=should_cancel,
+                shared_sv_emb=shared_sv_emb,
+                shared_sv_qkv=shared_sv_qkv,
+                sync_each_step=False,
             )
             batch_energy = l1_energy(rollout.final_latent, goal_batch)
             mx.eval(batch_energy)
@@ -323,6 +354,9 @@ def plan_cem(
         w_patches=w_patches,
         normalize_reps=True,
         should_cancel=should_cancel,
+        shared_sv_emb=shared_sv_emb,
+        shared_sv_qkv=shared_sv_qkv,
+        sync_each_step=False,
     )
     final_energy_arr = l1_energy(final_rollout.final_latent, goal_frame)
     mx.eval(final_energy_arr)

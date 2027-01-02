@@ -100,7 +100,7 @@ def run_world_model_worker(
         return unsupported_command(command, KIND)
 
     client.sendall(encode_bootstrap_message(WorkerReady()))
-    serve_requests(client, handle, KIND)
+    serve_requests(client, handle, KIND, on_reset=service.reset_cache)
     return 0
 
 
