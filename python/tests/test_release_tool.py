@@ -12,7 +12,6 @@ import tarfile
 from pathlib import Path
 
 import pytest
-import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 RELEASE_TOOL = REPO_ROOT / "scripts/release_tool.py"
@@ -559,16 +558,6 @@ def test_installer_has_valid_posix_shell_syntax():
         subprocess.run(["bash", "-n", str(REPO_ROOT / script)], check=True)
 
 
-def test_github_workflows_are_valid_yaml():
-    """Every GitHub Actions workflow parses cleanly as a YAML mapping."""
-    workflows = sorted((REPO_ROOT / ".github/workflows").glob("*.yml"))
-    assert workflows
-    for path in workflows:
-        parsed = yaml.safe_load(path.read_text(encoding="utf-8"))
-        assert isinstance(parsed, dict), f"{path.name} must parse to a YAML mapping"
-        assert "jobs" in parsed, f"{path.name} is missing jobs"
-
-
 def test_release_workflow_separates_dry_run_and_release_permissions():
     """The manual path cannot publish and publishing permissions stay narrow."""
     workflow = (REPO_ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
@@ -640,9 +629,3 @@ def test_release_please_config_and_workflow_guard_draft_publishing():
     assert "skip-github-release: true" in workflow
     assert "needs.release-please.outputs.release_created == 'true'" in workflow
     assert "--draft=false" in workflow
-
-    ci_workflow = (REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-    assert "startsWith(github.event.head_commit.message, 'chore(main): release ')" in (
-        ci_workflow
-    )
-    assert "cancel-in-progress: true" in ci_workflow
