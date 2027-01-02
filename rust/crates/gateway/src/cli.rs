@@ -207,6 +207,9 @@ enum BenchCommand {
     /// Calibrate benchmark repetition counts.
     #[command(disable_help_flag = true)]
     Calibrate(BenchmarkArgs),
+    /// Compare metrics and output parity between two benchmark runs.
+    #[command(disable_help_flag = true)]
+    Compare(BenchmarkArgs),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -214,6 +217,7 @@ enum BenchmarkAction {
     Run,
     Diagnose,
     Calibrate,
+    Compare,
 }
 
 impl BenchmarkAction {
@@ -222,6 +226,7 @@ impl BenchmarkAction {
             Self::Run => "run",
             Self::Diagnose => "diagnose",
             Self::Calibrate => "calibrate",
+            Self::Compare => "compare",
         }
     }
 }
@@ -366,6 +371,7 @@ fn dispatch(cli: Cli, runtime: &dyn RuntimeOperations) -> CliOutput {
                 BenchCommand::Run(args) => (BenchmarkAction::Run, args.args),
                 BenchCommand::Diagnose(args) => (BenchmarkAction::Diagnose, args.args),
                 BenchCommand::Calibrate(args) => (BenchmarkAction::Calibrate, args.args),
+                BenchCommand::Compare(args) => (BenchmarkAction::Compare, args.args),
             };
             match runtime.benchmark(action, &args) {
                 Ok(()) => CliOutput::stdout(ExitCode::NormalTermination, String::new()),
@@ -946,6 +952,37 @@ mod tests {
 
         assert_eq!(result.code, ExitCode::NormalTermination);
         assert_eq!(runtime.calls.get(), 1);
+    }
+
+    #[test]
+    fn benchmark_compare_forwards_arguments_and_appears_in_help() {
+        let runtime = FakeRuntime::new();
+        let help = execute(["mlx-air", "bench", "--help"], &runtime);
+        assert!(help.stdout.contains("compare"));
+
+        let parsed = Cli::try_parse_from([
+            "mlx-air",
+            "bench",
+            "compare",
+            "results/a",
+            "results/b",
+            "--require-parity",
+        ])
+        .unwrap();
+        let Some(Command::Bench {
+            command: Some(BenchCommand::Compare(args)),
+        }) = parsed.command
+        else {
+            panic!("expected bench compare command");
+        };
+        assert_eq!(
+            args.args,
+            [
+                OsString::from("results/a"),
+                OsString::from("results/b"),
+                OsString::from("--require-parity"),
+            ]
+        );
     }
 
     #[test]

@@ -13,6 +13,17 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
+fn copy_python_package(source_dir: &Path, destination_dir: &Path) {
+    fs::create_dir_all(destination_dir).unwrap();
+    for entry in fs::read_dir(source_dir).unwrap() {
+        let entry = entry.unwrap();
+        let path = entry.path();
+        if path.is_file() && path.extension().and_then(|ext| ext.to_str()) == Some("py") {
+            fs::copy(&path, destination_dir.join(entry.file_name())).unwrap();
+        }
+    }
+}
+
 struct StagedCli {
     base: PathBuf,
     root: PathBuf,
@@ -91,82 +102,10 @@ impl StagedCli {
         .unwrap();
         fs::write(root.join("python/uv.lock"), "lock").unwrap();
         fs::write(root.join("python/mlx_worker/__init__.py"), "").unwrap();
-        fs::write(root.join("python/mlx_benchmark/__init__.py"), "").unwrap();
-        fs::write(
-            root.join("python/mlx_benchmark/__main__.py"),
-            include_str!("../../../../python/mlx_benchmark/__main__.py"),
-        )
-        .unwrap();
-        fs::write(
-            root.join("python/mlx_benchmark/runner.py"),
-            include_str!("../../../../python/mlx_benchmark/runner.py"),
-        )
-        .unwrap();
-        fs::write(
-            root.join("python/mlx_benchmark/configuration.py"),
-            include_str!("../../../../python/mlx_benchmark/configuration.py"),
-        )
-        .unwrap();
-        fs::write(
-            root.join("python/mlx_benchmark/host_guard.py"),
-            include_str!("../../../../python/mlx_benchmark/host_guard.py"),
-        )
-        .unwrap();
-        fs::write(
-            root.join("python/mlx_benchmark/loadgen.py"),
-            include_str!("../../../../python/mlx_benchmark/loadgen.py"),
-        )
-        .unwrap();
-        fs::write(
-            root.join("python/mlx_benchmark/prompts.py"),
-            include_str!("../../../../python/mlx_benchmark/prompts.py"),
-        )
-        .unwrap();
-        fs::write(
-            root.join("python/mlx_benchmark/mail_assistant.py"),
-            include_str!("../../../../python/mlx_benchmark/mail_assistant.py"),
-        )
-        .unwrap();
-        fs::write(
-            root.join("python/mlx_benchmark/images.py"),
-            include_str!("../../../../python/mlx_benchmark/images.py"),
-        )
-        .unwrap();
-        fs::write(
-            root.join("python/mlx_benchmark/world_model.py"),
-            include_str!("../../../../python/mlx_benchmark/world_model.py"),
-        )
-        .unwrap();
-        fs::write(
-            root.join("python/mlx_benchmark/retrieval.py"),
-            include_str!("../../../../python/mlx_benchmark/retrieval.py"),
-        )
-        .unwrap();
-        fs::write(
-            root.join("python/mlx_benchmark/speech.py"),
-            include_str!("../../../../python/mlx_benchmark/speech.py"),
-        )
-        .unwrap();
-        fs::write(
-            root.join("python/mlx_benchmark/vlm.py"),
-            include_str!("../../../../python/mlx_benchmark/vlm.py"),
-        )
-        .unwrap();
-        fs::write(
-            root.join("python/mlx_benchmark/report.py"),
-            include_str!("../../../../python/mlx_benchmark/report.py"),
-        )
-        .unwrap();
-        fs::write(
-            root.join("python/mlx_benchmark/resume.py"),
-            include_str!("../../../../python/mlx_benchmark/resume.py"),
-        )
-        .unwrap();
-        fs::write(
-            root.join("python/mlx_benchmark/statistics.py"),
-            include_str!("../../../../python/mlx_benchmark/statistics.py"),
-        )
-        .unwrap();
+        copy_python_package(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../python/mlx_benchmark"),
+            &root.join("python/mlx_benchmark"),
+        );
 
         let fake_uv = fake_bin.join("uv");
         fs::write(&fake_uv, fake_uv_script()).unwrap();

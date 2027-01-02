@@ -178,9 +178,27 @@ exceeds `[calibration] max_cv_percent`.
 ## Compare Two Versions
 
 Prepare each distribution independently, run the same suite, focus, and
-configuration against both, and compare their `results.json` files. Require
-matching workload inputs and output/token parity, and state the exact suite,
-focus, models, and workloads covered by the verdict. Do not claim an
+configuration against both, and compare their `results.json` files with
+`mlx-air bench compare`:
+
+```bash
+mlx-air bench compare artifacts/benchmark/baseline artifacts/benchmark/candidate --require-parity
+```
+
+For floating-point modalities (such as embeddings or world models), pass
+`--max-rel-l2 TOL` with `--require-parity` to verify `output_values` stay
+within tolerance while reporting `max_abs_diff` and `rel_l2`.
+
+From a source checkout, use `scripts/dev-bench.sh` so benchmarks always build
+and run against the release gateway binary (`target/release/mlx_runtime_gateway`):
+
+```bash
+scripts/dev-bench.sh run --suite optimization --focus scheduler
+scripts/dev-bench.sh compare benchmarks/results/before benchmarks/results/after
+```
+
+Require matching workload inputs and output/token parity, and state the exact
+suite, focus, models, and workloads covered by the verdict. Do not claim an
 optimization from a smoke run or a profiled timing.
 
 Run `mlx-air bench run --help` for the full argument list.

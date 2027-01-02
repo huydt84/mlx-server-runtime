@@ -8,6 +8,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+from mlx_benchmark.compare import run_compare
 from mlx_benchmark.configuration import ConfigurationError, load_selected_configuration
 from mlx_benchmark.runner import run_benchmark, run_calibration, run_diagnostics
 
@@ -77,6 +78,39 @@ def _build_parser() -> argparse.ArgumentParser:
     calibrate.add_argument(
         "--repetitions", required=True, type=_calibration_repetitions, metavar="N"
     )
+
+    compare = actions.add_parser(
+        "compare",
+        help="compare metrics and output parity between two benchmark runs",
+    )
+    compare.add_argument(
+        "baseline", metavar="BASELINE", help="baseline run directory or results.json"
+    )
+    compare.add_argument(
+        "candidate", metavar="CANDIDATE", help="candidate run directory or results.json"
+    )
+    compare.add_argument(
+        "--format",
+        choices=("markdown", "json"),
+        default="markdown",
+        help="output format (default: markdown)",
+    )
+    compare.add_argument(
+        "--primary-only",
+        action="store_true",
+        help="show only each workload's primary metric",
+    )
+    compare.add_argument(
+        "--require-parity",
+        action="store_true",
+        help="exit non-zero when prompt inputs, metrics, or outputs diverge",
+    )
+    compare.add_argument(
+        "--max-rel-l2",
+        type=float,
+        metavar="TOL",
+        help="maximum relative L2 difference accepted for numeric output_values parity",
+    )
     return parser
 
 
@@ -135,6 +169,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     """
     parser = _build_parser()
     arguments = parser.parse_args(argv)
+    if arguments.action == "compare":
+        return run_compare(arguments)
     _validate_run_arguments(parser, arguments)
     gateway = _validate_gateway(parser)
     if arguments.action in {"run", "calibrate"}:
