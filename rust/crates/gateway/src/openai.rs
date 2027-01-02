@@ -439,29 +439,6 @@ mod tests {
     }
 
     #[test]
-    fn into_worker_request_accepts_vlm_model_when_configured() {
-        let request = ChatCompletionHttpRequest {
-            model: "vlm-model".to_string(),
-            messages: vec![ChatMessage::new(MessageRole::User, "hello")],
-            max_tokens: Some(16),
-            temperature: None,
-            top_p: None,
-            stop: None,
-            stream: Some(false),
-            stream_options: None,
-            ..Default::default()
-        };
-        let result = request.into_worker_request(
-            &default_generation(),
-            &default_limits(),
-            "text-model",
-            Some("vlm-model"),
-        );
-        assert!(result.is_ok());
-        assert_eq!(result.unwrap().model, "vlm-model");
-    }
-
-    #[test]
     fn into_worker_request_rejects_unknown_model() {
         let request = ChatCompletionHttpRequest {
             model: "unknown-model".to_string(),

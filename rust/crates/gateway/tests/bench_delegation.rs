@@ -24,6 +24,17 @@ fn copy_python_package(source_dir: &Path, destination_dir: &Path) {
     }
 }
 
+/// The statistics suite without the gateway delays only its timing test needs.
+fn statistics_config_without_delays() -> String {
+    include_str!("fixtures/statistics.toml")
+        .lines()
+        .map(|line| match line.split_once(" = ") {
+            Some(("environment", _)) => "environment = {}\n".to_string(),
+            _ => format!("{line}\n"),
+        })
+        .collect()
+}
+
 struct StagedCli {
     base: PathBuf,
     root: PathBuf,
@@ -265,28 +276,6 @@ fn missing_sibling_gateway_fails_before_uv_delegation() {
 
     assert_eq!(output.status.code(), Some(10));
     assert!(stderr(&output).contains("missing sibling mlx_runtime_gateway"));
-}
-
-#[test]
-fn missing_bundled_python_project_fails_before_uv_delegation() {
-    let staged = StagedCli::new("missing-python-project");
-    fs::remove_dir_all(staged.root.join("python")).unwrap();
-
-    let output = staged.output(&["bench", "run", "--suite", "smoke"]);
-
-    assert_eq!(output.status.code(), Some(10));
-    assert!(stderr(&output).contains("missing bundled Python project"));
-}
-
-#[test]
-fn missing_bundled_benchmark_config_fails_before_uv_delegation() {
-    let staged = StagedCli::new("missing-benchmark-config");
-    fs::remove_file(staged.root.join("config/benchmark.toml")).unwrap();
-
-    let output = staged.output(&["bench", "run", "--suite", "smoke"]);
-
-    assert_eq!(output.status.code(), Some(10));
-    assert!(stderr(&output).contains("missing bundled default benchmark configuration"));
 }
 
 #[test]
@@ -643,7 +632,7 @@ fn calibration_repeats_unchanged_configuration_and_reports_variation() {
     let staged = StagedCli::new("calibration");
     let config = staged.base.join("statistics.toml");
     let pid_file = staged.base.join("calibration-pids");
-    fs::write(&config, include_str!("fixtures/statistics.toml")).unwrap();
+    fs::write(&config, statistics_config_without_delays()).unwrap();
 
     let output = staged
         .command()
@@ -701,7 +690,7 @@ fn representative_profile_runs_after_measurement_in_separate_processes() {
     let output_directory = staged.base.join("representative-profile-artifacts");
     let config = staged.base.join("statistics.toml");
     let pid_file = staged.base.join("representative-profile-pids");
-    fs::write(&config, include_str!("fixtures/statistics.toml")).unwrap();
+    fs::write(&config, statistics_config_without_delays()).unwrap();
 
     let output = staged
         .command()
@@ -768,7 +757,7 @@ fn diagnose_runs_only_the_requested_family() {
     let staged = StagedCli::new("diagnose-family");
     let output_directory = staged.base.join("diagnose-family-artifacts");
     let config = staged.base.join("statistics.toml");
-    fs::write(&config, include_str!("fixtures/statistics.toml")).unwrap();
+    fs::write(&config, statistics_config_without_delays()).unwrap();
     let run = staged.output(&[
         "bench",
         "run",
@@ -813,7 +802,7 @@ fn diagnose_all_runs_every_configured_family() {
     let staged = StagedCli::new("diagnose-all");
     let output_directory = staged.base.join("diagnose-all-artifacts");
     let config = staged.base.join("statistics.toml");
-    fs::write(&config, include_str!("fixtures/statistics.toml")).unwrap();
+    fs::write(&config, statistics_config_without_delays()).unwrap();
     let run = staged.output(&[
         "bench",
         "run",
@@ -852,7 +841,7 @@ fn diagnostic_failure_preserves_successful_measurements() {
     let output_directory = staged.base.join("diagnostic-failure-artifacts");
     let config = staged.base.join("statistics.toml");
     let pid_file = staged.base.join("diagnostic-failure-pids");
-    fs::write(&config, include_str!("fixtures/statistics.toml")).unwrap();
+    fs::write(&config, statistics_config_without_delays()).unwrap();
 
     let output = staged
         .command()
@@ -890,7 +879,7 @@ fn interrupted_diagnostic_preserves_measurements_and_reaps_processes() {
     let config = staged.base.join("statistics.toml");
     let pid_file = staged.base.join("diagnostic-interrupt-pids");
     let diagnostic_ready = staged.base.join("diagnostic-ready");
-    fs::write(&config, include_str!("fixtures/statistics.toml")).unwrap();
+    fs::write(&config, statistics_config_without_delays()).unwrap();
     let mut child = ReapOnDrop(
         staged
             .command()

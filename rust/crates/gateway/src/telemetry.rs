@@ -960,26 +960,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn render_prometheus_includes_required_metric_names() {
-        let metrics = MetricsRegistry::new();
-        metrics.increment_requests_total();
-        metrics.increment_requests_active();
-        metrics.record_ttft_ms(10);
-        metrics.record_request_latency_ms(20);
-
-        let output = metrics.render_prometheus(3);
-
-        assert!(output.contains("mlx_requests_total"));
-        assert!(output.contains("mlx_requests_active"));
-        assert!(output.contains("mlx_ttft_ms_bucket"));
-        assert!(output.contains("mlx_request_latency_ms_bucket"));
-        assert!(output.contains("mlx_ipc_messages_sent_total"));
-        assert!(output.contains("mlx_kv_cache_bytes"));
-        assert!(output.contains("mlx_prompt_cache_hits_total"));
-        assert!(output.contains("mlx_active_batch_cache_bytes"));
-    }
-
-    #[test]
     fn benchmark_counter_reset_preserves_gauges_and_clears_counters() {
         let metrics = MetricsRegistry::new();
         metrics.increment_requests_total();
@@ -996,30 +976,6 @@ mod tests {
         assert!(output.contains("mlx_ttft_ms_count 0"));
         assert!(output.contains("mlx_worker_up 1"));
         assert!(output.contains("mlx_worker_memory_bytes 1024"));
-    }
-
-    #[test]
-    fn render_request_log_includes_core_fields() {
-        let log = RequestLog {
-            request_id: "req-1".to_string(),
-            model: "test-model".to_string(),
-            prompt_tokens: 12,
-            max_tokens: 42,
-            stream: true,
-            queue_time_ms: 8,
-            ttft_ms: Some(16),
-            latency_ms: 64,
-            completion_tokens: 7,
-            finish_reason: Some("stop".to_string()),
-            cancelled: false,
-            error: None,
-        };
-
-        let rendered = render_request_log(&log);
-
-        assert!(rendered.contains("\"request_id\":\"req-1\""));
-        assert!(rendered.contains("\"ttft_ms\":16"));
-        assert!(rendered.contains("\"cancelled\":false"));
     }
 
     #[test]

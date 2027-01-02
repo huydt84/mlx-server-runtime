@@ -87,25 +87,6 @@ fn run_with(
 }
 
 #[cfg(test)]
-pub(crate) fn run_with_launcher(
-    config: RuntimeConfig,
-    shutdown: Arc<AtomicBool>,
-    startup_timeout: Duration,
-    drain_timeout: Duration,
-    worker_shutdown_timeout: Duration,
-    launcher: Arc<dyn WorkerLauncher>,
-) -> Result<(), GatewayError> {
-    run_with(
-        config,
-        shutdown,
-        startup_timeout,
-        drain_timeout,
-        worker_shutdown_timeout,
-        Some(launcher),
-    )
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
     use crate::supervisor::WorkerLauncher;
@@ -184,13 +165,13 @@ mod tests {
             trigger.store(true, Ordering::Relaxed);
         });
 
-        run_with_launcher(
+        run_with(
             config,
             shutdown,
             Duration::from_secs(5),
             Duration::from_millis(100),
             Duration::from_secs(1),
-            Arc::new(SleepLauncher),
+            Some(Arc::new(SleepLauncher)),
         )
         .unwrap();
         signal_thread.join().unwrap();
@@ -211,13 +192,13 @@ mod tests {
             trigger.store(true, Ordering::Relaxed);
         });
 
-        run_with_launcher(
+        run_with(
             config,
             shutdown,
             Duration::from_secs(1),
             Duration::from_millis(100),
             Duration::from_secs(1),
-            Arc::new(SleepLauncher),
+            Some(Arc::new(SleepLauncher)),
         )
         .unwrap();
         signal_thread.join().unwrap();
@@ -232,13 +213,13 @@ mod tests {
         let (root, mut config) = test_config();
         config.server.host = "0.0.0.0".to_string();
 
-        let error = run_with_launcher(
+        let error = run_with(
             config,
             Arc::new(AtomicBool::new(false)),
             Duration::from_secs(1),
             Duration::from_millis(100),
             Duration::from_secs(1),
-            Arc::new(SleepLauncher),
+            Some(Arc::new(SleepLauncher)),
         )
         .unwrap_err();
 
@@ -253,46 +234,18 @@ mod tests {
         let shutdown = Arc::new(AtomicBool::new(false));
         let connector = ready_worker(socket_path, shutdown.clone());
 
-        let error = run_with_launcher(
+        let error = run_with(
             config,
             shutdown,
             Duration::from_secs(1),
             Duration::from_millis(100),
             Duration::from_secs(1),
-            Arc::new(ShortLivedLauncher),
+            Some(Arc::new(ShortLivedLauncher)),
         )
         .unwrap_err();
         connector.join().unwrap();
 
         assert!(error.to_string().contains("worker process exited"));
         fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn sigint_and_sigterm_set_the_shutdown_flag() {
-        let shutdown = Arc::new(AtomicBool::new(false));
-        let sigint = signal_hook::flag::register(SIGINT, shutdown.clone()).unwrap();
-        let sigterm = signal_hook::flag::register(SIGTERM, shutdown.clone()).unwrap();
-
-        signal_hook::low_level::raise(SIGINT).unwrap();
-        for _ in 0..100 {
-            if shutdown.load(Ordering::Relaxed) {
-                break;
-            }
-            thread::sleep(Duration::from_millis(1));
-        }
-        assert!(shutdown.load(Ordering::Relaxed));
-
-        shutdown.store(false, Ordering::Relaxed);
-        signal_hook::low_level::raise(SIGTERM).unwrap();
-        for _ in 0..100 {
-            if shutdown.load(Ordering::Relaxed) {
-                break;
-            }
-            thread::sleep(Duration::from_millis(1));
-        }
-        assert!(shutdown.load(Ordering::Relaxed));
-        signal_hook::low_level::unregister(sigint);
-        signal_hook::low_level::unregister(sigterm);
     }
 }

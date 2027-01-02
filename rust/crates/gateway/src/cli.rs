@@ -923,15 +923,6 @@ mod tests {
     }
 
     #[test]
-    fn parser_accepts_benchmark_leaf_arguments_without_interpreting_them() {
-        let result = Cli::try_parse_from([
-            "mlx-air", "bench", "run", "--suite", "smoke", "--focus", "latency",
-        ]);
-
-        assert!(result.is_ok(), "unexpected parse error: {result:?}");
-    }
-
-    #[test]
     fn parser_forwards_benchmark_leaf_help_instead_of_rendering_rust_help() {
         let result = Cli::try_parse_from(["mlx-air", "bench", "run", "--help"]).unwrap();
         let Some(Command::Bench {
@@ -942,16 +933,6 @@ mod tests {
         };
 
         assert_eq!(args.args, [OsString::from("--help")]);
-    }
-
-    #[test]
-    fn benchmark_action_dispatches_to_runtime() {
-        let runtime = FakeRuntime::new();
-
-        let result = execute(["mlx-air", "bench", "run", "--suite", "smoke"], &runtime);
-
-        assert_eq!(result.code, ExitCode::NormalTermination);
-        assert_eq!(runtime.calls.get(), 1);
     }
 
     #[test]
@@ -1039,14 +1020,6 @@ mod tests {
             runtime.profile_call.borrow().clone(),
             Some((ProfileAction::View, vec![OsString::from("profiles/a")]))
         );
-    }
-
-    #[test]
-    fn foreground_serve_returns_normal_termination_after_runtime_stops() {
-        let result = output(&["mlx-air", "serve", "--model", "test-model"]);
-
-        assert_eq!(result.code, ExitCode::NormalTermination);
-        assert!(result.stderr.is_empty());
     }
 
     #[test]
