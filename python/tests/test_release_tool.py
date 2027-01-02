@@ -12,6 +12,7 @@ import tarfile
 from pathlib import Path
 
 import pytest
+import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 RELEASE_TOOL = REPO_ROOT / "scripts/release_tool.py"
@@ -556,6 +557,16 @@ def test_installer_has_valid_posix_shell_syntax():
         ".githooks/pre-commit",
     ):
         subprocess.run(["bash", "-n", str(REPO_ROOT / script)], check=True)
+
+
+def test_github_workflows_are_valid_yaml():
+    """Every GitHub Actions workflow parses cleanly as a YAML mapping."""
+    workflows = sorted((REPO_ROOT / ".github/workflows").glob("*.yml"))
+    assert workflows
+    for path in workflows:
+        parsed = yaml.safe_load(path.read_text(encoding="utf-8"))
+        assert isinstance(parsed, dict), f"{path.name} must parse to a YAML mapping"
+        assert "jobs" in parsed, f"{path.name} is missing jobs"
 
 
 def test_release_workflow_separates_dry_run_and_release_permissions():

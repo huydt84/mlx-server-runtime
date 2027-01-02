@@ -18,7 +18,7 @@ permissions:
 jobs:
   validate:
     name: Validate and build darwin-arm64 archive
-    if: github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'chore(main): release ')
+    if: "github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'chore(main): release ')"
     uses: ./.github/workflows/validate.yml
     permissions:
       contents: read
