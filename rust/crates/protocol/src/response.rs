@@ -567,3 +567,116 @@ pub struct RerankResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inference_latency_ms: Option<u32>,
 }
+
+/// Encoded latent features returned by a world model.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorldEncodeResponse {
+    /// Request identifier copied from the request.
+    pub request_id: String,
+    /// Model that served the request.
+    pub model: String,
+    /// Loaded world-model architecture family (`vjepa2-ac`, `vjepa2`, `vjepa2.1`).
+    pub architecture: String,
+    /// Input modality path taken (`image` or `video`).
+    pub mode: String,
+    /// Spatio-temporal patch grid `[t_patches, h_patches, w_patches]`.
+    pub grid: [u32; 3],
+    /// Shape of the returned latent tensor.
+    pub shape: Vec<u32>,
+    /// Little-endian 32-bit floats, standard base64 encoded.
+    pub latent_base64: String,
+    /// Number of input frames processed.
+    pub frames: u32,
+    /// Number of patch tokens produced by the encoder.
+    pub tokens: u32,
+    /// Time spent decoding and preprocessing frames.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preprocess_latency_ms: Option<u32>,
+    /// Time spent in the encoder forward pass.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encode_latency_ms: Option<u32>,
+}
+
+impl std::fmt::Debug for WorldEncodeResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WorldEncodeResponse")
+            .field("request_id", &self.request_id)
+            .field("model", &self.model)
+            .field("architecture", &self.architecture)
+            .field("mode", &self.mode)
+            .field("grid", &self.grid)
+            .field("shape", &self.shape)
+            .field("frames", &self.frames)
+            .field("tokens", &self.tokens)
+            .finish()
+    }
+}
+
+/// Predicted future or masked latent features from a world model.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorldPredictResponse {
+    /// Request identifier copied from the request.
+    pub request_id: String,
+    /// Model that served the request.
+    pub model: String,
+    /// Loaded world-model architecture family.
+    pub architecture: String,
+    /// Shape of the returned predicted latent tensor.
+    pub shape: Vec<u32>,
+    /// Little-endian 32-bit floats, standard base64 encoded.
+    pub predicted_latent_base64: String,
+    /// Rolled-out 7-DoF states after each action step, when action-conditioned.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub predicted_states: Vec<Vec<f32>>,
+    /// Mean L1 latent distance to the goal or ground-truth target, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub energy: Option<f64>,
+    /// Number of context frames processed.
+    pub frames: u32,
+    /// Number of rollout or prediction steps run.
+    pub steps: u32,
+    /// Time spent encoding observations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encode_latency_ms: Option<u32>,
+    /// Time spent in predictor forward passes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub predict_latency_ms: Option<u32>,
+}
+
+impl std::fmt::Debug for WorldPredictResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WorldPredictResponse")
+            .field("request_id", &self.request_id)
+            .field("model", &self.model)
+            .field("architecture", &self.architecture)
+            .field("shape", &self.shape)
+            .field("predicted_states", &self.predicted_states.len())
+            .field("energy", &self.energy)
+            .field("frames", &self.frames)
+            .field("steps", &self.steps)
+            .finish()
+    }
+}
+
+/// Planned action trajectory returned by CEM model-predictive control.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorldPlanResponse {
+    /// Request identifier copied from the request.
+    pub request_id: String,
+    /// Model that served the request.
+    pub model: String,
+    /// Loaded world-model architecture family.
+    pub architecture: String,
+    /// Planned 7-DoF action trajectory (`[horizon, 7]`).
+    pub actions: Vec<Vec<f32>>,
+    /// Predicted 7-DoF states along the planned trajectory (`[horizon, 7]`).
+    pub predicted_states: Vec<Vec<f32>>,
+    /// Mean L1 latent energy between the terminal predicted state and goal.
+    pub energy: f64,
+    /// Time spent encoding current and goal observations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encode_latency_ms: Option<u32>,
+    /// Time spent running CEM planning iterations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_latency_ms: Option<u32>,
+}

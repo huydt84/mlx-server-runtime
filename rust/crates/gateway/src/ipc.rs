@@ -4,7 +4,9 @@ use mlx_runtime_protocol::{
     decode_worker_event, encode_gateway_command, BenchmarkResetState, ChatCompletionDelta,
     ChatCompletionRequest, ChatCompletionResponse, EmbeddingRequest, EmbeddingResponse,
     GatewayCommand, ImageRequest, ImageResponse, RerankRequest, RerankResponse, SpeechRequest,
-    SpeechResponse, TranscriptionRequest, TranscriptionResponse, WorkerEvent,
+    SpeechResponse, TranscriptionRequest, TranscriptionResponse, WorkerEvent, WorldEncodeRequest,
+    WorldEncodeResponse, WorldPlanRequest, WorldPlanResponse, WorldPredictRequest,
+    WorldPredictResponse,
 };
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
@@ -207,6 +209,78 @@ impl WorkerClient {
         Ok(response)
     }
 
+    /// Sends a world-model encoding request and waits for latent features.
+    pub fn world_encode(
+        &self,
+        request: WorldEncodeRequest,
+    ) -> Result<WorldEncodeResponse, GatewayError> {
+        let request_id = request.request_id.clone();
+        let response = self.request_result(
+            &request_id,
+            GatewayCommand::WorldEncode { request },
+            |event| match event {
+                WorkerEvent::WorldEncode { response } => Some(response),
+                _ => None,
+            },
+        )?;
+        self.record_latencies(
+            "mlx-world-model",
+            "world",
+            &[
+                ("world_preprocess", response.preprocess_latency_ms),
+                ("world_encode", response.encode_latency_ms),
+            ],
+        );
+        Ok(response)
+    }
+
+    /// Sends a world-model prediction request and waits for predicted latents.
+    pub fn world_predict(
+        &self,
+        request: WorldPredictRequest,
+    ) -> Result<WorldPredictResponse, GatewayError> {
+        let request_id = request.request_id.clone();
+        let response = self.request_result(
+            &request_id,
+            GatewayCommand::WorldPredict { request },
+            |event| match event {
+                WorkerEvent::WorldPredict { response } => Some(response),
+                _ => None,
+            },
+        )?;
+        self.record_latencies(
+            "mlx-world-model",
+            "world",
+            &[
+                ("world_encode", response.encode_latency_ms),
+                ("world_predict", response.predict_latency_ms),
+            ],
+        );
+        Ok(response)
+    }
+
+    /// Sends a world-model planning request and waits for the planned trajectory.
+    pub fn world_plan(&self, request: WorldPlanRequest) -> Result<WorldPlanResponse, GatewayError> {
+        let request_id = request.request_id.clone();
+        let response = self.request_result(
+            &request_id,
+            GatewayCommand::WorldPlan { request },
+            |event| match event {
+                WorkerEvent::WorldPlan { response } => Some(response),
+                _ => None,
+            },
+        )?;
+        self.record_latencies(
+            "mlx-world-model",
+            "world",
+            &[
+                ("world_encode", response.encode_latency_ms),
+                ("world_plan", response.plan_latency_ms),
+            ],
+        );
+        Ok(response)
+    }
+
     /// Sends one command and waits for the event `select` accepts.
     fn request_result<T>(
         &self,
@@ -350,7 +424,10 @@ impl WorkerClient {
                     | WorkerEvent::Speech { .. }
                     | WorkerEvent::Image { .. }
                     | WorkerEvent::Embedding { .. }
-                    | WorkerEvent::Rerank { .. } => continue,
+                    | WorkerEvent::Rerank { .. }
+                    | WorkerEvent::WorldEncode { .. }
+                    | WorkerEvent::WorldPredict { .. }
+                    | WorkerEvent::WorldPlan { .. } => continue,
                     WorkerEvent::ChatCompletionDelta { delta } => {
                         if !stream {
                             self.unregister_request(&request_id);
@@ -1336,6 +1413,9 @@ impl WorkerClient {
                     WorkerEvent::Image { response } => response.request_id.clone(),
                     WorkerEvent::Embedding { response } => response.request_id.clone(),
                     WorkerEvent::Rerank { response } => response.request_id.clone(),
+                    WorkerEvent::WorldEncode { response } => response.request_id.clone(),
+                    WorkerEvent::WorldPredict { response } => response.request_id.clone(),
+                    WorkerEvent::WorldPlan { response } => response.request_id.clone(),
                     WorkerEvent::Error { request_id, .. } => request_id.clone(),
                 };
 

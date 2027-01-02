@@ -71,6 +71,7 @@ The Python worker now has two serving paths with different ownership splits:
 | Text-to-speech (either backend) | Repo-owned Supertonic 3 networks (`mlx_worker/supertonic`) | One request at a time, one sentence-sized chunk after another |
 | Embedding and reranking (either backend) | Native Qwen3 weights in a cache-free packed forward pass (`mlx_worker/retrieval`) | Texts of all waiting requests share steps of up to 4,096 tokens |
 | Image generation (either backend) | Repo-owned FLUX.2-klein and Z-Image-Turbo networks (`mlx_worker/images`) | One request at a time, one image after another |
+| World models (either backend) | Repo-owned V-JEPA 2, V-JEPA 2-AC, and V-JEPA 2.1 networks (`mlx_worker/world_model`) | One request at a time; CEM planning runs microbatched rollouts in-worker |
 
 For native text serving, Rust still owns HTTP/SSE, outer admission, worker
 supervision, and telemetry projection. Python owns prompt construction,
@@ -143,6 +144,14 @@ An image checkpoint is served by `mlx_worker/image_worker.py`. A Qwen3 text
 encoder turns the prompt into features, a transformer removes noise from a latent
 image in 4 or 8 steps, and an autoencoder turns the result into pixels. The
 worker polls for cancellation between steps.
+
+A JEPA world-model checkpoint (V-JEPA 2, V-JEPA 2-AC, or V-JEPA 2.1) is served
+by `mlx_worker/world_model_worker.py`. A 3D-RoPE Vision Transformer encodes
+images or video clips into latent patch grids, while an optional action-conditioned
+or masked latent predictor forecasts future or missing latent tokens. For
+V-JEPA 2-AC, Cross-Entropy Method (CEM) trajectory planning runs microbatched
+rollouts inside the Python worker, polling for cancellation between iterations
+([ADR-0029](../adr/0029-jepa-world-models-and-cem-planning.md)).
 
 Worker scheduling and cache behavior are controlled with backend-specific
 environment variables:

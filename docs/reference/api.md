@@ -679,6 +679,53 @@ model. While the kind is still unknown, right after startup, an endpoint that
 might be served returns 503 instead. A speech, embedding, reranking, or image model is
 served alone: combining it with `transcription_model`, `vlm_model`, or `drafter` fails at startup.
 
+## World Models
+
+Served when the main model is a JEPA world model: V-JEPA 2-AC
+(`mlx-community/V-JEPA2-AC-vitg`), V-JEPA 2.1 (`mnmly/vjepa2.1-vit-large-384`,
+`apiantonio/vjepa2.1-vit-base-384`), or V-JEPA 2
+(`facebook/vjepa2-vitl-fpc64-256`). World-model instances run alone and return
+`404 ENDPOINT_NOT_SERVED` on chat, audio, retrieval, and image routes. Request
+bodies may be up to 64 MiB.
+
+### `POST /v1/world/encode`
+
+Encodes 1 to 64 PNG, JPEG, or WebP frames (raw base64 or `data:image/...;base64,...`)
+into latent embeddings.
+
+- `model` (string, required): configured world-model identifier.
+- `frames` (array of strings, required): base64-encoded frames in temporal order.
+- `pooling` (string, optional): `"mean"` (default) or `"tokens"` (`"none"` alias).
+- `hierarchical` (bool, optional): return concatenated multi-level dense features
+  (V-JEPA 2.1 checkpoints only).
+- `normalize` (bool, optional): apply token-wise layer normalization.
+- `encoding_format` (string, optional): `"float"` (default) or `"base64"`
+  (little-endian `float32`).
+
+### `POST /v1/world/predict`
+
+Predicts future latent states from actions and states (V-JEPA 2-AC) or masked
+patch tokens from context/target indices (V-JEPA 2 / V-JEPA 2.1).
+
+- Action-conditioned mode: `frames`, `states` (`[T, 7]`), `actions` (`[H, 7]`),
+  optional `goal_frames` (returns mean L1 latent `energy` and rolled-out
+  `predicted_states`).
+- Masked mode: `frames`, `context_indices`, `target_indices`, optional
+  `mask_index` (returns predicted target latents and L1 `energy` against the
+  full encoder target tokens when dimensions match).
+
+### `POST /v1/world/plan`
+
+Runs Cross-Entropy Method (CEM) trajectory optimization in latent space for
+action-conditioned world models (V-JEPA 2-AC). Non-AC models return HTTP 400
+`INVALID_REQUEST`.
+
+- `model`, `frames` (current observation), `goal_frames` (target observation),
+  `state` (initial 7-DoF pose `[x, y, z, rx, ry, rz, gripper]`).
+- Optional tuning: `horizon` (1–8, default 1), `samples` (4–512, default 64),
+  `topk` (1–`samples`, default 10), `cem_steps` (1–25, default 5), `max_norm`
+  (0–1.0, default 0.05), `seed` (optional uint32 for deterministic planning).
+
 ## Error Responses
 
 | Status | Code | Meaning |
@@ -689,13 +736,13 @@ served alone: combining it with `transcription_model`, `vlm_model`, or `drafter`
 | 404 | `ENDPOINT_NOT_SERVED` | The instance's model does not provide this endpoint |
 | 404 | `TRANSCRIPTION_NOT_CONFIGURED` | Audio endpoint called on a chat instance without a transcription model |
 | 413 | `AUDIO_TOO_LARGE` | Audio upload exceeds `limits.max_audio_bytes` |
-| 413 | `REQUEST_TOO_LARGE` | The body of a speech request exceeds 1 MiB, an embedding or rerank request exceeds 16 MiB, an image generation request exceeds 1 MiB, an image edit exceeds 32 MiB, or `/v1/chat/completions` exceeds `limits.max_chat_body_bytes` (32 MiB by default) |
+| 413 | `REQUEST_TOO_LARGE` | The body of a speech request exceeds 1 MiB, an embedding or rerank request exceeds 16 MiB, an image generation request exceeds 1 MiB, an image edit exceeds 32 MiB, a world-model request exceeds 64 MiB, or `/v1/chat/completions` exceeds `limits.max_chat_body_bytes` (32 MiB by default) |
 | 429 | `QUEUE_FULL` | Max pending requests exceeded |
 | 429 | `QUEUE_TIMEOUT` | Queue wait exceeded `request_timeout_seconds` |
 | 503 | `MODEL_NOT_READY` | Model not yet loaded or warming up |
 | 503 | `MODEL_LOAD_FAILED` | Worker failed to load the model |
 | 500 | `INTERNAL_ERROR` | Unexpected server or protocol error |
-| 502 | `MODEL_FAILED` | The model of a speech, embedding, reranking, or image instance failed on this request |
+| 502 | `MODEL_FAILED` | The model of a speech, embedding, reranking, image, or world-model instance failed on this request |
 
 Error body:
 

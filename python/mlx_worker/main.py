@@ -80,6 +80,13 @@ def main(
             client.connect(config.socket_path)
             return run_image_worker(client, config)
 
+    if model_kind == "world-model":
+        from .world_model_worker import run_world_model_worker
+
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.connect(config.socket_path)
+            return run_world_model_worker(client, config)
+
     if model_kind != "chat":
         from .speech_worker import run_speech_worker
 

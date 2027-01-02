@@ -8,6 +8,7 @@ from typing import Any
 
 from .images.checkpoint import find_index, read_architecture
 from .ipc import ModelKind
+from .world_model.checkpoint import is_world_model_config
 
 CONFIG_FILE = "config.json"
 MODULES_FILE = "modules.json"
@@ -127,6 +128,8 @@ def _hub_config_path(repo_id: str) -> str:
 
 
 def _kind_from_config(config: dict[str, Any]) -> ModelKind:
+    if is_world_model_config(config):
+        return "world-model"
     model_type = config.get("model_type")
     if model_type == SUPERTONIC_MODEL_TYPE:
         return "text-to-speech"

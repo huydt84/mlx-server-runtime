@@ -22,6 +22,7 @@ mod rerank;
 mod speech;
 mod supervisor;
 mod telemetry;
+mod world_model;
 
 pub use config::{
     parse_byte_size, BackendKind, GenerationConfig, MemoryConfig, RequestLimits, RuntimeConfig,

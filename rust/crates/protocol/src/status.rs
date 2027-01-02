@@ -43,6 +43,8 @@ pub enum ModelKind {
     Rerank,
     /// Image generation and editing.
     ImageGeneration,
+    /// Latent video and action-conditioned world models.
+    WorldModel,
 }
 
 /// Error metadata for a model lifecycle transition.

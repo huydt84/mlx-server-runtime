@@ -4,12 +4,14 @@ use crate::images::ImageTask;
 use crate::openai::{ChatCompletionHttpRequest, ChatCompletionHttpResponse};
 use crate::supervisor::RuntimeState;
 use crate::telemetry::RequestTracker;
+use crate::world_model::{WorldTask, MAX_WORLD_BODY_BYTES};
 use mlx_runtime_protocol::{
     AudioTask, BenchmarkResetState, ChatCompletionDelta, ChatCompletionRequest,
     ChatCompletionResponse, ChatMessage, ContentPart, EmbeddingRequest, EmbeddingResponse,
     ImageRequest, ImageResponse, MessageContent, MessageRole, ModelKind, ModelState, ModelStatus,
     RerankRequest, RerankResponse, SpeechRequest, SpeechResponse, TranscriptionRequest,
-    TranscriptionResponse,
+    TranscriptionResponse, WorldEncodeRequest, WorldEncodeResponse, WorldPlanRequest,
+    WorldPlanResponse, WorldPredictRequest, WorldPredictResponse,
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -86,6 +88,33 @@ pub trait ChatCompletionService: Send + Sync {
         ))
     }
 
+    /// Encode image or video frames into world-model latent features.
+    fn world_encode(
+        &self,
+        _request: WorldEncodeRequest,
+    ) -> Result<WorldEncodeResponse, GatewayError> {
+        Err(GatewayError::Protocol(
+            "world model encoding is unavailable".to_string(),
+        ))
+    }
+
+    /// Predict future or masked latent states with a world model.
+    fn world_predict(
+        &self,
+        _request: WorldPredictRequest,
+    ) -> Result<WorldPredictResponse, GatewayError> {
+        Err(GatewayError::Protocol(
+            "world model prediction is unavailable".to_string(),
+        ))
+    }
+
+    /// Plan an action trajectory with an action-conditioned world model.
+    fn world_plan(&self, _request: WorldPlanRequest) -> Result<WorldPlanResponse, GatewayError> {
+        Err(GatewayError::Protocol(
+            "world model planning is unavailable".to_string(),
+        ))
+    }
+
     /// Reset idle worker state for an authorized benchmark process.
     fn benchmark_reset(
         &self,
@@ -141,6 +170,24 @@ impl<T: ChatCompletionService + ?Sized> ChatCompletionService for Arc<T> {
         (**self).rerank(request)
     }
 
+    fn world_encode(
+        &self,
+        request: WorldEncodeRequest,
+    ) -> Result<WorldEncodeResponse, GatewayError> {
+        (**self).world_encode(request)
+    }
+
+    fn world_predict(
+        &self,
+        request: WorldPredictRequest,
+    ) -> Result<WorldPredictResponse, GatewayError> {
+        (**self).world_predict(request)
+    }
+
+    fn world_plan(&self, request: WorldPlanRequest) -> Result<WorldPlanResponse, GatewayError> {
+        (**self).world_plan(request)
+    }
+
     fn benchmark_reset(
         &self,
         clear_cache: bool,
@@ -191,6 +238,24 @@ impl ChatCompletionService for crate::ipc::WorkerClient {
 
     fn rerank(&self, request: RerankRequest) -> Result<RerankResponse, GatewayError> {
         crate::ipc::WorkerClient::rerank(self, request)
+    }
+
+    fn world_encode(
+        &self,
+        request: WorldEncodeRequest,
+    ) -> Result<WorldEncodeResponse, GatewayError> {
+        crate::ipc::WorkerClient::world_encode(self, request)
+    }
+
+    fn world_predict(
+        &self,
+        request: WorldPredictRequest,
+    ) -> Result<WorldPredictResponse, GatewayError> {
+        crate::ipc::WorkerClient::world_predict(self, request)
+    }
+
+    fn world_plan(&self, request: WorldPlanRequest) -> Result<WorldPlanResponse, GatewayError> {
+        crate::ipc::WorkerClient::world_plan(self, request)
     }
 
     fn benchmark_reset(
@@ -471,8 +536,11 @@ fn handle_connection(mut stream: TcpStream, state: AppState) -> Result<(), Gatew
     let is_chat = request_line.starts_with("POST /v1/chat/completions ");
     let retrieval = RetrievalTask::from_request_line(&request_line);
     let image_task = ImageTask::from_request_line(&request_line);
+    let world_task = WorldTask::from_request_line(&request_line);
     let max_text_body = if let Some(task) = image_task {
         Some(task.max_body_bytes())
+    } else if world_task.is_some() {
+        Some(MAX_WORLD_BODY_BYTES)
     } else if is_speech {
         Some(crate::speech::MAX_SPEECH_BODY_BYTES)
     } else if is_chat {
@@ -575,6 +643,24 @@ fn handle_connection(mut stream: TcpStream, state: AppState) -> Result<(), Gatew
         let disconnect_monitor = DisconnectMonitor::start(stream.try_clone()?)?;
         let response =
             handle_retrieval_request(task, &body, &state, Some(disconnect_monitor.disconnected()));
+        drop(disconnect_monitor);
+        write_response(
+            &mut stream,
+            &response.status,
+            response.content_type,
+            &response.body,
+        )?;
+        return Ok(());
+    }
+
+    if let Some(task) = world_task {
+        let disconnect_monitor = DisconnectMonitor::start(stream.try_clone()?)?;
+        let response = handle_world_model_request(
+            task,
+            &body,
+            &state,
+            Some(disconnect_monitor.disconnected()),
+        );
         drop(disconnect_monitor);
         write_response(
             &mut stream,
@@ -1383,6 +1469,7 @@ enum ModelEndpoint {
     Images,
     Embeddings,
     Rerank,
+    WorldModel,
 }
 
 /// Checks that the loaded model serves `endpoint` and returns the main model's
@@ -1413,7 +1500,8 @@ fn require_endpoint(
         | (ModelKind::TextToSpeech, ModelEndpoint::Speech)
         | (ModelKind::ImageGeneration, ModelEndpoint::Images)
         | (ModelKind::Embedding, ModelEndpoint::Embeddings)
-        | (ModelKind::Rerank, ModelEndpoint::Rerank) => Ok(status),
+        | (ModelKind::Rerank, ModelEndpoint::Rerank)
+        | (ModelKind::WorldModel, ModelEndpoint::WorldModel) => Ok(status),
         (ModelKind::Chat, ModelEndpoint::Transcription) if state.transcription_model.is_some() => {
             Ok(status)
         }
@@ -1434,6 +1522,7 @@ fn require_endpoint(
                     ModelKind::Embedding => "embedding",
                     ModelKind::Rerank => "rerank",
                     ModelKind::ImageGeneration => "image generation",
+                    ModelKind::WorldModel => "world",
                 }
             ),
         )),
@@ -1883,6 +1972,158 @@ fn run_retrieval(
                 cancelled,
                 None,
             );
+            Ok(body)
+        }
+        Err(err) => {
+            request_tracker.finish(0, 0, None, cancelled, Some(err.to_string()));
+            Err(standalone_model_error_response(&err))
+        }
+    }
+}
+
+fn handle_world_model_request(
+    task: WorldTask,
+    body: &[u8],
+    state: &AppState,
+    disconnected: Option<Arc<AtomicBool>>,
+) -> HttpResponse {
+    match task {
+        WorldTask::Encode => encode_world(body, state, disconnected),
+        WorldTask::Predict => predict_world(body, state, disconnected),
+        WorldTask::Plan => plan_world(body, state, disconnected),
+    }
+    .map_or_else(
+        |response| response,
+        |body| HttpResponse {
+            status: "200 OK".to_string(),
+            content_type: "application/json",
+            body,
+        },
+    )
+}
+
+fn encode_world(
+    body: &[u8],
+    state: &AppState,
+    disconnected: Option<Arc<AtomicBool>>,
+) -> Result<String, HttpResponse> {
+    let status = require_endpoint(ModelEndpoint::WorldModel, state)?;
+    let (request, format) = crate::world_model::parse_encode_request(body)
+        .map_err(|message| json_error_response("400 Bad Request", "INVALID_REQUEST", &message))?;
+    let (model, request_id) = (request.model.clone(), request.request_id.clone());
+    run_world_model(
+        &model,
+        &request_id,
+        &status,
+        state,
+        disconnected,
+        |backend| {
+            let response = backend.world_encode(request)?;
+            crate::world_model::render_encode_response(&response, format).ok_or_else(|| {
+                GatewayError::Protocol("worker returned malformed latent tensor".to_string())
+            })
+        },
+    )
+}
+
+fn predict_world(
+    body: &[u8],
+    state: &AppState,
+    disconnected: Option<Arc<AtomicBool>>,
+) -> Result<String, HttpResponse> {
+    let status = require_endpoint(ModelEndpoint::WorldModel, state)?;
+    let (request, format) = crate::world_model::parse_predict_request(body)
+        .map_err(|message| json_error_response("400 Bad Request", "INVALID_REQUEST", &message))?;
+    let (model, request_id) = (request.model.clone(), request.request_id.clone());
+    run_world_model(
+        &model,
+        &request_id,
+        &status,
+        state,
+        disconnected,
+        |backend| {
+            let response = backend.world_predict(request)?;
+            crate::world_model::render_predict_response(&response, format).ok_or_else(|| {
+                GatewayError::Protocol("worker returned malformed prediction".to_string())
+            })
+        },
+    )
+}
+
+fn plan_world(
+    body: &[u8],
+    state: &AppState,
+    disconnected: Option<Arc<AtomicBool>>,
+) -> Result<String, HttpResponse> {
+    let status = require_endpoint(ModelEndpoint::WorldModel, state)?;
+    let request = crate::world_model::parse_plan_request(body)
+        .map_err(|message| json_error_response("400 Bad Request", "INVALID_REQUEST", &message))?;
+    let (model, request_id) = (request.model.clone(), request.request_id.clone());
+    run_world_model(
+        &model,
+        &request_id,
+        &status,
+        state,
+        disconnected,
+        |backend| {
+            let response = backend.world_plan(request)?;
+            crate::world_model::render_plan_response(&response)
+                .ok_or_else(|| GatewayError::Protocol("worker returned malformed plan".to_string()))
+        },
+    )
+}
+
+/// Admits one validated world-model request, runs it, and returns its JSON body.
+fn run_world_model(
+    model: &str,
+    request_id: &str,
+    status: &ModelStatus,
+    state: &AppState,
+    disconnected: Option<Arc<AtomicBool>>,
+    run: impl FnOnce(&dyn ChatCompletionService) -> Result<String, GatewayError>,
+) -> Result<String, HttpResponse> {
+    if model != state.model {
+        return Err(json_error_response(
+            "400 Bad Request",
+            "INVALID_REQUEST",
+            &format!(
+                "requested model does not match the configured model '{}'",
+                state.model
+            ),
+        ));
+    }
+    if !status.ready {
+        return Err(not_ready_error(status));
+    }
+    let (_permit, queue_time_ms) =
+        admit_standalone_request(state, "world", disconnected.as_deref())?;
+    let request_tracker = RequestTracker::new(
+        state.runtime.metrics.clone(),
+        request_id.to_string(),
+        model.to_string(),
+        0,
+        false,
+        queue_time_ms,
+        false,
+        0,
+    );
+    let Some(backend) = standalone_backend(state) else {
+        request_tracker.finish(0, 0, None, false, Some("backend unavailable".to_string()));
+        return Err(not_ready_error(status));
+    };
+    let cancel_on_disconnect = DisconnectCancellation::start(
+        disconnected.clone(),
+        backend.clone(),
+        request_id.to_string(),
+    );
+    let result = run(backend.as_ref());
+    drop(cancel_on_disconnect);
+    let cancelled = disconnected
+        .as_ref()
+        .is_some_and(|flag| flag.load(Ordering::Relaxed));
+    match result {
+        Ok(body) => {
+            request_tracker.finish(0, 0, Some("stop".to_string()), cancelled, None);
             Ok(body)
         }
         Err(err) => {
@@ -6413,5 +6654,167 @@ mod tests {
         let response = oversized.expect("oversized chat body should be rejected");
         assert_eq!(response.status, "413 Payload Too Large");
         assert!(response.body.contains("REQUEST_TOO_LARGE"));
+    }
+
+    struct FakeWorldService {
+        invalid_plan: bool,
+    }
+
+    impl ChatCompletionService for FakeWorldService {
+        fn complete(
+            &self,
+            _request: ChatCompletionRequest,
+        ) -> Result<ChatCompletionResponse, GatewayError> {
+            Err(GatewayError::Protocol("unused".to_string()))
+        }
+
+        fn world_encode(
+            &self,
+            request: WorldEncodeRequest,
+        ) -> Result<WorldEncodeResponse, GatewayError> {
+            let bytes: Vec<u8> = [0.5f32, -0.25f32]
+                .iter()
+                .flat_map(|value| value.to_le_bytes())
+                .collect();
+            Ok(WorldEncodeResponse {
+                request_id: request.request_id,
+                model: request.model,
+                architecture: "vjepa2-ac".to_string(),
+                mode: "image".to_string(),
+                grid: [1, 16, 16],
+                shape: vec![2],
+                latent_base64: crate::audio::base64_encode(&bytes),
+                frames: request.frames_base64.len() as u32,
+                tokens: 256,
+                preprocess_latency_ms: Some(2),
+                encode_latency_ms: Some(9),
+            })
+        }
+
+        fn world_predict(
+            &self,
+            request: WorldPredictRequest,
+        ) -> Result<WorldPredictResponse, GatewayError> {
+            let bytes: Vec<u8> = [1.0f32, 0.25f32]
+                .iter()
+                .flat_map(|value| value.to_le_bytes())
+                .collect();
+            Ok(WorldPredictResponse {
+                request_id: request.request_id,
+                model: request.model,
+                architecture: "vjepa2-ac".to_string(),
+                shape: vec![2],
+                predicted_latent_base64: crate::audio::base64_encode(&bytes),
+                predicted_states: vec![vec![0.01, 0.0, 0.0, 0.0, 0.0, 0.0, 0.5]],
+                energy: Some(0.125),
+                frames: request.frames_base64.len() as u32,
+                steps: request.actions.len().max(1) as u32,
+                encode_latency_ms: Some(5),
+                predict_latency_ms: Some(11),
+            })
+        }
+
+        fn world_plan(&self, request: WorldPlanRequest) -> Result<WorldPlanResponse, GatewayError> {
+            if self.invalid_plan {
+                return Err(GatewayError::InvalidRequest(
+                    "this world model does not support action-conditioned planning".to_string(),
+                ));
+            }
+            Ok(WorldPlanResponse {
+                request_id: request.request_id,
+                model: request.model,
+                architecture: "vjepa2-ac".to_string(),
+                actions: vec![vec![0.02, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]],
+                predicted_states: vec![vec![0.02, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]],
+                energy: 0.05,
+                encode_latency_ms: Some(8),
+                plan_latency_ms: Some(40),
+            })
+        }
+    }
+
+    #[test]
+    fn world_model_instance_serves_world_routes_and_refuses_others() {
+        let state = state_with_kind(
+            Some(ModelKind::WorldModel),
+            ModelState::Ready,
+            Arc::new(FakeWorldService {
+                invalid_plan: false,
+            }),
+        );
+
+        let encode_body = serde_json::to_vec(&json!({
+            "model": "test-model",
+            "frames": ["AAAA"]
+        }))
+        .unwrap();
+        let encode = handle_world_model_request(WorldTask::Encode, &encode_body, &state, None);
+        assert_eq!(encode.status, "200 OK", "{}", encode.body);
+        let parsed: Value = serde_json::from_str(&encode.body).unwrap();
+        assert_eq!(parsed["object"], "world.encoding");
+        assert_eq!(parsed["latent"], json!([0.5, -0.25]));
+
+        let predict_body = serde_json::to_vec(&json!({
+            "model": "test-model",
+            "frames": ["AAAA"],
+            "states": [[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.5]],
+            "actions": [[0.01, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]]
+        }))
+        .unwrap();
+        let predict = handle_world_model_request(WorldTask::Predict, &predict_body, &state, None);
+        assert_eq!(predict.status, "200 OK", "{}", predict.body);
+        let parsed: Value = serde_json::from_str(&predict.body).unwrap();
+        assert_eq!(parsed["object"], "world.prediction");
+        assert_eq!(parsed["energy"], 0.125);
+
+        let plan_body = serde_json::to_vec(&json!({
+            "model": "test-model",
+            "frames": ["AAAA"],
+            "goal_frames": ["BBBB"],
+            "state": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        }))
+        .unwrap();
+        let plan = handle_world_model_request(WorldTask::Plan, &plan_body, &state, None);
+        assert_eq!(plan.status, "200 OK", "{}", plan.body);
+        let parsed: Value = serde_json::from_str(&plan.body).unwrap();
+        assert_eq!(parsed["object"], "world.plan");
+        assert_eq!(parsed["usage"]["horizon"], 1);
+
+        let chat = handle_chat_completion(b"{}", &state, None);
+        assert_eq!(chat.status, "404 Not Found");
+        assert_eq!(error_body(&chat)["code"], "ENDPOINT_NOT_SERVED");
+
+        let chat_state = state_with_kind(
+            Some(ModelKind::Chat),
+            ModelState::Ready,
+            Arc::new(FakeWorldService {
+                invalid_plan: false,
+            }),
+        );
+        let refused =
+            handle_world_model_request(WorldTask::Encode, &encode_body, &chat_state, None);
+        assert_eq!(refused.status, "404 Not Found");
+        assert_eq!(error_body(&refused)["code"], "ENDPOINT_NOT_SERVED");
+
+        let no_plan_state = state_with_kind(
+            Some(ModelKind::WorldModel),
+            ModelState::Ready,
+            Arc::new(FakeWorldService { invalid_plan: true }),
+        );
+        let rejected =
+            handle_world_model_request(WorldTask::Plan, &plan_body, &no_plan_state, None);
+        assert_eq!(rejected.status, "400 Bad Request");
+        assert_eq!(error_body(&rejected)["code"], "INVALID_REQUEST");
+
+        let loading_state = state_with_kind(
+            Some(ModelKind::WorldModel),
+            ModelState::LoadingWeights,
+            Arc::new(FakeWorldService {
+                invalid_plan: false,
+            }),
+        );
+        let not_ready =
+            handle_world_model_request(WorldTask::Encode, &encode_body, &loading_state, None);
+        assert_eq!(not_ready.status, "503 Service Unavailable");
     }
 }

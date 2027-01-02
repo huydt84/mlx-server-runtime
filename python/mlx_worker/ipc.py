@@ -26,8 +26,12 @@ ModelKind = Literal[
     "embedding",
     "rerank",
     "image-generation",
+    "world-model",
 ]
 """What a model does, which decides the HTTP endpoints an instance serves."""
+
+WorldPooling = Literal["mean", "tokens"]
+"""How world-model patch tokens are reduced before encoding."""
 
 SpeechFormat = Literal["opus", "wav"]
 """Encoding of a synthesized clip: OGG/Opus or 16-bit PCM WAV."""
@@ -526,6 +530,100 @@ class RerankResponse:
 
 
 @dataclass(frozen=True)
+class WorldEncodeRequest:
+    """Request to encode frames with a world model."""
+
+    request_id: str
+    model: str
+    frames_base64: tuple[str, ...] = field(repr=False)
+    pooling: WorldPooling = "mean"
+    hierarchical: bool = False
+    normalize: bool = False
+
+
+@dataclass(frozen=True)
+class WorldEncodeResponse:
+    """Encoded world-model latent representation."""
+
+    request_id: str
+    model: str
+    architecture: str
+    mode: str
+    grid: tuple[int, int, int]
+    shape: tuple[int, ...]
+    latent_base64: str = field(repr=False)
+    frames: int
+    tokens: int
+    preprocess_latency_ms: int | None = None
+    encode_latency_ms: int | None = None
+
+
+@dataclass(frozen=True)
+class WorldPredictRequest:
+    """Request to predict future or masked latent states."""
+
+    request_id: str
+    model: str
+    frames_base64: tuple[str, ...] = field(repr=False)
+    goal_frames_base64: tuple[str, ...] = field(default=(), repr=False)
+    states: tuple[tuple[float, ...], ...] = ()
+    actions: tuple[tuple[float, ...], ...] = ()
+    context_indices: tuple[int, ...] = ()
+    target_indices: tuple[int, ...] = ()
+    mask_index: int = 0
+    pooling: WorldPooling = "mean"
+    normalize: bool = True
+
+
+@dataclass(frozen=True)
+class WorldPredictResponse:
+    """Predicted world-model latent state."""
+
+    request_id: str
+    model: str
+    architecture: str
+    shape: tuple[int, ...]
+    predicted_latent_base64: str = field(repr=False)
+    predicted_states: tuple[tuple[float, ...], ...]
+    energy: float | None
+    frames: int
+    steps: int
+    encode_latency_ms: int | None = None
+    predict_latency_ms: int | None = None
+
+
+@dataclass(frozen=True)
+class WorldPlanRequest:
+    """Request to plan an action sequence with CEM."""
+
+    request_id: str
+    model: str
+    frames_base64: tuple[str, ...] = field(repr=False)
+    goal_frames_base64: tuple[str, ...] = field(repr=False)
+    state: tuple[float, ...]
+    horizon: int = 1
+    samples: int = 64
+    topk: int = 10
+    cem_steps: int = 5
+    max_norm: float = 0.05
+    seed: int | None = None
+
+
+@dataclass(frozen=True)
+class WorldPlanResponse:
+    """Planned action trajectory from CEM model-predictive control."""
+
+    request_id: str
+    model: str
+    architecture: str
+    actions: tuple[tuple[float, ...], ...]
+    predicted_states: tuple[tuple[float, ...], ...]
+    energy: float
+    encode_latency_ms: int | None = None
+    plan_latency_ms: int | None = None
+
+
+@dataclass(frozen=True)
 class WorkerCommandError:
     """A worker-side request failure."""
 
@@ -833,6 +931,9 @@ def decode_command(
     | ImageRequest
     | EmbeddingRequest
     | RerankRequest
+    | WorldEncodeRequest
+    | WorldPredictRequest
+    | WorldPlanRequest
     | None
 ):
     """Decode a gateway command."""
@@ -888,6 +989,54 @@ def decode_command(
             documents=tuple(request["documents"]),
             instruction=request.get("instruction"),
         )
+    if payload.get("type") == "world_encode":
+        request = payload["request"]
+        pooling = request.get("pooling", "mean")
+        if pooling not in ("mean", "tokens"):
+            raise ValueError(f"unsupported world pooling: {pooling!r}")
+        return WorldEncodeRequest(
+            request_id=request["request_id"],
+            model=request["model"],
+            frames_base64=tuple(request["frames_base64"]),
+            pooling=pooling,
+            hierarchical=bool(request.get("hierarchical", False)),
+            normalize=bool(request.get("normalize", False)),
+        )
+    if payload.get("type") == "world_predict":
+        request = payload["request"]
+        pooling = request.get("pooling", "mean")
+        if pooling not in ("mean", "tokens"):
+            raise ValueError(f"unsupported world pooling: {pooling!r}")
+        return WorldPredictRequest(
+            request_id=request["request_id"],
+            model=request["model"],
+            frames_base64=tuple(request["frames_base64"]),
+            goal_frames_base64=tuple(request.get("goal_frames_base64", ())),
+            states=tuple(tuple(float(v) for v in s) for s in request.get("states", ())),
+            actions=tuple(
+                tuple(float(v) for v in a) for a in request.get("actions", ())
+            ),
+            context_indices=tuple(int(i) for i in request.get("context_indices", ())),
+            target_indices=tuple(int(i) for i in request.get("target_indices", ())),
+            mask_index=int(request.get("mask_index", 0)),
+            pooling=pooling,
+            normalize=bool(request.get("normalize", True)),
+        )
+    if payload.get("type") == "world_plan":
+        request = payload["request"]
+        return WorldPlanRequest(
+            request_id=request["request_id"],
+            model=request["model"],
+            frames_base64=tuple(request["frames_base64"]),
+            goal_frames_base64=tuple(request["goal_frames_base64"]),
+            state=tuple(float(v) for v in request["state"]),
+            horizon=int(request.get("horizon", 1)),
+            samples=int(request.get("samples", 64)),
+            topk=int(request.get("topk", 10)),
+            cem_steps=int(request.get("cem_steps", 5)),
+            max_norm=float(request.get("max_norm", 0.05)),
+            seed=request.get("seed"),
+        )
     if payload.get("type") != "chat_completion":
         if payload.get("type") == "cancel_request":
             return CancelRequest(request_id=payload["request_id"])
@@ -928,6 +1077,9 @@ def encode_event(
         | ImageResponse
         | EmbeddingResponse
         | RerankResponse
+        | WorldEncodeResponse
+        | WorldPredictResponse
+        | WorldPlanResponse
     ),
 ) -> bytes:
     """Encode a worker event."""
@@ -1065,6 +1217,12 @@ def encode_event(
         payload = {"type": "embedding", "response": asdict(event)}
     elif isinstance(event, RerankResponse):
         payload = {"type": "rerank", "response": asdict(event)}
+    elif isinstance(event, WorldEncodeResponse):
+        payload = {"type": "world_encode", "response": asdict(event)}
+    elif isinstance(event, WorldPredictResponse):
+        payload = {"type": "world_predict", "response": asdict(event)}
+    elif isinstance(event, WorldPlanResponse):
+        payload = {"type": "world_plan", "response": asdict(event)}
     else:
         payload = {
             "type": "benchmark_reset",
@@ -1087,6 +1245,9 @@ def decode_event(
     | ImageResponse
     | EmbeddingResponse
     | RerankResponse
+    | WorldEncodeResponse
+    | WorldPredictResponse
+    | WorldPlanResponse
     | None
 ):
     """Decode a worker event."""
@@ -1126,6 +1287,42 @@ def decode_event(
     if payload.get("type") == "rerank":
         response = payload["response"]
         return RerankResponse(**{**response, "scores": tuple(response["scores"])})
+    if payload.get("type") == "world_encode":
+        response = payload["response"]
+        grid = response["grid"]
+        return WorldEncodeResponse(
+            **{
+                **response,
+                "grid": (int(grid[0]), int(grid[1]), int(grid[2])),
+                "shape": tuple(int(dim) for dim in response["shape"]),
+            }
+        )
+    if payload.get("type") == "world_predict":
+        response = payload["response"]
+        return WorldPredictResponse(
+            **{
+                **response,
+                "shape": tuple(int(dim) for dim in response["shape"]),
+                "predicted_states": tuple(
+                    tuple(float(v) for v in state)
+                    for state in response.get("predicted_states", ())
+                ),
+            }
+        )
+    if payload.get("type") == "world_plan":
+        response = payload["response"]
+        return WorldPlanResponse(
+            **{
+                **response,
+                "actions": tuple(
+                    tuple(float(v) for v in action) for action in response["actions"]
+                ),
+                "predicted_states": tuple(
+                    tuple(float(v) for v in state)
+                    for state in response["predicted_states"]
+                ),
+            }
+        )
     if payload.get("type") == "chat_completion":
         response = payload["response"]
         return ChatCompletionResponse(

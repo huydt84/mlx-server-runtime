@@ -114,6 +114,16 @@ curl http://127.0.0.1:8005/v1/images/generations -H 'Content-Type: application/j
   | python3 -c 'import base64, json, sys; open("fox.png", "wb").write(base64.b64decode(json.load(sys.stdin)["data"][0]["b64_json"]))'
 ```
 
+JEPA world models work with V-JEPA 2-AC (`mlx-community/V-JEPA2-AC-vitg`),
+V-JEPA 2.1 (`mnmly/vjepa2.1-vit-large-384`, `apiantonio/vjepa2.1-vit-base-384`),
+and official V-JEPA 2 (`facebook/vjepa2-vitl-fpc64-256`) checkpoints on
+`/v1/world/encode`, `/v1/world/predict`, and `/v1/world/plan`:
+
+```bash
+~/.local/bin/mlx-air serve --model mlx-community/V-JEPA2-AC-vitg \
+  --port 8006 --detach --name world
+```
+
 With `--detach --name NAME --port PORT` the command returns once the instance
 is ready. If the worker cannot start (for example the memory settings cannot
 hold the model), it stops the launchd service and reports the error right
@@ -178,6 +188,10 @@ curl -X POST http://127.0.0.1:8000/v1/chat/completions \
 - `POST /v1/images/generations` and `POST /v1/images/edits` serve
   OpenAI-compatible image generation and editing when the main model is
   FLUX.2-klein or Z-Image-Turbo (generation only).
+- `POST /v1/world/encode`, `POST /v1/world/predict`, and `POST /v1/world/plan`
+  serve latent encoding, action-conditioned or masked latent prediction, and
+  CEM trajectory planning when the main model is a V-JEPA 2, V-JEPA 2-AC, or
+  V-JEPA 2.1 world model.
 
 ## Telemetry
 

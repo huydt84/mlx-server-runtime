@@ -1,11 +1,11 @@
 use super::request::{
     ChatCompletionRequest, EmbeddingRequest, ImageRequest, RerankRequest, SpeechRequest,
-    TranscriptionRequest,
+    TranscriptionRequest, WorldEncodeRequest, WorldPlanRequest, WorldPredictRequest,
 };
 use super::response::{
     BenchmarkResetState, ChatCompletionDelta, ChatCompletionResponse, EmbeddingResponse,
     ImageResponse, RerankResponse, SchedulerMetricsEvent, SpeechResponse, TranscriptionResponse,
-    WorkerError, WorkerReady,
+    WorkerError, WorkerReady, WorldEncodeResponse, WorldPlanResponse, WorldPredictResponse,
 };
 use super::status::ModelStatus;
 use core::fmt;
@@ -90,6 +90,12 @@ pub enum GatewayCommand {
     Embedding { request: EmbeddingRequest },
     /// A request to score documents against a query.
     Rerank { request: RerankRequest },
+    /// Encode frames into world-model latent representations.
+    WorldEncode { request: WorldEncodeRequest },
+    /// Predict future or masked latent states with a world model.
+    WorldPredict { request: WorldPredictRequest },
+    /// Plan an action trajectory with an action-conditioned world model.
+    WorldPlan { request: WorldPlanRequest },
     /// Reset idle worker state for an authorized benchmark process.
     BenchmarkReset {
         request_id: String,
@@ -200,6 +206,12 @@ pub enum WorkerEvent {
     Embedding { response: EmbeddingResponse },
     /// The relevance scores of one request.
     Rerank { response: RerankResponse },
+    /// Encoded world-model latent features.
+    WorldEncode { response: WorldEncodeResponse },
+    /// Predicted world-model latent states.
+    WorldPredict { response: WorldPredictResponse },
+    /// Planned world-model action trajectory.
+    WorldPlan { response: WorldPlanResponse },
     /// A worker-side request failure.
     Error {
         /// Machine-readable failure code.
@@ -618,6 +630,115 @@ mod tests {
             serde_json::from_str::<ModelStatus>(&encoded).unwrap(),
             status
         );
+
+        status.kind = Some(crate::ModelKind::WorldModel);
+        let encoded = serde_json::to_string(&status).unwrap();
+        assert!(encoded.contains("\"kind\":\"world-model\""));
+        assert_eq!(
+            serde_json::from_str::<ModelStatus>(&encoded).unwrap(),
+            status
+        );
+    }
+
+    #[test]
+    fn world_model_commands_and_events_round_trip_and_hide_frames() {
+        let encode = GatewayCommand::WorldEncode {
+            request: WorldEncodeRequest {
+                request_id: "world-encode-1".to_string(),
+                model: "vjepa".to_string(),
+                frames_base64: vec!["c2VjcmV0".to_string()],
+                pooling: crate::WorldPooling::Tokens,
+                hierarchical: true,
+                normalize: true,
+            },
+        };
+        let predict = GatewayCommand::WorldPredict {
+            request: WorldPredictRequest {
+                request_id: "world-predict-1".to_string(),
+                model: "vjepa-ac".to_string(),
+                frames_base64: vec!["c2VjcmV0".to_string()],
+                goal_frames_base64: vec!["Z29hbA==".to_string()],
+                states: vec![vec![0.0; 7]],
+                actions: vec![vec![0.01, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]],
+                context_indices: vec![],
+                target_indices: vec![],
+                mask_index: 0,
+                pooling: crate::WorldPooling::Mean,
+                normalize: true,
+            },
+        };
+        let plan = GatewayCommand::WorldPlan {
+            request: WorldPlanRequest {
+                request_id: "world-plan-1".to_string(),
+                model: "vjepa-ac".to_string(),
+                frames_base64: vec!["c2VjcmV0".to_string()],
+                goal_frames_base64: vec!["Z29hbA==".to_string()],
+                state: vec![0.0; 7],
+                horizon: 2,
+                samples: 32,
+                topk: 4,
+                cem_steps: 3,
+                max_norm: 0.05,
+                seed: Some(7),
+            },
+        };
+        for command in [encode, predict, plan] {
+            let rendered = format!("{command:?}");
+            assert!(!rendered.contains("c2VjcmV0"));
+            assert!(!rendered.contains("Z29hbA=="));
+            let wire = encode_gateway_command(&command).unwrap();
+            assert_eq!(decode_gateway_command(&wire).unwrap(), command);
+        }
+
+        let events = [
+            WorkerEvent::WorldEncode {
+                response: WorldEncodeResponse {
+                    request_id: "world-encode-1".to_string(),
+                    model: "vjepa".to_string(),
+                    architecture: "vjepa2.1".to_string(),
+                    mode: "image".to_string(),
+                    grid: [1, 16, 16],
+                    shape: vec![256, 1024],
+                    latent_base64: "AACAPw==".to_string(),
+                    frames: 1,
+                    tokens: 256,
+                    preprocess_latency_ms: Some(3),
+                    encode_latency_ms: Some(15),
+                },
+            },
+            WorkerEvent::WorldPredict {
+                response: WorldPredictResponse {
+                    request_id: "world-predict-1".to_string(),
+                    model: "vjepa-ac".to_string(),
+                    architecture: "vjepa2-ac".to_string(),
+                    shape: vec![1408],
+                    predicted_latent_base64: "AACAPw==".to_string(),
+                    predicted_states: vec![vec![0.01, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]],
+                    energy: Some(0.125),
+                    frames: 1,
+                    steps: 1,
+                    encode_latency_ms: Some(10),
+                    predict_latency_ms: Some(20),
+                },
+            },
+            WorkerEvent::WorldPlan {
+                response: WorldPlanResponse {
+                    request_id: "world-plan-1".to_string(),
+                    model: "vjepa-ac".to_string(),
+                    architecture: "vjepa2-ac".to_string(),
+                    actions: vec![vec![0.02, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]],
+                    predicted_states: vec![vec![0.02, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]],
+                    energy: 0.08,
+                    encode_latency_ms: Some(10),
+                    plan_latency_ms: Some(120),
+                },
+            },
+        ];
+        for event in events {
+            let wire = encode_worker_event(&event).unwrap();
+            assert_eq!(decode_worker_event(&wire).unwrap(), event);
+            assert!(!format!("{event:?}").contains("AACAPw=="));
+        }
     }
 
     #[test]

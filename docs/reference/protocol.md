@@ -64,7 +64,7 @@ Status JSON fields:
 | `warmup_passed` | bool | Warmup result |
 | `last_warmup_at` | int or null | Unix timestamp |
 | `last_warmup_latency_ms` | int or null | Warmup duration |
-| `kind` | string or null | What the model does: `chat`, `speech-to-text`, `text-to-speech`, `embedding`, `rerank`, or `image-generation`. Decides the HTTP endpoints; null counts as `chat` once the model is ready |
+| `kind` | string or null | What the model does: `chat`, `speech-to-text`, `text-to-speech`, `embedding`, `rerank`, `image-generation`, or `world-model`. Decides the HTTP endpoints; null counts as `chat` once the model is ready |
 
 When `last_error` is present, it may include:
 
@@ -212,6 +212,26 @@ omitted when unset.
     "model": "mlx-community/Qwen3-Reranker-0.6B-4bit",
     "query": "What is the capital of China?",
     "documents": ["The capital of China is Beijing."]
+  }
+}
+```
+
+**WorldEncode / WorldPredict / WorldPlan:** latent encoding, action-conditioned
+or masked latent prediction, and CEM trajectory planning for a JEPA world model
+(`world_encode`, `world_predict`, `world_plan`). Input frames are base64-encoded
+PNG/JPEG/WebP images; output latent tensors are base64 little-endian 32-bit
+floats.
+
+```json
+{
+  "type": "world_encode",
+  "request": {
+    "request_id": "world-encode-1",
+    "model": "mlx-community/V-JEPA2-AC-vitg",
+    "frames_base64": ["iVBORw0KGgo..."],
+    "pooling": "mean",
+    "hierarchical": false,
+    "normalize": false
   }
 }
 ```
@@ -376,6 +396,14 @@ order. The gateway sorts them.
 An embedding or rerank failure is an `error` event that never quotes the texts:
 `INVALID_REQUEST` for a text longer than the context or `dimensions` above the
 model width, and `WORKER_ERROR` for model failures and cancelled requests.
+
+**WorldEncode / WorldPredict / WorldPlan** (results of world-model commands):
+return `world_encode`, `world_predict`, or `world_plan` events carrying
+`architecture`, tensor `shape`, base64 little-endian float32 latents (or planned
+7-DoF `actions` and `predicted_states`), optional L1 `energy`, and stage
+latencies. Failures return `INVALID_REQUEST` for unsupported capabilities (for
+example planning on a non-AC checkpoint) and `WORKER_ERROR` for model failures
+and cancelled requests.
 
 **Error:**
 
