@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Fast pre-commit checks: comments, release metadata parity, formatting, and lint.
+
+set -euo pipefail
+
+ROOT="$(git rev-parse --show-toplevel)"
+exec "$ROOT/scripts/check.sh" --fast

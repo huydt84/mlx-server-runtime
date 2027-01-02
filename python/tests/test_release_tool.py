@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tarfile
@@ -547,8 +548,14 @@ def test_installer_uninstall_preserves_application_data(tmp_path: Path):
 
 
 def test_installer_has_valid_posix_shell_syntax():
-    """The release installer parses with the system POSIX shell."""
+    """The release installer and repository shell scripts parse cleanly."""
     subprocess.run(["sh", "-n", str(INSTALLER)], check=True)
+    for script in (
+        "scripts/check.sh",
+        "scripts/dev-bench.sh",
+        ".githooks/pre-commit",
+    ):
+        subprocess.run(["bash", "-n", str(REPO_ROOT / script)], check=True)
 
 
 def test_release_workflow_separates_dry_run_and_release_permissions():
@@ -603,7 +610,7 @@ def test_release_please_config_and_workflow_guard_draft_publishing():
     assert config["include-component-in-tag"] is False
     assert config["include-v-in-tag"] is True
     root_package = config["packages"]["."]
-    assert " " not in root_package["package-name"]
+    assert re.fullmatch(r"[A-Za-z0-9._-]+", root_package["package-name"])
     extra_paths = [entry["path"] for entry in root_package["extra-files"]]
     assert extra_paths == [
         "Cargo.toml",
@@ -622,3 +629,9 @@ def test_release_please_config_and_workflow_guard_draft_publishing():
     assert "skip-github-release: true" in workflow
     assert "needs.release-please.outputs.release_created == 'true'" in workflow
     assert "--draft=false" in workflow
+
+    ci_workflow = (REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    assert "startsWith(github.event.head_commit.message, 'chore(main): release ')" in (
+        ci_workflow
+    )
+    assert "cancel-in-progress: true" in ci_workflow

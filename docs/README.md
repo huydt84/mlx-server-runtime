@@ -12,6 +12,7 @@ A lightweight MLX inference runtime for Apple Silicon. Rust control plane + Pyth
 | **How-to** | [Add an Endpoint](how-to/add-endpoint.md) | Extend the HTTP API surface |
 | **How-to** | [Debug the Worker](how-to/debug-worker.md) | Inspect and troubleshoot the Python worker |
 | **How-to** | [Deploy](how-to/deploy.md) | Run the runtime as a persistent service |
+| **How-to** | [Release](how-to/release.md) | Cut and troubleshoot Release Please releases |
 | **How-to** | [Interpret Metrics](how-to/interpret-metrics.md) | Understand Prometheus metric meaning |
 | **How-to** | [Configure Backpressure](how-to/configure-backpressure.md) | Tune request admission and queue limits |
 | **Reference** | [HTTP API](reference/api.md) | All endpoints, request/response schemas, status codes |
