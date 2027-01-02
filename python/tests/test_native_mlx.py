@@ -753,7 +753,7 @@ def test_paged_backend_appends_without_copying_the_page_pool() -> None:
     active = mx.get_active_memory()
     for _ in range(4):
         append_step()
-    mx.synchronize()
+        mx.synchronize()
 
     assert mx.get_peak_memory() - active < layer_bytes // 4
     assert all(cache.size() == 5 for cache in caches)
