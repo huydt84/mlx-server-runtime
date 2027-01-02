@@ -615,6 +615,8 @@ def test_release_please_config_and_workflow_guard_draft_publishing():
     assert (
         _run("version", "--repo-root", str(REPO_ROOT)).stdout.strip() == manifest["."]
     )
+    assert "if: github.event_name == 'push'" in workflow
+    assert "if: github.event_name == 'workflow_dispatch'" in workflow
     assert "skip-github-pull-request: true" in workflow
     assert "skip-github-release: true" in workflow
     assert "needs.release-please.outputs.release_created == 'true'" in workflow

@@ -27,6 +27,7 @@ jobs:
     steps:
       - name: Create draft release on merged release PR
         id: release
+        if: github.event_name == 'push'
         uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
         with:
           token: ${{ github.token }}
@@ -36,6 +37,7 @@ jobs:
 
       - name: Open or update release PR
         id: pr
+        if: github.event_name == 'workflow_dispatch'
         uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
         with:
           token: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
