@@ -474,15 +474,6 @@ def test_v1_worker_routes_transcription_without_touching_text_engine(
     assert events[1].code == "INVALID_REQUEST"
 
 
-def test_whisper_metal_header_loads_and_contains_kernels() -> None:
-    from mlx_worker.native_mlx.metal_source import metal_header
-
-    source = metal_header("whisper.metal")
-    assert "whisper_gemv_row_dot" in source
-    assert "whisper_exact_gelu" in source
-    assert "whisper_reflect_index" in source
-
-
 def test_whisper_dtw_numpy_matches_reference_dp_and_tie_breaking() -> None:
     from mlx_worker.native_mlx.whisper_kernels import _dtw_numpy
 

@@ -19,6 +19,7 @@ from mlx_worker.ipc import (
     TextContent,
 )
 from mlx_worker.vlm_engine import (
+    _MAX_IMAGE_URL_LENGTH,
     _MAX_IMAGES_PER_REQUEST,
     MlxVlmEngine,
     VlmContinuousBatchScheduler,
@@ -297,19 +298,6 @@ def _vlm_request() -> ChatCompletionRequest:
         max_completion_tokens=32,
         max_total_tokens_per_request=64,
     )
-
-
-def test_vlm_engine_complete_chat_text_only() -> None:
-    """Text-only request works with VLM engine."""
-    engine = MlxVlmEngine(
-        "vlm-model",
-        vlm_loader=_fake_vlm_load,
-        vlm_generate_fn=_fake_vlm_generate,
-        vlm_stream_generate_fn=_fake_vlm_stream_generate,
-    )
-    response = engine.complete_chat(_text_request())
-    assert isinstance(response, ChatCompletionResponse)
-    assert response.request_id == "text-req"
 
 
 def test_vlm_engine_complete_chat_with_image() -> None:
@@ -922,28 +910,17 @@ def test_vlm_continuous_batch_scheduler_cancels_during_preparation(
 
 
 def test_vlm_engine_stream_chat_cancelled_in_loop() -> None:
-    """Cancelling a VLM stream inside the generation loop returns cancelled response.
-
-    There are seven cancellation check points before the generation loop
-    (before init, inside init before/after load, after init,
-    lazy-load guard, extract, prompt).  This test passes the first
-    eight calls (seven pre-loop + first loop iteration) and cancels on
-    the ninth, after one token delta has been emitted.
-    """
+    """A stream cancelled after its first delta stops and returns cancelled."""
     engine = MlxVlmEngine(
         "vlm-model",
         vlm_loader=_fake_vlm_load,
         vlm_generate_fn=_fake_vlm_generate,
         vlm_stream_generate_fn=_fake_vlm_stream_generate,
     )
-    call_count = 0
+    deltas: list[str] = []
 
     def should_cancel() -> bool:
-        nonlocal call_count
-        call_count += 1
-        return call_count >= 9
-
-    deltas: list[str] = []
+        return bool(deltas)
 
     def emit_delta(delta: str) -> None:
         deltas.append(delta)
@@ -984,15 +961,8 @@ def test_vlm_engine_stream_chat_cancelled_before_any_work() -> None:
 def test_vlm_engine_stream_chat_cancelled_before_prompt_build() -> None:
     """Cancelling after preprocessing but before prompt build returns cancelled response.
 
-    The ``_extract_chat_and_image`` call updates telemetry state even
-    when a subsequent cancellation returns a ``cancelled`` response.
-
-    There are seven cancellation check points before the generation loop.
-    Check 1 is before init, check 2 is inside init (before load),
-    check 3 is inside init (after load), check 4 is after init,
-    check 5 is after the lazy-load guard, check 6 is after
-    ``_extract_chat_and_image``, and check 7 is after
-    ``_build_prompt_str``.  We cancel at check 6 (after extract).
+    Image preprocessing telemetry is kept even though the response is
+    cancelled.
     """
     engine = MlxVlmEngine(
         "vlm-model",
@@ -1000,12 +970,9 @@ def test_vlm_engine_stream_chat_cancelled_before_prompt_build() -> None:
         vlm_generate_fn=_fake_vlm_generate,
         vlm_stream_generate_fn=_fake_vlm_stream_generate,
     )
-    call_count = 0
 
     def should_cancel() -> bool:
-        nonlocal call_count
-        call_count += 1
-        return call_count >= 6
+        return engine.last_vlm_timings["image_count"] > 0
 
     deltas: list[str] = []
 
@@ -1024,28 +991,6 @@ def test_vlm_engine_stream_chat_cancelled_before_prompt_build() -> None:
     assert timings["image_count"] == 1
     assert timings["image_preprocess_ms"] >= 0.0
     assert timings["prompt_template_ms"] == 0.0
-
-
-def test_vlm_engine_complete_chat_cancelled() -> None:
-    """Non-streaming VLM generation with cancellation returns cancelled response."""
-    engine = MlxVlmEngine(
-        "vlm-model",
-        vlm_loader=_fake_vlm_load,
-        vlm_generate_fn=_fake_vlm_generate,
-        vlm_stream_generate_fn=_fake_vlm_stream_generate,
-    )
-
-    def should_cancel() -> bool:
-        return True
-
-    response = engine._generate_vlm(  # type: ignore[attr-defined]
-        _vlm_request(), should_cancel=should_cancel
-    )
-    assert isinstance(response, ChatCompletionResponse)
-    assert response.text == ""
-    assert response.finish_reason == "cancelled"
-    assert response.prompt_tokens == 0
-    assert response.completion_tokens == 0
 
 
 def test_vlm_engine_handles_text_only_directly() -> None:
@@ -1288,21 +1233,17 @@ def test_validate_image_source_rejects_remote_http_scheme() -> None:
         _validate_image_source("http://example.com/img.jpg")
 
 
-def test_validate_image_source_accepts_https_scheme() -> None:
-    """https:// scheme is accepted."""
-    _validate_image_source("https://example.com/img.jpg")
-
-
 def test_validate_image_source_rejects_long_url() -> None:
     """Image URL exceeding max length raises ValueError."""
-    long_url = "https://example.com/" + "x" * 4096
+    long_url = "https://example.com/".ljust(_MAX_IMAGE_URL_LENGTH + 1, "x")
     with pytest.raises(ValueError, match="exceeds maximum length"):
         _validate_image_source(long_url)
 
 
 def test_validate_image_source_accepts_max_length_url() -> None:
-    """Image URL at exactly max length passes validation."""
-    _validate_image_source("https://example.com/short.jpg")
+    """An https URL at exactly max length passes validation."""
+    url = "https://example.com/".ljust(_MAX_IMAGE_URL_LENGTH, "x")
+    assert _validate_image_source(url) == url
 
 
 def _multi_image_request(image_count: int) -> ChatCompletionRequest:

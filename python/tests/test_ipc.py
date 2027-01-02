@@ -379,15 +379,6 @@ class IpcEncodingTests(unittest.TestCase):
 class VlmIpcTests(unittest.TestCase):
     """VLM IPC encoding/decoding."""
 
-    def test_image_content_dataclass(self) -> None:
-        img = ImageContent(url="path/to/image.jpg", detail="high")
-        self.assertEqual(img.url, "path/to/image.jpg")
-        self.assertEqual(img.detail, "high")
-
-    def test_text_content_dataclass(self) -> None:
-        txt = TextContent(text="hello")
-        self.assertEqual(txt.text, "hello")
-
     def test_has_image_content_text_only(self) -> None:
         self.assertFalse(has_image_content("plain text"))
 
