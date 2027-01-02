@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import subprocess
 import sys
 import tarfile
 from pathlib import Path
+
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 RELEASE_TOOL = REPO_ROOT / "scripts/release_tool.py"
@@ -134,6 +137,52 @@ def _run_installer(
     )
 
 
+def _write_workspace_repo(
+    root: Path,
+    *,
+    workspace_version: str = "1.2.3",
+    python_version: str = "1.2.3",
+    cargo_lock_gateway: str = "1.2.3",
+    cargo_lock_protocol: str = "1.2.3",
+    uv_lock_worker: str = "1.2.3",
+    manifest_version: str = "1.2.3",
+) -> None:
+    """Create a repo layout using workspace version inheritance and lockfiles."""
+    (root / "Cargo.toml").write_text(
+        '[workspace]\nmembers = ["rust/crates/protocol", "rust/crates/gateway"]\n'
+        f'resolver = "2"\n\n[workspace.package]\nversion = "{workspace_version}"\n',
+        encoding="utf-8",
+    )
+    for crate_dir, crate_name in (
+        ("rust/crates/gateway", "mlx_runtime_gateway"),
+        ("rust/crates/protocol", "mlx_runtime_protocol"),
+    ):
+        manifest = root / crate_dir / "Cargo.toml"
+        manifest.parent.mkdir(parents=True, exist_ok=True)
+        manifest.write_text(
+            f'[package]\nname = "{crate_name}"\nversion.workspace = true\n',
+            encoding="utf-8",
+        )
+    _write_package(
+        root / "python/pyproject.toml", "project", "mlx-worker", python_version
+    )
+    (root / "Cargo.lock").write_text(
+        "version = 4\n\n"
+        f'[[package]]\nname = "mlx_runtime_gateway"\nversion = "{cargo_lock_gateway}"\n\n'
+        f'[[package]]\nname = "mlx_runtime_protocol"\nversion = "{cargo_lock_protocol}"\n',
+        encoding="utf-8",
+    )
+    (root / "python/uv.lock").write_text(
+        "version = 1\n\n"
+        f'[[package]]\nname = "mlx-worker"\nversion = "{uv_lock_worker}"\n',
+        encoding="utf-8",
+    )
+    (root / ".release-please-manifest.json").write_text(
+        json.dumps({".": manifest_version}) + "\n",
+        encoding="utf-8",
+    )
+
+
 def test_version_accepts_matching_rust_python_and_tag(tmp_path: Path):
     """A semantic tag matching all package versions is accepted."""
     _fake_repo(tmp_path, gateway="1.2.3", protocol="1.2.3", python="1.2.3")
@@ -141,6 +190,37 @@ def test_version_accepts_matching_rust_python_and_tag(tmp_path: Path):
     result = _run("version", "--repo-root", str(tmp_path), "--tag", "v1.2.3")
 
     assert result.stdout == "1.2.3\n"
+
+
+def test_version_accepts_workspace_inheritance_lockfiles_and_manifest(tmp_path: Path):
+    """Workspace-inherited Rust crates, Python manifest, lockfiles, and manifest agree."""
+    _write_workspace_repo(tmp_path)
+
+    result = _run("version", "--repo-root", str(tmp_path), "--tag", "v1.2.3")
+
+    assert result.stdout == "1.2.3\n"
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"python_version": "1.2.4"},
+        {"cargo_lock_gateway": "1.2.4"},
+        {"cargo_lock_protocol": "1.2.4"},
+        {"uv_lock_worker": "1.2.4"},
+        {"manifest_version": "1.2.4"},
+    ],
+)
+def test_version_rejects_drift_across_manifests_and_lockfiles(
+    tmp_path: Path, override: dict[str, str]
+):
+    """Version drift in any manifest, lockfile, or Release Please manifest fails."""
+    _write_workspace_repo(tmp_path, **override)
+
+    result = _run("version", "--repo-root", str(tmp_path), check=False)
+
+    assert result.returncode == 1
+    assert "package versions do not match" in result.stderr
 
 
 def test_version_rejects_mismatched_package_versions(tmp_path: Path):
@@ -487,13 +567,55 @@ def test_release_workflow_separates_dry_run_and_release_permissions():
 
 
 def test_release_workflow_archives_the_staging_script_layout():
-    """CI packaging delegates layout creation to the one staging implementation."""
-    workflow = (REPO_ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+    """CI and release workflows share one validation pipeline backed by staging scripts."""
+    validate_workflow = (REPO_ROOT / ".github/workflows/validate.yml").read_text(
+        encoding="utf-8"
+    )
     package_script = (REPO_ROOT / "scripts/package-mlx-air.sh").read_text(
         encoding="utf-8"
     )
 
-    assert "scripts/package-mlx-air.sh" in workflow
-    assert "release/install.sh" in workflow
+    assert "scripts/package-mlx-air.sh" in validate_workflow
+    assert "release/install.sh" in validate_workflow
+    for caller in ("ci.yml", "release.yml", "release-please.yml"):
+        workflow = (REPO_ROOT / ".github/workflows" / caller).read_text(
+            encoding="utf-8"
+        )
+        assert "uses: ./.github/workflows/validate.yml" in workflow
     assert '"$ROOT/scripts/stage-mlx-air.sh"' in package_script
     assert 'cp "$ROOT/install.sh" "$OUTPUT_DIR/install.sh"' in package_script
+
+
+def test_release_please_config_and_workflow_guard_draft_publishing():
+    """Release Please targets real repo files and only publishes verified drafts."""
+    config = json.loads(
+        (REPO_ROOT / "release-please-config.json").read_text(encoding="utf-8")
+    )
+    manifest = json.loads(
+        (REPO_ROOT / ".release-please-manifest.json").read_text(encoding="utf-8")
+    )
+    workflow = (REPO_ROOT / ".github/workflows/release-please.yml").read_text(
+        encoding="utf-8"
+    )
+
+    assert config["draft"] is True
+    assert config["force-tag-creation"] is True
+    assert config["include-component-in-tag"] is False
+    assert config["include-v-in-tag"] is True
+    root_package = config["packages"]["."]
+    extra_paths = [entry["path"] for entry in root_package["extra-files"]]
+    assert extra_paths == [
+        "Cargo.toml",
+        "Cargo.lock",
+        "python/pyproject.toml",
+        "python/uv.lock",
+    ]
+    for relative_path in extra_paths:
+        assert (REPO_ROOT / relative_path).is_file()
+    assert (
+        _run("version", "--repo-root", str(REPO_ROOT)).stdout.strip() == manifest["."]
+    )
+    assert "skip-github-pull-request: true" in workflow
+    assert "skip-github-release: true" in workflow
+    assert "needs.release-please.outputs.release_created == 'true'" in workflow
+    assert "--draft=false" in workflow

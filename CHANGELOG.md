@@ -4,8 +4,6 @@ All notable changes to MLX Server Runtime and the `mlx-air` distribution are
 recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and versions follow [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
-
 ## [0.8.1] - 2027-01-02
 
 ### Fixed
@@ -295,7 +293,6 @@ and versions follow [Semantic Versioning](https://semver.org/).
   bounded.
 - Decode rows are never padded to a prefill chunk.
 
-[Unreleased]: https://github.com/huydt84/mlx-server-runtime/compare/v0.8.1...HEAD
 [0.8.1]: https://github.com/huydt84/mlx-server-runtime/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/huydt84/mlx-server-runtime/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/huydt84/mlx-server-runtime/compare/v0.6.0...v0.7.0

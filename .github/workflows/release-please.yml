@@ -1,0 +1,130 @@
+name: Release Please
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: release-please-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  release-please:
+    name: Prepare release PR or draft release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+      version: ${{ steps.release.outputs.version }}
+    steps:
+      - name: Create draft release on merged release PR
+        id: release
+        uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
+        with:
+          token: ${{ github.token }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+          skip-github-pull-request: true
+
+      - name: Open or update release PR
+        id: pr
+        uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
+        with:
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+          skip-github-release: true
+
+  build:
+    name: Validate and build darwin-arm64 archive
+    if: needs.release-please.outputs.release_created == 'true'
+    needs: release-please
+    uses: ./.github/workflows/validate.yml
+    permissions:
+      contents: read
+    with:
+      ref: ${{ needs.release-please.outputs.tag_name }}
+      tag: ${{ needs.release-please.outputs.tag_name }}
+      upload-artifact: true
+
+  attest:
+    name: Attest release provenance
+    if: needs.release-please.outputs.release_created == 'true'
+    needs:
+      - release-please
+      - build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download validated release outputs
+        uses: actions/download-artifact@v7
+        with:
+          name: mlx-air-${{ needs.build.outputs.version }}-darwin-arm64
+          path: release
+
+      - name: Generate build provenance
+        uses: actions/attest@v4
+        with:
+          subject-path: release/mlx-air-${{ needs.build.outputs.version }}-darwin-arm64.tar.gz
+
+  publish:
+    name: Publish immutable GitHub Release
+    if: needs.release-please.outputs.release_created == 'true'
+    needs:
+      - release-please
+      - build
+      - attest
+    runs-on: ubuntu-latest
+    env:
+      GH_REPO: ${{ github.repository }}
+    permissions:
+      contents: write
+    steps:
+      - name: Download attested release outputs
+        uses: actions/download-artifact@v7
+        with:
+          name: mlx-air-${{ needs.build.outputs.version }}-darwin-arm64
+          path: release
+
+      - name: Verify checksum
+        working-directory: release
+        run: sha256sum --check "mlx-air-${{ needs.build.outputs.version }}-darwin-arm64.tar.gz.sha256"
+
+      - name: Verify release is still a draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release-please.outputs.tag_name }}
+        run: |
+          is_draft="$(gh release view "$TAG" --json isDraft --jq '.isDraft')"
+          if [[ "$is_draft" != "true" ]]; then
+            echo "error: release $TAG is already published; publish a new patch version" >&2
+            exit 1
+          fi
+
+      - name: Upload assets and publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release-please.outputs.tag_name }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          gh release upload "$TAG" \
+            "release/mlx-air-$VERSION-darwin-arm64.tar.gz" \
+            "release/mlx-air-$VERSION-darwin-arm64.tar.gz.sha256" \
+            "release/install.sh" \
+            --clobber
+          gh release edit "$TAG" \
+            --draft=false \
+            --verify-tag \
+            --title "MLX Air $VERSION" \
+            --latest

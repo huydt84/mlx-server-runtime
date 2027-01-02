@@ -56,27 +56,114 @@ def _load_toml(path: Path) -> dict[str, object]:
         raise ReleaseError(f"failed to read {path}: {error}") from error
 
 
-def _package_version(path: Path) -> str:
+def _workspace_version(repo_root: Path) -> str | None:
+    workspace_manifest = repo_root / "Cargo.toml"
+    if not workspace_manifest.is_file():
+        return None
+    data = _load_toml(workspace_manifest)
+    workspace = data.get("workspace")
+    if not isinstance(workspace, dict):
+        return None
+    package = workspace.get("package")
+    if not isinstance(package, dict) or "version" not in package:
+        return None
+    version = package.get("version")
+    if not isinstance(version, str):
+        raise ReleaseError(
+            f"workspace package version is invalid in {workspace_manifest}"
+        )
+    return version
+
+
+def _package_version(path: Path, workspace_version: str | None = None) -> str:
     data = _load_toml(path)
     package = data.get("package") or data.get("project")
-    if not isinstance(package, dict) or not isinstance(package.get("version"), str):
+    if not isinstance(package, dict):
         raise ReleaseError(f"package version is missing from {path}")
-    return package["version"]
+    version = package.get("version")
+    if isinstance(version, dict) and version.get("workspace") is True:
+        if workspace_version is None:
+            raise ReleaseError(
+                f"{path} inherits workspace version, but workspace.package.version is missing"
+            )
+        return workspace_version
+    if not isinstance(version, str):
+        raise ReleaseError(f"package version is missing from {path}")
+    return version
+
+
+def _lockfile_versions(
+    repo_root: Path, relative_path: str, package_names: tuple[str, ...]
+) -> dict[str, str]:
+    lockfile = repo_root / relative_path
+    if not lockfile.is_file():
+        return {}
+    data = _load_toml(lockfile)
+    packages = data.get("package")
+    if not isinstance(packages, list):
+        raise ReleaseError(f"lockfile {relative_path} is missing package entries")
+    by_name: dict[str, str] = {}
+    for entry in packages:
+        if not isinstance(entry, dict):
+            continue
+        name = entry.get("name")
+        version = entry.get("version")
+        if name in package_names and isinstance(version, str):
+            by_name[name] = version
+    versions: dict[str, str] = {}
+    for name in package_names:
+        if name not in by_name:
+            raise ReleaseError(
+                f"lockfile {relative_path} is missing version for package {name}"
+            )
+        versions[f"{relative_path}:{name}"] = by_name[name]
+    return versions
+
+
+def _release_please_manifest_version(repo_root: Path) -> dict[str, str]:
+    manifest_path = repo_root / ".release-please-manifest.json"
+    if not manifest_path.is_file():
+        return {}
+    try:
+        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise ReleaseError(f"failed to read {manifest_path}: {error}") from error
+    if not isinstance(data, dict) or not isinstance(data.get("."), str):
+        raise ReleaseError(
+            "root version '.' is missing from .release-please-manifest.json"
+        )
+    return {".release-please-manifest.json": data["."]}
 
 
 def resolve_version(repo_root: Path, tag: str | None) -> str:
-    """Validate Rust and Python package versions and return the release version."""
-    version_files = (
-        repo_root / "rust/crates/gateway/Cargo.toml",
-        repo_root / "rust/crates/protocol/Cargo.toml",
-        repo_root / "python/pyproject.toml",
+    """Validate Rust, Python, lockfile, and manifest versions and return the release version."""
+    workspace_version = _workspace_version(repo_root)
+    versions: dict[str, str] = {}
+    if workspace_version is not None:
+        versions["Cargo.toml"] = workspace_version
+    for relative_path in (
+        "rust/crates/gateway/Cargo.toml",
+        "rust/crates/protocol/Cargo.toml",
+    ):
+        versions[relative_path] = _package_version(
+            repo_root / relative_path, workspace_version=workspace_version
+        )
+    versions["python/pyproject.toml"] = _package_version(
+        repo_root / "python/pyproject.toml"
     )
-    versions = {path: _package_version(path) for path in version_files}
+    versions.update(
+        _lockfile_versions(
+            repo_root,
+            "Cargo.lock",
+            ("mlx_runtime_gateway", "mlx_runtime_protocol"),
+        )
+    )
+    versions.update(_lockfile_versions(repo_root, "python/uv.lock", ("mlx-worker",)))
+    versions.update(_release_please_manifest_version(repo_root))
+
     unique_versions = set(versions.values())
     if len(unique_versions) != 1:
-        details = ", ".join(
-            f"{path.relative_to(repo_root)}={value}" for path, value in versions.items()
-        )
+        details = ", ".join(f"{label}={value}" for label, value in versions.items())
         raise ReleaseError(f"package versions do not match: {details}")
 
     version = unique_versions.pop()
