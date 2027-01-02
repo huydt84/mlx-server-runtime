@@ -4,6 +4,13 @@ All notable changes to MLX Server Runtime and the `mlx-air` distribution are
 recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.2](https://github.com/huydt84/mlx-server-runtime/compare/v0.8.1...v0.8.2) (2027-01-02)
+
+
+### Miscellaneous Chores
+
+* release 0.8.2 ([37f770b](https://github.com/huydt84/mlx-server-runtime/commit/37f770ba298495ecc31470095e41b26cecfce05a))
+
 ## [0.8.1] - 2027-01-02
 
 ### Fixed
