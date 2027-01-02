@@ -81,6 +81,10 @@ git commit --allow-empty -m "chore: release 0.9.0" -m "Release-As: 0.9.0"
   ```
 
   If the tests themselves fail, fix `main` and release a new patch version.
+- **A macOS job is cancelled after 15 minutes without starting**: GitHub had no
+  free macOS runner. `CI result` fails and records no proof. Rerun only the
+  jobs that did not pass with `gh run rerun <run-id> --failed`; waiting a few
+  minutes first works better than retrying at once.
 - **Workflow hangs for 2+ minutes without opening a PR**: Octokit is likely
   retrying an HTTP 422 or 403 API error (such as an invalid `package-name` git
   ref or a missing/expired `RELEASE_PLEASE_TOKEN` fine-grained PAT with
