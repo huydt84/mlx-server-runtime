@@ -78,6 +78,7 @@ jobs:
           uv sync --locked
           uv run ruff format --check . ../scripts/release_tool.py ../scripts/check_comments.py
           uv run ruff check . ../scripts/release_tool.py ../scripts/check_comments.py
+          uv run actionlint -shellcheck= -pyflakes= ../.github/workflows/*.yml
           uv run pytest
 
       - name: Stage and archive distribution
