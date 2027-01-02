@@ -60,11 +60,12 @@ jobs:
       - name: Install Python dependencies
         run: uv sync --locked
 
-      - name: Run ruff
+      - name: Run ruff and actionlint
         if: matrix.shard == 1
         run: |
           uv run ruff format --check . ../scripts/release_tool.py ../scripts/check_comments.py ../scripts/ci_evidence.py
           uv run ruff check . ../scripts/release_tool.py ../scripts/check_comments.py ../scripts/ci_evidence.py
+          uv run actionlint -shellcheck= -pyflakes= ../.github/workflows/*.yml
 
       - name: Run pytest
         run: uv run pytest --durations=25 --shard ${{ matrix.shard }}/${{ strategy.job-total }}

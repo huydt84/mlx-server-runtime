@@ -47,6 +47,8 @@ directives (`// SAFETY:`, `# noqa`, `# shellcheck`) are allowed. Keep
   (`feat:`, `fix:`, `perf:`, `refactor:`, `test:`, `docs:`, `chore:`), staging
   only files for that unit and omitting plan/phase labels.
 - Never push to a remote, amend commits, or rewrite history unless asked.
+- After a push, query the CI run it started and report that run's state; a
+  workflow file GitHub cannot parse fails within seconds.
 - When merging a branch into `main`: use `git merge --ff-only <branch>` when
   possible, otherwise `git merge --squash <branch>` tested first in a temporary
   worktree (`git worktree add --detach <dir> main`, never `git archive` because

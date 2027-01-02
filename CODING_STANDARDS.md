@@ -1,7 +1,7 @@
 # Coding Standards (Review Reference)
 
-Mechanical rules (formatting, lint, comment ban, lockstep release versions,
-stdlib-only `mlx_benchmark` imports) are enforced automatically by
+Mechanical rules (formatting, lint, workflow syntax, comment ban, lockstep
+release versions, stdlib-only `mlx_benchmark` imports) are enforced automatically by
 `scripts/check.sh` and `.github/workflows/validate.yml`. This file lists
 judgment standards applied during code review.
 
@@ -17,6 +17,17 @@ judgment standards applied during code review.
 - **Report validation accurately.** State exact commands run, results, skipped
   checks and why, and any Apple Silicon host-only checks still required. Never
   mark a task complete when required validation failed or was replaced.
+
+## Tests
+
+- **Behavioral.** A test fails when behavior breaks and survives a refactor that
+  preserves it. Run or parse the real artifact: a substring assertion on
+  `ci.yml` stayed green while GitHub could not parse the file.
+- **Source-reading tests are the exception.** Accept one only when it is the
+  cheapest guard of a named contract, such as the stdlib-only import check in
+  `python/tests/test_benchmark_compare.py`.
+- **Off-the-shelf linters own config syntax.** Workflow files belong to
+  `actionlint` in `scripts/check.sh`, not to pytest.
 
 ## Architecture & Runtime Boundaries
 
