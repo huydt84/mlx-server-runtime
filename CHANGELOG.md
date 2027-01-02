@@ -4,30 +4,6 @@ All notable changes to MLX Server Runtime and the `mlx-air` distribution are
 recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and versions follow [Semantic Versioning](https://semver.org/).
 
-## [0.9.0] - 2027-01-02
-
-### Added
-
-- Native Apple Silicon MLX serving support for Yann LeCun's JEPA world models
-  (V-JEPA 2, V-JEPA 2-AC, and V-JEPA 2.1, including `mlx-community/V-JEPA2-AC-vitg`,
-  `mnmly/vjepa2.1-vit-large-384`, `apiantonio/vjepa2.1-vit-base-384`, and
-  official `facebook/vjepa2-*` checkpoints) as standalone `world-model`
-  instances exposing `POST /v1/world/encode`, `POST /v1/world/predict`, and
-  `POST /v1/world/plan` (in-worker microbatched CEM/MPC planning).
-- Declarative `world_model` benchmark suite in `benchmarks/config/default.toml`
-  and repeatable host-validation script `mlx-host-validation/scripts/native_world_model.sh`.
-
-### Performance
-
-- Zero-decode base64 latent passthrough and typed JSON response rendering in
-  the Rust gateway, worker-side finiteness validation, skipping unused
-  full-encoder passes in V-JEPA 2.1 masked prediction, fused Metal 3D-RoPE/QKV
-  kernel (`vjepa_rope_qkv.metal`), frame-causal predictor KV caching
-  (`VjepaACKVCache`) with shared step-0 precompute, `mx.fast.layer_norm`, and a
-  bounded LRU `FrameLatentCache` cleared on `BenchmarkResetRequest` — cutting
-  `world_model` end-to-end latencies by 1.72× to 3.65× and pushing
-  `VjepaACPredictor` to 98.2% of M4 Pro FP16 peak.
-
 ## [0.8.2](https://github.com/huydt84/mlx-server-runtime/compare/v0.8.1...v0.8.2) (2027-01-02)
 
 
