@@ -4,6 +4,18 @@ All notable changes to MLX Server Runtime and the `mlx-air` distribution are
 recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.9.1](https://github.com/huydt84/mlx-server-runtime/compare/v0.9.0...v0.9.1) (2027-01-02)
+
+
+### Added
+
+* **bench:** add bench compare CLI, dev-bench wrapper, and packaging guards ([c39d862](https://github.com/huydt84/mlx-server-runtime/commit/c39d862ce7d82be1a62e83e2eaf89961e9f686fc))
+
+
+### Fixed
+
+* **ci:** quote ci.yml release-commit condition and validate workflow YAML ([ab6b81e](https://github.com/huydt84/mlx-server-runtime/commit/ab6b81eb1a259ff23b144b23cc0a3cf5beb95d7d))
+
 ## [0.9.0](https://github.com/huydt84/mlx-server-runtime/compare/v0.8.2...v0.9.0) (2027-01-02)
 
 
