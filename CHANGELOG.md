@@ -6,6 +6,17 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.8.1] - 2027-01-02
+
+### Fixed
+
+- Replaced `chunks_exact(4)` with `as_chunks::<4>()` in `decode_vector`
+  (`rust/crates/gateway/src/embeddings.rs`) so Rust clippy checks pass under
+  `-D warnings` during release builds.
+- Disabled Nagle's algorithm (`disable_nagle_algorithm = True`) in the fake
+  benchmark gateway test fixture so delegated benchmark statistics tests do not
+  shift decode delay into prefill timing on delayed ACKs.
+
 ## [0.8.0] - 2026-12-28
 
 ### Added
@@ -284,7 +295,8 @@ and versions follow [Semantic Versioning](https://semver.org/).
   bounded.
 - Decode rows are never padded to a prefill chunk.
 
-[Unreleased]: https://github.com/huydt84/mlx-server-runtime/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/huydt84/mlx-server-runtime/compare/v0.8.1...HEAD
+[0.8.1]: https://github.com/huydt84/mlx-server-runtime/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/huydt84/mlx-server-runtime/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/huydt84/mlx-server-runtime/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/huydt84/mlx-server-runtime/compare/v0.5.0...v0.6.0
