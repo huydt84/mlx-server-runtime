@@ -603,6 +603,7 @@ def test_release_please_config_and_workflow_guard_draft_publishing():
     assert config["include-component-in-tag"] is False
     assert config["include-v-in-tag"] is True
     root_package = config["packages"]["."]
+    assert " " not in root_package["package-name"]
     extra_paths = [entry["path"] for entry in root_package["extra-files"]]
     assert extra_paths == [
         "Cargo.toml",

@@ -24,7 +24,7 @@
   "packages": {
     ".": {
       "release-type": "simple",
-      "package-name": "MLX Air",
+      "package-name": "mlx-air",
       "changelog-path": "CHANGELOG.md",
       "extra-files": [
         {
