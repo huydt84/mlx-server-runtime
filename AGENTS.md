@@ -5,7 +5,7 @@
 - `rust/crates/gateway`, `rust/crates/protocol` — Rust control plane, `mlx-air` CLI, and IPC protocol
 - `python/mlx_worker` — Python MLX inference worker and native model implementations
 - `python/mlx_benchmark` — Benchmark runner, comparison CLI, and profiler (stdlib-only top-level imports)
-- `scripts/` — Local checks (`check.sh`), comment ratchet (`check_comments.py`), release tooling (`release_tool.py`), dev benchmarking (`dev-bench.sh`)
+- `scripts/` — Local checks (`check.sh`), comment ratchet (`check_comments.py`), release tooling (`release_tool.py`), tested-code lookup for CI and releases (`ci_evidence.py`), dev benchmarking (`dev-bench.sh`)
 - `mlx-host-validation/scripts/` — Apple Silicon integration tests
 - `docs/` — Diátaxis documentation, ADRs (`docs/adr/`), and optimization blog (`docs/blog/`)
 
