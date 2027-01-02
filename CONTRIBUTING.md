@@ -153,11 +153,22 @@ differences between the implementations.
 
 On Apple Silicon, start the gateway with the native backend and the candidate
 checkpoint. Exercise both streaming and non-streaming requests through
-`/v1/chat/completions`. Verify startup classification, token accounting,
-cancellation, cache cleanup, and request-correlated metrics.
+`/v1/chat/completions` (or the modality's public endpoints). Verify startup
+classification, token accounting, cancellation, cache cleanup, and
+request-correlated metrics, and add a repeatable script under
+`mlx-host-validation/scripts/` (see `mlx-host-validation/README.md`).
 
 Do not claim support based only on imports, model construction, or a direct
 forward call.
+
+### 6. Benchmark and hill-climb
+
+Add a declarative workload for the new architecture or modality in
+`benchmarks/config/default.toml`, capture a fair baseline with
+`scripts/dev-bench.sh run` (which builds and uses the release gateway binary),
+profile against the hardware roofline, and verify parity before and after
+optimizations with `mlx-air bench compare`. Record accepted and rejected
+optimizations in `docs/blog/`.
 
 ## Debug Model Layer Output
 
@@ -339,28 +350,24 @@ classifier. Avoid architecture-name checks in `graph_profile.py`.
 
 ## Run Validation
 
-Run focused tests while developing, then the repository checks before opening
-a pull request:
+Enable the repository pre-commit hook once per clone:
 
 ```bash
-python3 scripts/check_comments.py
-
-cd python
-uv sync
-uv run ruff format --check .
-uv run ruff check .
-uv run pytest
-cd ..
-
-cargo fmt --check
-cargo clippy --workspace --all-targets --all-features -- -D warnings
-cargo test --workspace --all-features
+git config core.hooksPath .githooks
 ```
 
-Host-only checks live in `mlx-host-validation/scripts/` and are named by the
-capability they cover: `native_*.sh` for the native runtime and `cli_*.sh` for
-the `mlx-air` CLI. Report any Apple Silicon, Metal, or checkpoint validation
-that remains to be run. Do not replace a required host check with mocks or a direct import test.
+Run fast checks while iterating and the full validation suite (mirroring
+`.github/workflows/validate.yml`) before opening a pull request:
+
+```bash
+scripts/check.sh --fast
+scripts/check.sh
+```
+
+Host-only checks live in `mlx-host-validation/scripts/` and follow
+`mlx-host-validation/README.md`. Report any Apple Silicon, Metal, or checkpoint
+validation that remains to be run. Do not replace a required host check with
+mocks or a direct import test.
 
 Every host script takes command-line options. Run one with `--help` to list
 them and `--print-config` to see the resolved values without running anything:
