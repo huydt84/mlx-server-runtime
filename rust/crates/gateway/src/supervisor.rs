@@ -864,6 +864,7 @@ mod tests {
     use mlx_runtime_protocol::ModelLoadProgress;
     use std::io::Write as _;
     use std::os::unix::net::UnixStream;
+    use std::sync::atomic::AtomicU64;
 
     struct SleepLauncher;
 
@@ -879,12 +880,17 @@ mod tests {
         }
     }
 
-    fn supervisor_config(_label: &str) -> (PathBuf, RuntimeConfig) {
+    fn supervisor_config() -> (PathBuf, RuntimeConfig) {
+        static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+        let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
         let suffix = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let root = PathBuf::from(format!("/tmp/ma-sup-{}-{suffix}", std::process::id()));
+        let root = PathBuf::from(format!(
+            "/tmp/ma-sup-{}-{suffix}-{sequence}",
+            std::process::id()
+        ));
         fs::create_dir_all(&root).unwrap();
         let mut config = RuntimeConfig::default();
         config.worker.ipc_path = root.join("worker.sock").to_string_lossy().into_owned();
@@ -1018,7 +1024,7 @@ mod tests {
 
     #[test]
     fn supervisor_reaches_readiness_and_reaps_worker_on_shutdown() {
-        let (root, config) = supervisor_config("supervisor-ready");
+        let (root, config) = supervisor_config();
         let socket_path = PathBuf::from(&config.worker.ipc_path);
         let shutdown = Arc::new(AtomicBool::new(false));
         let connector = send_bootstrap_message(socket_path.clone(), "READY", shutdown.clone());
@@ -1051,7 +1057,7 @@ mod tests {
 
     #[test]
     fn supervisor_reports_worker_bootstrap_failure_and_cleans_up() {
-        let (root, config) = supervisor_config("supervisor-failure");
+        let (root, config) = supervisor_config();
         let socket_path = PathBuf::from(&config.worker.ipc_path);
         let shutdown = Arc::new(AtomicBool::new(false));
         let connector =
@@ -1075,7 +1081,7 @@ mod tests {
 
     #[test]
     fn supervisor_times_out_and_reaps_worker() {
-        let (root, config) = supervisor_config("supervisor-timeout");
+        let (root, config) = supervisor_config();
         let socket_path = PathBuf::from(&config.worker.ipc_path);
         let shutdown = Arc::new(AtomicBool::new(false));
         let mut supervisor = Supervisor::start_with(
@@ -1097,7 +1103,7 @@ mod tests {
 
     #[test]
     fn active_socket_cannot_be_reused_by_second_supervisor() {
-        let (root, config) = supervisor_config("supervisor-socket-conflict");
+        let (root, config) = supervisor_config();
         let shutdown = Arc::new(AtomicBool::new(false));
         let mut first = Supervisor::start_with(
             config.clone(),
@@ -1133,7 +1139,7 @@ mod tests {
 
     #[test]
     fn shutdown_during_startup_is_normal_and_cleans_up() {
-        let (root, config) = supervisor_config("supervisor-interrupt");
+        let (root, config) = supervisor_config();
         let socket_path = PathBuf::from(&config.worker.ipc_path);
         let shutdown = Arc::new(AtomicBool::new(false));
         let mut supervisor = Supervisor::start_with(

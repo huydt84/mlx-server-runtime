@@ -95,7 +95,7 @@ mod tests {
     use std::os::unix::net::UnixStream;
     use std::path::PathBuf;
     use std::process::{Child, Command, Stdio};
-    use std::sync::atomic::Ordering;
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::thread;
 
     struct SleepLauncher;
@@ -127,11 +127,16 @@ mod tests {
     }
 
     fn test_config() -> (PathBuf, RuntimeConfig) {
+        static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+        let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
         let suffix = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let root = PathBuf::from(format!("/tmp/ma-fg-{}-{suffix}", std::process::id()));
+        let root = PathBuf::from(format!(
+            "/tmp/ma-fg-{}-{suffix}-{sequence}",
+            std::process::id()
+        ));
         fs::create_dir_all(&root).unwrap();
         let mut config = RuntimeConfig::default();
         config.server.port = 0;
