@@ -243,6 +243,7 @@ _FAKE_GATEWAY = textwrap.dedent(
     """
     import json, os, re, time, tomllib
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from socketserver import TCPServer
 
     config = tomllib.loads(open(os.environ["MLX_RUNTIME_CONFIG"]).read())
     out = os.environ["MLX_RUNTIME_NATIVE_PIPELINE_PROFILE_DIR"]
@@ -292,7 +293,10 @@ _FAKE_GATEWAY = textwrap.dedent(
             else:
                 self.reply({"id": "chatcmpl-" + request_id, "usage": usage})
 
-    ThreadingHTTPServer(("127.0.0.1", config["server"]["port"]), Handler).serve_forever()
+    class Server(ThreadingHTTPServer):
+        server_bind = TCPServer.server_bind
+
+    Server(("127.0.0.1", config["server"]["port"]), Handler).serve_forever()
     """
 )
 
