@@ -214,7 +214,6 @@ def _make_backend(model: Qwen4MoeForCausalLM) -> Qwen4PagedKVCacheBackend:
 def test_qwen4_registry_and_config_validation() -> None:
     spec = get_architecture_spec(ARCHITECTURE_CLASS)
     assert spec is not None
-    assert spec.known_good_checkpoint == "unsloth/Qwen4-35B-A3B-MLX-4bit"
     assert spec.cache_family == "qwen4"
     assert not spec.supports_prefix_cache
 

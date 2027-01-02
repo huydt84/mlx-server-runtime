@@ -165,7 +165,6 @@ def _hybrid_backend(model: Qwen3_5ForCausalLM) -> HybridPagedKVCacheBackend:
 def test_qwen3_5_is_registered_as_hybrid_without_prefix_cache() -> None:
     spec = get_architecture_spec("Qwen3_5ForConditionalGeneration")
     assert spec is not None
-    assert spec.known_good_checkpoint == "prism-ml/Bonsai-27B-mlx-1bit"
     assert spec.cache_family == "hybrid"
     assert not spec.supports_prefix_cache
     assert architecture_for_model_type("prism_hadamard_qwen35") == (

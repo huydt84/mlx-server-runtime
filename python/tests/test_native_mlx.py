@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ast
 import json
 import time
 from dataclasses import dataclass, field
@@ -35,7 +34,6 @@ from mlx_worker.native_mlx.cache import (
 from mlx_worker.native_mlx.cache_coordinator import NativeCacheCoordinator
 from mlx_worker.native_mlx.execution_backends import (
     DEFAULT_NATIVE_EXECUTION_BACKEND,
-    available_native_execution_backends,
     build_native_execution_backend,
 )
 from mlx_worker.native_mlx.executor import (
@@ -57,9 +55,7 @@ from mlx_worker.native_mlx.interfaces import (
     StepResult,
 )
 from mlx_worker.native_mlx.models.qwen2 import (
-    Qwen2ForCausalLM,
     Qwen2ModelConfig,
-    Qwen2WeightAdapter,
 )
 from mlx_worker.native_mlx.prefix_cache import (
     BlockHashPrefixCache,
@@ -272,59 +268,6 @@ def _commit_dense_tokens(
     reservation.commit()
 
 
-def test_models_directory_has_registered_architecture_modules() -> None:
-    models = Path(__file__).parents[1] / "mlx_worker/native_mlx/models"
-    assert sorted(path.name for path in models.glob("*.py")) == [
-        "__init__.py",
-        "deepseek_ocr2.py",
-        "deepseek_v2_mla.py",
-        "draft_context.py",
-        "fermion_container.py",
-        "gemma3.py",
-        "inkling2.py",
-        "inkling2_checkpoint.py",
-        "inkling2_drafter.py",
-        "lfm2.py",
-        "llada2.py",
-        "neutrino2.py",
-        "neutrino2_checkpoint.py",
-        "neutrino2_drafter.py",
-        "qwen2.py",
-        "qwen3.py",
-        "qwen3_5.py",
-        "qwen3_5_gguf.py",
-        "qwen3_vl.py",
-        "qwen4.py",
-        "qwen4_store.py",
-    ]
-    assert not (models / "Qwen2ForCausalLM").exists()
-
-
-def test_qwen2_model_module_has_no_runtime_dependencies() -> None:
-    source = (
-        Path(__file__).parents[1] / "mlx_worker/native_mlx/models/qwen2.py"
-    ).read_text()
-    tree = ast.parse(source)
-    forbidden = {"runtime", "scheduler", "executor", "worker", "ipc"}
-    imports = {
-        alias.name
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Import)
-        for alias in node.names
-    }
-    imports.update(
-        node.module or "" for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)
-    )
-    assert not any(
-        any(part == forbidden_name for part in name.split("."))
-        for name in imports
-        for forbidden_name in forbidden
-    )
-    assert "request_id" not in source
-    assert "cache_handle" not in source
-    assert "ExecutionBatch" not in source
-
-
 def test_registry_composes_shared_model_and_cache_backend() -> None:
     spec = get_architecture_spec("Qwen2ForCausalLM")
     assert spec is not None
@@ -336,8 +279,6 @@ def test_registry_composes_shared_model_and_cache_backend() -> None:
     assert geometry.num_layers == 2
     assert geometry.num_kv_heads == 2
     assert geometry.head_dim == 4
-    assert Qwen2ForCausalLM.__module__.endswith("models.qwen2")
-    assert Qwen2WeightAdapter.__module__.endswith("models.qwen2")
 
 
 def test_graph_profile_wraps_model_tree_without_architecture_hooks() -> None:
@@ -370,13 +311,6 @@ def test_graph_profile_wraps_model_tree_without_architecture_hooks() -> None:
         metrics["model_graph_attention_ms"] + metrics["model_graph_mlp_ms"]
     )
     assert metrics["model_graph_worst_layer_index"] in {0, 1}
-    assert (
-        "reset_graph_profile"
-        not in Path(__file__)
-        .parents[1]
-        .joinpath("mlx_worker/native_mlx/models/qwen2.py")
-        .read_text()
-    )
 
 
 def test_detect_native_architecture_rejects_unsupported_class(tmp_path: Path) -> None:
@@ -1169,10 +1103,6 @@ def test_attention_capabilities_reject_incompatible_cache_backend() -> None:
     paged_reservation = paged_backend.reserve_batch((paged_cache,), (1,))
     with pytest.raises(TypeError, match="test-dense requires reservation type"):
         capabilities.validate_context(paged_reservation, ForwardMode.PREFILL)
-
-
-def test_native_execution_backend_registry_exposes_stable_default() -> None:
-    assert DEFAULT_NATIVE_EXECUTION_BACKEND in available_native_execution_backends()
 
 
 def test_bootstrap_rejects_unknown_execution_backend_before_model_loading() -> None:

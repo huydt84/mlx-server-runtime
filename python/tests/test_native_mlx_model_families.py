@@ -42,16 +42,7 @@ from mlx_worker.native_mlx.models.qwen3 import (
 from mlx_worker.native_mlx.registry import get_architecture_spec
 
 
-def test_registered_model_families_match_real_checkpoint_architecture_classes() -> None:
-    assert get_architecture_spec("Lfm2MoeForCausalLM").known_good_checkpoint == (
-        "mlx-community/LFM2.5-8B-A1B-MLX-4bit"
-    )
-    assert get_architecture_spec("Qwen3ForCausalLM").known_good_checkpoint == (
-        "mlx-community/Qwen3-4B-Instruct-2507-4bit"
-    )
-    assert get_architecture_spec("Gemma3ForCausalLM").known_good_checkpoint == (
-        "mlx-community/gemma-3-270m-it-qat-8bit"
-    )
+def test_lfm2_moe_opts_out_of_prefix_caching() -> None:
     assert not get_architecture_spec("Lfm2MoeForCausalLM").supports_prefix_cache
 
 

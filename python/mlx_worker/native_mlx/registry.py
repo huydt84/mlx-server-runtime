@@ -59,7 +59,6 @@ class ArchitectureSpec:
     """
 
     architecture_class: str
-    known_good_checkpoint: str
     compatibility_probes: tuple[CompatibilityProbe, ...]
     module_name: str
     parse_config_name: str
@@ -229,7 +228,6 @@ _INKLING2_STEP_MEMORY = StepMemory(
 _REGISTRY: dict[str, ArchitectureSpec] = {
     "Qwen2ForCausalLM": ArchitectureSpec(
         architecture_class="Qwen2ForCausalLM",
-        known_good_checkpoint="mlx-community/Qwen2.5-7B-Instruct-4bit",
         compatibility_probes=(
             CompatibilityProbe(
                 name="unsupported-llama-class",
@@ -257,7 +255,6 @@ _REGISTRY: dict[str, ArchitectureSpec] = {
     ),
     "Qwen3ForCausalLM": ArchitectureSpec(
         architecture_class="Qwen3ForCausalLM",
-        known_good_checkpoint="mlx-community/Qwen3-4B-Instruct-2507-4bit",
         compatibility_probes=(),
         module_name=".models.qwen3",
         parse_config_name="parse_qwen3_config",
@@ -272,7 +269,6 @@ _REGISTRY: dict[str, ArchitectureSpec] = {
     ),
     "Qwen3VLForConditionalGeneration": ArchitectureSpec(
         architecture_class="Qwen3VLForConditionalGeneration",
-        known_good_checkpoint="mlx-community/Qwen3-VL-4B-Instruct-4bit",
         compatibility_probes=(),
         module_name=".models.qwen3_vl",
         parse_config_name="parse_qwen3_vl_config",
@@ -290,7 +286,6 @@ _REGISTRY: dict[str, ArchitectureSpec] = {
     ),
     "DeepseekOCR2ForCausalLM": ArchitectureSpec(
         architecture_class="DeepseekOCR2ForCausalLM",
-        known_good_checkpoint="mlx-community/DeepSeek-OCR-2-4bit",
         compatibility_probes=(),
         module_name=".models.deepseek_ocr2",
         parse_config_name="parse_deepseek_ocr2_config",
@@ -308,7 +303,6 @@ _REGISTRY: dict[str, ArchitectureSpec] = {
     ),
     "DeepseekV2ForCausalLM": ArchitectureSpec(
         architecture_class="DeepseekV2ForCausalLM",
-        known_good_checkpoint="mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx",
         compatibility_probes=(),
         module_name=".models.deepseek_v2_mla",
         parse_config_name="parse_deepseek_v2_config",
@@ -327,7 +321,6 @@ _REGISTRY: dict[str, ArchitectureSpec] = {
     ),
     "DeepseekV3ForCausalLM": ArchitectureSpec(
         architecture_class="DeepseekV3ForCausalLM",
-        known_good_checkpoint="mlx-community/DeepSeek-Coder-V2-Lite-Instruct-4bit-mlx",
         compatibility_probes=(),
         module_name=".models.deepseek_v2_mla",
         parse_config_name="parse_deepseek_v2_config",
@@ -346,7 +339,6 @@ _REGISTRY: dict[str, ArchitectureSpec] = {
     ),
     "LLaDA2MoeModelLM": ArchitectureSpec(
         architecture_class="LLaDA2MoeModelLM",
-        known_good_checkpoint="mlx-community/LLaDA2.1-mini-4bit",
         compatibility_probes=(),
         module_name=".models.llada2",
         parse_config_name="parse_llada2_config",
@@ -363,7 +355,6 @@ _REGISTRY: dict[str, ArchitectureSpec] = {
     ),
     "Gemma3ForCausalLM": ArchitectureSpec(
         architecture_class="Gemma3ForCausalLM",
-        known_good_checkpoint="mlx-community/gemma-3-270m-it-qat-8bit",
         compatibility_probes=(),
         module_name=".models.gemma3",
         parse_config_name="parse_gemma3_config",
@@ -378,7 +369,6 @@ _REGISTRY: dict[str, ArchitectureSpec] = {
     ),
     "Lfm2MoeForCausalLM": ArchitectureSpec(
         architecture_class="Lfm2MoeForCausalLM",
-        known_good_checkpoint="mlx-community/LFM2.5-8B-A1B-MLX-4bit",
         compatibility_probes=(),
         module_name=".models.lfm2",
         parse_config_name="parse_lfm2_config",
@@ -397,7 +387,6 @@ _REGISTRY: dict[str, ArchitectureSpec] = {
     ),
     "Qwen3_5ForConditionalGeneration": ArchitectureSpec(
         architecture_class="Qwen3_5ForConditionalGeneration",
-        known_good_checkpoint="prism-ml/Bonsai-27B-mlx-1bit",
         compatibility_probes=(),
         module_name=".models.qwen3_5",
         parse_config_name="parse_qwen3_5_config",
@@ -417,7 +406,6 @@ _REGISTRY: dict[str, ArchitectureSpec] = {
     ),
     "Inkling2LoopForConditionalGeneration": ArchitectureSpec(
         architecture_class="Inkling2LoopForConditionalGeneration",
-        known_good_checkpoint=("shinmegamiboson/Inkling-2-Mini-LookAtMyQuant-5.4GB"),
         compatibility_probes=(),
         module_name=".models.inkling2",
         parse_config_name="parse_inkling2_config",
@@ -433,7 +421,6 @@ _REGISTRY: dict[str, ArchitectureSpec] = {
     ),
     "Neutrino2": ArchitectureSpec(
         architecture_class="Neutrino2",
-        known_good_checkpoint="FermionResearch/Neutrino-2",
         compatibility_probes=(),
         module_name=".models.neutrino2",
         parse_config_name="parse_inkling2_config",
@@ -451,7 +438,6 @@ _REGISTRY: dict[str, ArchitectureSpec] = {
     ),
     "Qwen4MoeForConditionalGeneration": ArchitectureSpec(
         architecture_class="Qwen4MoeForConditionalGeneration",
-        known_good_checkpoint="unsloth/Qwen4-35B-A3B-MLX-4bit",
         compatibility_probes=(),
         module_name=".models.qwen4",
         parse_config_name="parse_qwen4_config",

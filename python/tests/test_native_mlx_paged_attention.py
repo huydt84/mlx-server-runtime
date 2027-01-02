@@ -222,6 +222,19 @@ def test_paged_decode_kernel_matches_sdpa_over_scattered_pages(
         ).item(), (row, length)
 
 
+def test_paged_decode_rejects_key_and_value_pools_of_different_dtypes() -> None:
+    with pytest.raises(ValueError, match="one dtype"):
+        paged_decode_attention(
+            mx.zeros((1, 4, 1, 64), dtype=mx.float16),
+            mx.zeros((1, 4, 2, 64), dtype=mx.bfloat16),
+            mx.zeros((1, 4, 2, 64), dtype=mx.float16),
+            mx.array([[0]], dtype=mx.int32),
+            mx.array([1], dtype=mx.int32),
+            max_length=1,
+            scale=1.0,
+        )
+
+
 def test_paged_decode_kernel_rejects_unsupported_geometry() -> None:
     assert simdgroups_for(4, 2, 8) == 0
     assert simdgroups_for(6, 4, 64) == 0
