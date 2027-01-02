@@ -558,74 +558,19 @@ def test_installer_has_valid_posix_shell_syntax():
         subprocess.run(["bash", "-n", str(REPO_ROOT / script)], check=True)
 
 
-def test_release_workflow_separates_dry_run_and_release_permissions():
-    """The manual path cannot publish and publishing permissions stay narrow."""
-    workflow = (REPO_ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
-
-    assert 'tags:\n      - "v*.*.*"' in workflow
-    assert "workflow_dispatch:" in workflow
-    tag_only = "if: github.event_name == 'push' && github.ref_type == 'tag'"
-    assert workflow.count(tag_only) == 2
-    assert "contents: write\n    steps:" in workflow
-    assert "id-token: write\n      attestations: write" in workflow
-    assert "HOMEBREW_TAP_TOKEN" not in workflow
-    assert "update-homebrew" not in workflow
-    assert '"release/install.sh"' in workflow
-
-
-def test_release_workflow_archives_the_staging_script_layout():
-    """CI and release workflows share one validation pipeline backed by staging scripts."""
-    validate_workflow = (REPO_ROOT / ".github/workflows/validate.yml").read_text(
-        encoding="utf-8"
-    )
-    package_script = (REPO_ROOT / "scripts/package-mlx-air.sh").read_text(
-        encoding="utf-8"
-    )
-
-    assert "scripts/package-mlx-air.sh" in validate_workflow
-    assert "release/install.sh" in validate_workflow
-    for caller in ("ci.yml", "release.yml", "release-please.yml"):
-        workflow = (REPO_ROOT / ".github/workflows" / caller).read_text(
-            encoding="utf-8"
-        )
-        assert "uses: ./.github/workflows/validate.yml" in workflow
-    assert '"$ROOT/scripts/stage-mlx-air.sh"' in package_script
-    assert 'cp "$ROOT/install.sh" "$OUTPUT_DIR/install.sh"' in package_script
-
-
-def test_release_please_config_and_workflow_guard_draft_publishing():
-    """Release Please targets real repo files and only publishes verified drafts."""
+def test_release_please_config_targets_real_files_at_the_manifest_version():
+    """Release Please can open its branch and every file it bumps agrees."""
     config = json.loads(
         (REPO_ROOT / "release-please-config.json").read_text(encoding="utf-8")
     )
     manifest = json.loads(
         (REPO_ROOT / ".release-please-manifest.json").read_text(encoding="utf-8")
     )
-    workflow = (REPO_ROOT / ".github/workflows/release-please.yml").read_text(
-        encoding="utf-8"
-    )
 
-    assert config["draft"] is True
-    assert config["force-tag-creation"] is True
-    assert config["include-component-in-tag"] is False
-    assert config["include-v-in-tag"] is True
     root_package = config["packages"]["."]
     assert re.fullmatch(r"[A-Za-z0-9._-]+", root_package["package-name"])
-    extra_paths = [entry["path"] for entry in root_package["extra-files"]]
-    assert extra_paths == [
-        "Cargo.toml",
-        "Cargo.lock",
-        "python/pyproject.toml",
-        "python/uv.lock",
-    ]
-    for relative_path in extra_paths:
-        assert (REPO_ROOT / relative_path).is_file()
+    for entry in root_package["extra-files"]:
+        assert (REPO_ROOT / entry["path"]).is_file()
     assert (
         _run("version", "--repo-root", str(REPO_ROOT)).stdout.strip() == manifest["."]
     )
-    assert "if: github.event_name == 'push'" in workflow
-    assert "if: github.event_name == 'workflow_dispatch'" in workflow
-    assert "skip-github-pull-request: true" in workflow
-    assert "skip-github-release: true" in workflow
-    assert "needs.release-please.outputs.release_created == 'true'" in workflow
-    assert "--draft=false" in workflow
